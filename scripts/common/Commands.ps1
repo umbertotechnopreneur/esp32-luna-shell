@@ -25,7 +25,7 @@ function Get-FirmwareActions {
 # No parameters: describe public options once for CLI rejection and menu forwarding.
 function Get-DeviceActionParameters {
     $idf = @('Board','Profile','Feature','BoardConfig','BuildMode','BuildDir','IdfPath','ToolsPath','PythonExe','ActivityClassifier','ActivityCapture')
-    $relay = @('RelayHost')
+    $configuredFirmware = $idf + @('RelayHost','AudioAudition')
     $serial = @('Port','Baud','WaitSeconds')
     $inventory = @(if (-not $IsLinux) { $idf })
     $preview = @('Screen','Rotation','AtMs','SafeGuide','PythonExecutable')
@@ -42,16 +42,16 @@ function Get-DeviceActionParameters {
         check = @('Check','PythonExecutable','ToolArguments')
         generate = @('Generator','PythonExecutable','ToolArguments')
         banner = @('ToolArguments')
-        build = $idf + $relay + @('Jobs'); clean = $idf + $relay; fullclean = $idf + $relay
-        flash = $idf + $relay + $serial + @('Jobs'); reset = $idf + $serial
+        build = $configuredFirmware + @('Jobs'); clean = $configuredFirmware; fullclean = $configuredFirmware
+        flash = $configuredFirmware + $serial + @('Jobs'); reset = $idf + $serial
         'inspect-flash' = @('Port','Baud','BuildDir','IdfPath','PythonExe')
-        monitor = $idf + $relay + $serial + @('ResetBeforeMonitor')
-        capture = $idf + $relay + $serial + @('DurationSeconds','OutputPath','ResetBeforeCapture')
+        monitor = $configuredFirmware + $serial + @('ResetBeforeMonitor')
+        capture = $configuredFirmware + $serial + @('DurationSeconds','OutputPath','ResetBeforeCapture')
         'sd-log' = $serial + @('StoredLog','OutputPath')
         'endurance-read' = $serial + @('OutputPath')
-        erase = $idf + $serial; reconfigure = $idf + $relay; 'set-target' = $idf + $relay; 'update-lock' = $idf + $relay
-        size = $idf + $relay + @('SizeOutputFormat','SizeOutputFile')
-        combo = $idf + $relay + $serial + @('Jobs','ResetBeforeMonitor'); recover = $idf + $relay + $serial + @('Jobs')
+        erase = $idf + $serial; reconfigure = $configuredFirmware; 'set-target' = $configuredFirmware; 'update-lock' = $configuredFirmware
+        size = $configuredFirmware + @('SizeOutputFormat','SizeOutputFile')
+        combo = $configuredFirmware + $serial + @('Jobs','ResetBeforeMonitor'); recover = $configuredFirmware + $serial + @('Jobs')
         ports = $inventory; discovery = @(); 'port-status' = $inventory + @('Port')
     }
 }

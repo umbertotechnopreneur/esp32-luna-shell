@@ -41,6 +41,7 @@ param(
     [ValidateSet('none','distance','wake-word','tts-sd','tts-flash')][string]$Feature = 'none',
     [switch]$ActivityClassifier,
     [switch]$ActivityCapture,
+    [switch]$AudioAudition,
     [string]$BoardConfig,
     [string]$RelayHost,
     [string]$RelayRoot,

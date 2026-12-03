@@ -96,6 +96,10 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNASHELL_BUILD_ENABLE_TTS)
     idf_component_optional_requires(PRIVATE LUNASHELL_tts)
 endif()
 
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNASHELL_CODY_AUDIO_AUDITION)
+    target_sources(${COMPONENT_LIB} PRIVATE "src/runtime/CODY_audio_audition.cpp")
+endif()
+
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNASHELL_CODY_RELAY_PROBE)
     idf_component_optional_requires(PRIVATE esp_http_client mbedtls tcp_transport esp-tls)
     target_sources(${COMPONENT_LIB} PRIVATE "src/runtime/CODY_relay_probe.cpp")

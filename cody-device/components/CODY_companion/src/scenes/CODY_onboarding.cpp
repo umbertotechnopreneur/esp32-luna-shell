@@ -100,6 +100,12 @@ namespace CODY {
 // Exception: Returns the original snapshot, route or admission failure.
 esp_err_t evaluate_saved_setup(SceneFrame &scene, bool &changed);
 
+#if CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
+// No parameters. Starts one asynchronous speaker audition at user request.
+// Exception: Returns the admission error if playback cannot start.
+esp_err_t start_audio_audition();
+#endif
+
 namespace {
 constexpr char kTag[] = "CODY_onboarding";
 #if defined(CODY_DEVICE_UI_ONLY)
@@ -1250,12 +1256,16 @@ void execute_command(const Command &command, Result &result)
             result.error = ESP_ERR_INVALID_STATE;
             return;
         }
+#if CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
+        result.error = start_audio_audition();
+#else
         constexpr char text[] = "Hello from Cody";
         LUNASHELL::SpeechRequest request{};
         request.language = LUNASHELL::SpeechLanguage::English;
         request.text = text;
         request.text_bytes = sizeof(text) - 1U;
         result.error = LUNASHELL::request_speech(request, result.speech_request_id);
+#endif
 #else
         result.error = ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -1805,7 +1815,11 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = "Synth Voice";
         break;
     case OnboardingAction::TestSynthVoice:
+#if CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
+        label = "Test sounds";
+#else
         label = "Test voice";
+#endif
         break;
     case OnboardingAction::CodexStatistics:
         label = "Codex stats";

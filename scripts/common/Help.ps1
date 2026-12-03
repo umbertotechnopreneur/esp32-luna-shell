@@ -137,6 +137,7 @@ function Show-DeviceHelp {
     Write-DeviceHelpText -Text 'Profiles: cody-companion, full, connected, ui-minimal, display-touch, headless, leg-edition. Cody defaults to tts-flash; other profiles default to none. Explicit features include none, distance, wake-word, tts-sd and tts-flash. Cody wake-word includes English flash TTS. Synthesis uses core 0 and the renderer core 1.' -Width $width
     Write-DeviceHelpEntry -Syntax '-BuildMode Debug|Release / -Jobs 0..8' -Description 'Default mode: Debug. Jobs defaults to 0 (automatic, capped at 8).' -Width $width
     Write-DeviceHelpEntry -Syntax '-ActivityClassifier [-ActivityCapture]' -Description 'Opt-in pretrained HAR observer on cody-companion with wake-word retained. Requires the local activity-model generator output. Capture logs real labeled-export inputs; neither option trains a model or changes power policy.' -Width $width
+    Write-DeviceHelpEntry -Syntax '-AudioAudition' -Description 'Use the isolated on-device audio test build. Requires the Cody Companion profile, wake-word feature and Debug mode. Repeat the option when configuring, building or flashing it.' -Width $width
     Write-DeviceHelpEntry -Syntax '-BuildDir / -IdfPath / -ToolsPath' -Description 'Override the selected build directory or the ESP-IDF installation/tool paths.' -Width $width
 
     Write-DeviceHelpSection -Title 'Preview and connection options' -Icon '📐' -Width $width -Subsection

@@ -40,6 +40,7 @@ param(
     [string]$Feature = "none",
     [switch]$ActivityClassifier,
     [switch]$ActivityCapture,
+    [switch]$AudioAudition,
 
     # A reviewed board YAML selects its compiler profile before ESP-IDF runs.
     [string]$BoardConfig,
@@ -413,6 +414,17 @@ if ($RelayHost) {
     $SelectedProfileVariant.default_build_dir += '-relay'
     $SelectedProfileVariant.component_roots = @($SelectedProfileVariant.component_roots) + @('esp_http_client', 'tcp_transport')
 }
+if ($AudioAudition) {
+    if ($Profile -ne 'cody-companion' -or $Feature -ne 'wake-word' -or $BuildMode -ne 'Debug') {
+        throw '-AudioAudition requires Cody Companion, wake-word and Debug.'
+    }
+    # Isolate audition output while keeping the selected dependency graph.
+    $SelectedProfileVariant = $SelectedProfileVariant |
+        ConvertTo-Json -Depth 20 | ConvertFrom-Json -Depth 20
+    $ProfileBuildKey += '-audio-audition'
+    $SelectedProfileVariant.generated_sdkconfig += '-audio-audition'
+    $SelectedProfileVariant.default_build_dir += '-audio-audition'
+}
 $hostArtifactSuffix = if ($IsLinux) { '-linux' } else { '' }
 $profileArtifactKey = "$ProfileBuildKey$hostArtifactSuffix"
 $FeaturePartitionPath = Get-FirmwareFeaturePartitionPath -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board
@@ -472,6 +484,9 @@ $featureOverlay = @(
     'CONFIG_PARTITION_TABLE_CUSTOM=y'
     ('CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="{0}"' -f $featurePartitionRelativePath)
 )
+if ($AudioAudition) {
+    $featureOverlay += 'CONFIG_LUNASHELL_CODY_AUDIO_AUDITION=y'
+}
 if ($RelayHost) {
     $featureOverlay += @(
         'CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y'
@@ -551,6 +566,9 @@ if ($WhatsAppExperimentalConfig) {
 # Throws before build/size/flash if the selected graph or generated settings disagree.
 function Assert-BoardSdkconfig {
     $activityConfigText = Get-Content -Raw -LiteralPath $ProfileSdkconfigPath
+    if ([regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNASHELL_CODY_AUDIO_AUDITION=y\r?$') -ne [bool]$AudioAudition) {
+        throw 'Generated audio audition configuration disagrees with -AudioAudition.'
+    }
     $relayEnabled = [regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNASHELL_CODY_RELAY_PROBE=y\r?$')
     if ($relayEnabled -ne [bool]$RelayHost) {
         throw 'Generated relay configuration disagrees with -RelayHost.'
@@ -1366,6 +1384,7 @@ function Get-DependencyLockUpdateCommand([string]$RequestedBuildDir) {
     $selector += " -Board $Board"
     if ($ActivityClassifier) { $selector += ' -ActivityClassifier' }
     if ($ActivityCapture) { $selector += ' -ActivityCapture' }
+    if ($AudioAudition) { $selector += ' -AudioAudition' }
     if ($RelayHost) { $selector += " -RelayHost $RelayHost" }
     return (
         "pwsh -NoProfile -File ./scripts/device.ps1 update-lock " +
@@ -1656,6 +1675,7 @@ function Get-SetTargetRecoveryCommand([string]$RequestedBuildDir) {
     $selector += " -Board $Board"
     if ($ActivityClassifier) { $selector += ' -ActivityClassifier' }
     if ($ActivityCapture) { $selector += ' -ActivityCapture' }
+    if ($AudioAudition) { $selector += ' -AudioAudition' }
     if ($RelayHost) { $selector += " -RelayHost $RelayHost" }
     return (
         "pwsh -NoProfile -File ./scripts/device.ps1 set-target " +

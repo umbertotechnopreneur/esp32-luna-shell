@@ -175,6 +175,8 @@ The fixed typewriter mailbox has its own purpose. The application mixer admits o
 
 ## Engineering and listening checks
 
+On the 1.75C, a Debug wake-word build with `-AudioAudition` exposes **Test sounds** under **Preferences > Behavior > Alerts & voice > Read aloud**. Select it with Sounds enabled and quiet hours inactive. The board speaks the same English sentence twice. The second pass adds a question bell while speech is playing. The battery, network and recording clips follow in that order. The audition uses the real TTS and speaker owners and logs each completed request to USB. Testing event detection requires real inputs for the corresponding device service.
+
 The native mixer and event-producer contracts passed on Windows. Studio rendered all 41 cues to nonzero 22.05 kHz output and verified distinct PCM for the 15 added cues. Sounds, volume, quiet hours and cancellation checks passed. The run reported 58 tests with two skipped preference symlink cases because the Windows account lacked symlink privileges. The ESP32-S3 Debug build with wake-word, voice input and flash TTS produced a 6,426,736-byte image with 12% of the application partition free. The device still needs a listening test. [Application image](../../artifacts/build-cody-companion-wake-word-debug/esp32_luna_shell.bin)
 
 | Area | Implementation status | Evidence to collect |
