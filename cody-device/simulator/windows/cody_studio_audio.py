@@ -20,7 +20,9 @@ CUE_KEYS = tuple("codex:" + name for name in (
     "working", "reading", "editing", "running", "response-ready", "paused", "interrupted",
     "session-ended", "connection-lost", "connection-restored", "question", "answer-received",
     "checks-passed", "checks-failed", "approval-required", "question-reminder", "bookmark-saved",
-    "questions-open", "activity-open")) + tuple("pet:" + name for name in (
+    "questions-open", "activity-open", "battery-low", "charging", "wifi-connected", "wifi-lost",
+    "pc-connected", "pc-lost", "provisioning-failed", "voice-start", "voice-send", "voice-queued",
+    "voice-unconfirmed", "voice-failure", "voice-cancelled", "battery-half", "battery-critical")) + tuple("pet:" + name for name in (
     "boot-ding", "birth-rise", "birth-greeting", "tap", "jump", "surprise", "first-boot-melody"))
 STATES = frozenset(("idle", "dispatched", "playing", "completed", "dropped-busy", "dropped-cooldown",
                     "suppressed", "expired", "failed", "unavailable"))
@@ -46,8 +48,20 @@ class AudioProbe(ctypes.Structure):
 # Raises serialization/filesystem errors without damaging the previous status.
 def write_status(directory, value):
     temporary = directory / "status.tmp.json"
+    destination = directory / "status.json"
     temporary.write_text(json.dumps(value, ensure_ascii=True), encoding="utf-8")
-    temporary.replace(directory / "status.json")
+    deadline = time.monotonic() + .5
+    while True:
+        try:
+            temporary.replace(destination)
+            return
+        except OSError as error:
+            # A Windows reader can deny delete sharing for the lifetime of its open handle.
+            # Keep both the complete new file and the old published name until replacement succeeds.
+            remaining = deadline - time.monotonic()
+            if getattr(error, "winerror", None) not in (5, 32, 33) or remaining <= 0:
+                raise
+            time.sleep(min(.01, remaining))
 
 
 class AudioAudition:
@@ -68,7 +82,8 @@ class AudioAudition:
     # path: Atomically published status belonging to this isolated native job.
     # required: True only after the child exit barrier, when a final publication must exist.
     # Raises ValueError for changed scenario/cue/build identity or malformed outcomes.
-    # Returns None for a missing in-progress publication; other I/O failures remain errors.
+    # Returns None if a live Windows publisher holds the path, or publication has not started.
+    # Raises OSError for failed final reads and other filesystem errors.
     def read_status(self, path, *, required=False):
         try:
             value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
@@ -76,6 +91,13 @@ class AudioAudition:
             # On a replace-based filesystem a reader may briefly miss the name.
             # The subsequent process barrier decides when absence becomes fatal.
             if not required:
+                return None
+            self.cancel()
+            raise
+        except PermissionError:
+            # A Windows rename may temporarily refuse an open, reported by the CRT as EACCES.
+            # Let the next UI tick retry. After child exit the same refusal is a real failure.
+            if sys.platform == "win32" and not required:
                 return None
             self.cancel()
             raise

@@ -1,3 +1,7 @@
+> **File name** `TODO.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\TODO.md`<br>
+> **Path relative to the repository root** `TODO.md`
+
 # Active work
 
 This file tracks open implementation and acceptance. See [planned-todo.md](planned-todo.md) for deferred work and development history. Apply [AGENTS.md](AGENTS.md) to each operation. An owner request authorizes relevant validation; physical device operations require separate authorization.
@@ -30,7 +34,7 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
    A prior 98-case suite repeated cases in reverse order and observed 42
    declared replay routes. ABI 3 binds question scope/IDs/count to the same frame;
    invalid question parents/duplicates preserve existing pixels and identity.
-   Audio audition retains 26 firmware cues with Sounds, volume and quiet hours
+   Audio audition exposes 41 firmware cues with Sounds, volume and quiet hours
    in separate processes. Every PDF page reserves three blank handwriting lines
    at 7 mm spacing. See `done.md` for current validation and inspected artifacts.
    S06 remains deferred for its native character/title overlap. Wi-Fi operation
@@ -169,7 +173,7 @@ Work is tracked on `feat/cody-vNext`. Keep the status below aligned with the [ph
 | CODY-NEXT-03 | Broker restores stable records and history under a new epoch and serves bounded state-v1 pages. Complete question correlation and executed acceptance. |
 | CODY-NEXT-04 | Broker preserves exact question, answer and confirmation evidence. Signed CCP1 owns delivery. Complete native turn correlation, state-v1 question publication and restart/race acceptance. |
 | CODY-NEXT-05 | DeviceSnapshotService serves generation-bound queries and the paired device restores counts, a bookmark and unresolved references. Verify storage and recovery. |
-| CODY-NEXT-06 | Studio A-F and expanded G integrate 104 acquired native source cases, 42 observed replay routes, populated read-only question previews, editable statistics, 26 firmware cue auditions and isolated atlas/PDF generation with handwriting space. See done.md for current acceptance. Extend unsupported lifecycles; Windows, human listening and physical acceptance remain pending. General worker/timer precision stays deferred. |
+| CODY-NEXT-06 | Studio A-F and expanded G integrate 104 acquired native source cases, 42 observed replay routes, populated read-only question previews, editable statistics, 41 selectable firmware sounds and isolated atlas/PDF generation with handwriting space. See done.md for current acceptance. Extend unsupported lifecycles; Windows, human listening and physical acceptance remain pending. General worker/timer precision stays deferred. |
 | CODY-NEXT-07 | Native CODY2D floppy-to-Muse showcase changes pose every ten visible seconds. Complete domain-driven direction and physical acceptance. |
 | CODY-NEXT-09 | Native Codex browser exposes Chats, Turns, Tool calls, Active calls, Events and Statistics. Finish Home/Tools gestures, two-dot chrome and hardware acceptance. |
 
@@ -254,6 +258,7 @@ Confirm Dot's supported surface and stable chat/reply IDs. Persist unread state 
   measure latency, stack headroom and memory on the device when authorized.
 - Run authorized focused host checks. On the round display, verify System, Memory, Firmware, terminal project QR, CPU baseline after standby and unavailable/failed readings.
 - Verify event sounds with Sounds on/off, quiet hours, microphone failure, voice capture, standby, battery thresholds and concurrent notices. Measure stack headroom and check for duplicate or late playback after navigation/reconnect.
+- On the physical speaker, compare the three battery motifs and Wi-Fi versus PC edges. Listen for intelligible speech and smooth changes of level when a notice arrives over four effects. Verify that recording starts cleanly and that the queue acknowledgement sounds only after receipt.
 - Check the optional 15-second globe, brightness pulse and pause at minimum, first-touch consumption, interruptions and dim/standby deadlines. Check Options during held touches and settings writes against idle display work and CPU.
 - Reload the plugin and verify context across tool working directories and consecutive 15-minute account counters. Verify the Ready-gated floppy cycle and boot audio on cold boot and software restart, including quiet hours and ordinary standby wake.
 
@@ -306,3 +311,7 @@ After the updated plugin loads, use a genuine new prompt to verify one advisory 
 ## Compiler failure on recurrence
 
 If an authorized build reproduces the ESP-DSP GCC internal segmentation fault in `dspi_conv_f32_ansi.c`, retain the invocation and diagnostic. Establish a reason beyond reproduction and obtain fresh authorization before any rerun.
+
+> **File name** `TODO.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\TODO.md`<br>
+> **Path relative to the repository root** `TODO.md`

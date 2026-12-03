@@ -1159,7 +1159,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
     }
     // Optional sound failures remain in the effects model; visual controls keep working.
     (void)CODY::update_device_effects(ui.character.effects, ui.model.dashboard.codex_presence,
-        ui.model.dashboard.codex_presence_error == ESP_OK, ui.model.dashboard.hardware.wifi,
+        ui.model.dashboard.codex_presence_error == ESP_OK, ui.model.dashboard.hardware,
         ui.model.dashboard.hardware_error == ESP_OK, ui.state.battery_banner, voice, now_us,
         CODY::onboarding_saved_wifi_startup_offline(now_us));
     const bool voucher_attention_allowed = !ui.state.mascot_home && CODY::onboarding_dashboard_active() &&
@@ -3080,7 +3080,7 @@ esp_err_t update_navigation()
             ui.state.about_from_options = false;
             ui.state.about_from_boot_menu = false;
             if (!in_options && ui.state.scene.valid && ui.state.scene.definition->id == CODY::SceneId::MakeItYours) {
-                ui.character.effects.feedback = CODY::DeviceFeedback::OptionsOpened;
+                play_touch_cue(ui);
             }
             invalidate();
         }

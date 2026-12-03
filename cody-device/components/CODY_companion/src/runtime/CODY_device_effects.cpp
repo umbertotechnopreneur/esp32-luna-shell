@@ -192,7 +192,7 @@ static_assert(kTapSamples * 1000U / kTapRateHz == 30U && kTapPcm.front() == 0 &&
     "The tap is 30 ms of mono PCM16 with silent boundaries");
 
 enum class SoundPriority : uint8_t {
-    None, Feedback, Connection, Wifi, Battery, Confirmation, Attention, EventNotice, VoiceWarning, CriticalBattery
+    None, Connection, Wifi, Battery, Confirmation, Attention, EventNotice, VoiceWarning, CriticalBattery
 };
 
 struct SoundRequest {
@@ -480,16 +480,33 @@ void observe_event(DeviceEffectsModel &model, int64_t now_us, SoundRequest &requ
 // model: Retained connection edge and disconnect confirmation time.
 // status: Already-aged link and app presence, independent of the selected dashboard.
 // status_valid: A failed snapshot copy is not evidence that a peer disconnected.
+// lan_ready: A current local IP permits a peer-specific connection indication.
 // now_us: Monotonic time; transient lease gaps do not repeatedly ring.
 // request: Receives one connection edge after the observed transition.
+// Exception: None.
 void observe_connection(DeviceEffectsModel &model, const LUNASHELL::CodexPresenceStatus &status,
-    bool status_valid, int64_t now_us, SoundRequest &request)
+    bool status_valid, bool lan_ready, int64_t now_us, SoundRequest &request)
 {
-    if (!status_valid) {
+    if (!lan_ready) {
+        // An established peer returns silently after a local outage. Old app presence can outlive the IP.
+        if (model.connected || model.peer_recovery_after_us > 0) model.peer_recovery_after_us = now_us;
+        model.connection_known = false;
+        model.connection_lost_at_us = 0;
+        return;
+    }
+    if (!status_valid || !model.wifi_ready) {
+        model.connection_lost_at_us = 0;
         return;
     }
     const bool connected = current(status.codex_link) && status.codex_app_open &&
         status.codex_link_state == LUNASHELL::CodexLinkState::Connected;
+    if (model.peer_recovery_after_us > 0) {
+        if (!connected || status.codex_link.last_success_at_us <= model.peer_recovery_after_us) return;
+        model.peer_recovery_after_us = 0;
+        model.connected = true;
+        model.connection_known = true;
+        return;
+    }
     if (!model.connection_known) {
         model.connection_known = true;
         model.connected = connected;
@@ -499,7 +516,7 @@ void observe_connection(DeviceEffectsModel &model, const LUNASHELL::CodexPresenc
         model.connection_lost_at_us = 0;
         if (!model.connected) {
             model.connected = true;
-            choose(request, CodexAudioCue::ConnectionRestored, SoundPriority::Connection);
+            choose(request, CodexAudioCue::PcConnected, SoundPriority::Connection);
         }
     } else if (model.connected) {
         if (model.connection_lost_at_us <= 0 || now_us < model.connection_lost_at_us) {
@@ -507,7 +524,7 @@ void observe_connection(DeviceEffectsModel &model, const LUNASHELL::CodexPresenc
         } else if (now_us - model.connection_lost_at_us >= kDisconnectDwellUs) {
             model.connected = false;
             model.connection_lost_at_us = 0;
-            choose(request, CodexAudioCue::ConnectionLost, SoundPriority::Connection);
+            choose(request, CodexAudioCue::PcLost, SoundPriority::Connection);
         }
     }
 }
@@ -517,9 +534,11 @@ void observe_connection(DeviceEffectsModel &model, const LUNASHELL::CodexPresenc
 // status_valid: False when reading the enclosing snapshot failed.
 // now_us: Monotonic time used only for the continuous observation dwell.
 // startup_wifi_offline: The startup owner has finished its passive saved-network grace.
+// provisioning: An observed provisioning session owns its terminal success or failure cue.
 // request: Receives a local Wi-Fi edge, ahead of a coincident Codex connection cue.
+// Exception: None.
 void observe_wifi(DeviceEffectsModel &model, const LUNASHELL::WifiSnapshot &wifi,
-    bool status_valid, int64_t now_us, bool startup_wifi_offline, SoundRequest &request)
+    bool status_valid, int64_t now_us, bool startup_wifi_offline, bool provisioning, SoundRequest &request)
 {
     if (!status_valid || !wifi.connection_state_valid || wifi.data_stale) {
         model.wifi_edge_since_us = 0;
@@ -538,7 +557,7 @@ void observe_wifi(DeviceEffectsModel &model, const LUNASHELL::WifiSnapshot &wifi
         // a real first result, unlike missing credentials or an in-progress lease.
         model.wifi_result_known = true;
         model.wifi_edge_since_us = 0;
-        choose(request, CodexAudioCue::ChecksFailed, SoundPriority::Wifi);
+        if (!provisioning) choose(request, CodexAudioCue::WifiLost, SoundPriority::Wifi);
         return;
     }
     if (ready == model.wifi_ready || (wifi.connected && !ready)) {
@@ -556,17 +575,20 @@ void observe_wifi(DeviceEffectsModel &model, const LUNASHELL::WifiSnapshot &wifi
     model.wifi_ready = ready;
     model.wifi_result_known = true;
     model.wifi_edge_since_us = 0;
-    choose(request, ready ? CodexAudioCue::ChecksPassed : CodexAudioCue::ChecksFailed, SoundPriority::Wifi);
+    if (!provisioning) choose(request, ready ? CodexAudioCue::WifiConnected : CodexAudioCue::WifiLost, SoundPriority::Wifi);
 }
 
 // model: Successfully read provisioning lifecycle and previously observed live session.
+// lan_down: The current Wi-Fi owner confirms the local link is down.
 // request: Receives success only for a verified online session, or its real failure.
-void observe_pairing(DeviceEffectsModel &model, SoundRequest &request)
+// Returns true while provisioning owns the local Wi-Fi transition.
+// Exception: None.
+bool observe_pairing(DeviceEffectsModel &model, bool lan_down, SoundRequest &request)
 {
     using State = LUNASHELL::ProvisioningState;
     const auto &pairing = model.pairing.provisioning;
     if (!pairing.data_valid || pairing.data_stale || pairing.session_id == 0) {
-        return;
+        return false;
     }
     switch (pairing.state) {
     case State::Starting:
@@ -577,45 +599,92 @@ void observe_pairing(DeviceEffectsModel &model, SoundRequest &request)
             model.pairing_session = pairing.session_id;
             model.pairing_terminal_announced = false;
         }
-        return;
+        return true;
     default: break;
     }
     if (model.pairing_session != pairing.session_id || model.pairing_terminal_announced) {
+        return false;
+    }
+    if (pairing.state == State::Success) {
+        if (pairing.last_error == ESP_OK && model.pairing.wifi_online) {
+            model.pairing_terminal_announced = true;
+            // readPairingObservation confirms a real local IP. Consume the same DHCP edge here.
+            model.wifi_ready = true;
+            model.wifi_result_known = true;
+            model.wifi_edge_since_us = 0;
+            choose(request, CodexAudioCue::WifiConnected, SoundPriority::Confirmation);
+        }
+        return true;
+    }
+    if (pairing.state == State::Failed || pairing.state == State::Poisoned) {
+        model.pairing_terminal_announced = true;
+        if (lan_down) {
+            model.wifi_ready = false;
+            model.wifi_result_known = true;
+            model.wifi_edge_since_us = 0;
+        }
+        choose(request, CodexAudioCue::ProvisioningFailed, SoundPriority::Attention);
+        return true;
+    }
+    return false;
+}
+
+// model: Power-state baseline retained across current PMU samples only.
+// battery: Read-only PMU projection from the same acquisition used for the battery UI.
+// valid: True when the complete hardware observation was read successfully.
+// now_us: Current monotonic time used to reject future sample timestamps.
+// request: Receives the rising edge into measured charging.
+// Exception: None.
+void observe_charging(DeviceEffectsModel &model, const LUNASHELL::BatterySnapshot &battery,
+    bool valid, int64_t now_us, SoundRequest &request)
+{
+    if (!valid || !current(battery) || battery.health != LUNASHELL::DeviceHealth::Ready ||
+        !battery.battery_present || battery.last_success_at_us <= 0 || battery.last_success_at_us > now_us) {
+        model.charging_known = false;
         return;
     }
-    if (pairing.state == State::Success && pairing.last_error == ESP_OK && model.pairing.wifi_online) {
-        model.pairing_terminal_announced = true;
-        choose(request, CodexAudioCue::ConnectionRestored, SoundPriority::Confirmation);
-    } else if (pairing.state == State::Failed || pairing.state == State::Poisoned) {
-        model.pairing_terminal_announced = true;
-        choose(request, CodexAudioCue::Interrupted, SoundPriority::Attention);
+    const bool charging = std::strcmp(battery.power_state, "charging") == 0;
+    if ((charging && !battery.usb_present && !battery.vbus_good) ||
+        (!charging && std::strcmp(battery.power_state, "standby") != 0 &&
+         std::strcmp(battery.power_state, "discharging") != 0)) {
+        model.charging_known = false;
+        return;
     }
+    if (model.charging_known && !model.charging && charging) {
+        choose(request, CodexAudioCue::Charging, SoundPriority::Battery);
+    }
+    model.charging_known = true;
+    model.charging = charging;
 }
 
 // model: Sequence already attempted; audio never acknowledges the visual battery banner.
 // battery: Canonical threshold notice maintained by the device's battery model.
-// request: Receives one severity-specific cue using existing short PCM assets.
+// request: Receives a dedicated battery cue, with a critical cadence at or below 5 percent.
+// Exception: None.
 void observe_battery(DeviceEffectsModel &model, const BatteryAlertNotice &battery, SoundRequest &request)
 {
     if (battery.sequence == 0 || battery.sequence == model.battery_sequence || battery.kind == BatteryAlertKind::None) {
         return;
     }
-    model.battery_sequence = battery.sequence;
+    // A protected microphone can defer a critical alert only while this exact banner is still current.
+    if (battery.kind != BatteryAlertKind::Level5 && battery.kind != BatteryAlertKind::Empty) {
+        model.battery_sequence = battery.sequence;
+    }
     switch (battery.kind) {
     case BatteryAlertKind::Level50:
-        choose(request, CodexAudioCue::QuestionReminder, SoundPriority::Battery);
+        choose(request, CodexAudioCue::BatteryHalf, SoundPriority::Battery);
         break;
     case BatteryAlertKind::Level20:
-        choose(request, CodexAudioCue::Paused, SoundPriority::Battery);
+        choose(request, CodexAudioCue::BatteryLow, SoundPriority::Battery);
         break;
     case BatteryAlertKind::Level10:
-        choose(request, CodexAudioCue::ConnectionLost, SoundPriority::Battery);
+        choose(request, CodexAudioCue::BatteryCritical, SoundPriority::Battery);
         break;
     case BatteryAlertKind::Level5:
-        choose(request, CodexAudioCue::ConnectionLost, SoundPriority::CriticalBattery, 2);
+        choose(request, CodexAudioCue::BatteryCritical, SoundPriority::CriticalBattery, 2);
         break;
     case BatteryAlertKind::Empty:
-        choose(request, CodexAudioCue::ConnectionLost, SoundPriority::CriticalBattery, 3);
+        choose(request, CodexAudioCue::BatteryCritical, SoundPriority::CriticalBattery, 3);
         break;
     case BatteryAlertKind::None: break;
     }
@@ -647,6 +716,7 @@ bool voice_sound_state_known(const LUNASHELL::VoiceSnapshot &voice, int64_t now_
 // now_us: Monotonic time used to admit sounds only near their actual transitions.
 // request: Replaces other sounds on the voice route and suppresses them during capture.
 // Returns whether the shared Codex sound channel must remain suspended this tick.
+// Exception: None.
 bool observe_voice(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice,
     int64_t now_us, SoundRequest &request)
 {
@@ -672,7 +742,7 @@ bool observe_voice(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *vo
         if (!model.voice_start_announced && input.countdown_seconds == 3 && input.changed_at_us > 0 &&
             now_us >= input.changed_at_us && now_us - input.changed_at_us <= kVoiceCountdownCueFreshnessUs) {
             model.voice_start_announced = true;
-            choose(request, CodexAudioCue::ResponseReady, SoundPriority::Confirmation);
+            choose(request, CodexAudioCue::VoiceStart, SoundPriority::Confirmation);
         }
         return input.countdown_seconds < 2;
     }
@@ -685,7 +755,7 @@ bool observe_voice(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *vo
         if (now_us - input.changed_at_us < kVoiceResultDwellUs) {
             request = {};
             if (!model.voice_close_announced) {
-                const auto cue = destination_blocked ? CodexAudioCue::Interrupted : CodexAudioCue::ChecksFailed;
+                const auto cue = destination_blocked ? CodexAudioCue::VoiceFailure : CodexAudioCue::VoiceUnconfirmed;
                 choose(request, cue, SoundPriority::VoiceWarning, destination_blocked ? 2 : 1);
             }
         } else {
@@ -696,9 +766,10 @@ bool observe_voice(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *vo
     }
     if (input.end_sent && !model.voice_send_announced && input.changed_at_us > 0 && now_us >= input.changed_at_us) {
         model.voice_send_announced = true;
-        if (now_us - input.changed_at_us <= kVoiceCloseCueFreshnessUs) {
+        // END publishes Sending again. A later PC receipt or terminal phase must never replay Send.
+        if (input.phase == Phase::Sending && now_us - input.changed_at_us <= kVoiceCloseCueFreshnessUs) {
             request = {};
-            choose(request, CodexAudioCue::Running, SoundPriority::Confirmation);
+            choose(request, CodexAudioCue::VoiceSend, SoundPriority::Confirmation);
             return false;
         }
     }
@@ -716,9 +787,11 @@ bool observe_voice(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *vo
             model.voice_close_announced = true;
             if (age_us - kVoiceResultDwellUs <= kVoiceCloseCueFreshnessUs) {
                 request = {};
-                const bool delivered = input.phase == Phase::Delivered && input.error == ESP_OK;
-                choose(request, delivered ? CodexAudioCue::SessionEnded : CodexAudioCue::Interrupted,
-                    SoundPriority::Confirmation);
+                // Received only acknowledges bytes on the PC. Delivered follows successful native queue admission.
+                const bool queued = input.phase == Phase::Delivered && input.end_sent && input.error == ESP_OK;
+                const auto cue = queued ? CodexAudioCue::VoiceQueued :
+                    input.phase == Phase::Cancelled ? CodexAudioCue::VoiceCancelled : CodexAudioCue::VoiceFailure;
+                choose(request, cue, SoundPriority::Confirmation);
             }
         }
     }
@@ -731,7 +804,7 @@ bool observe_voice(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *vo
 esp_err_t dispatch_sound(const SoundRequest &request, CodexAudioStatus &playback)
 {
     return request.repetitions == 1
-        ? notify_codex_audio(request.cue, playback)
+        ? notify_codex_audio(request.cue, playback, LUNASHELL_AUDIO_MIX_NOTICE)
         : notify_codex_audio_sequence(request.cue, request.repetitions, 150, playback);
 }
 
@@ -830,6 +903,7 @@ esp_err_t play_pet_cue(DeviceEffectsModel &model, PetCue cue, const LUNASHELL::V
 
 // model: Retains the optional tap result without delaying touch handling.
 // voice: Latest canonical input observation, or null for builds without voice.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_tap_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
@@ -841,7 +915,7 @@ void play_device_tap_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapsh
     lunashell_audio_cue_status_t status{};
     const lunashell_audio_request_t request{kTapPcm.data(), kTapPcm.size(), kTapRateHz,
         kTapCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
-        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
     const auto error = LUNASHELL_audio_submit(&request, &status);
     if (error != ESP_OK && error != model.tap_audio_error) {
         ESP_LOGW(kTag, "Tap cue admission failed (%s)", esp_err_to_name(error));
@@ -851,6 +925,7 @@ void play_device_tap_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapsh
 
 // model: Retains the optional confirmation's actual admission result.
 // voice: Current voice observation, or null when voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_preference_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
@@ -859,7 +934,7 @@ void play_device_preference_cue(DeviceEffectsModel &model, const LUNASHELL::Voic
     lunashell_audio_cue_status_t status{};
     const lunashell_audio_request_t request{kPreferencePcm.data(), kPreferencePcm.size(), kTapRateHz,
         kPreferenceCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
-        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
     const auto error = LUNASHELL_audio_submit(&request, &status);
     if (error != ESP_OK && error != model.preference_audio_error) {
         ESP_LOGW(kTag, "Preference cue admission failed (%s)", esp_err_to_name(error));
@@ -869,13 +944,14 @@ void play_device_preference_cue(DeviceEffectsModel &model, const LUNASHELL::Voic
 
 // model: Retains the optional confirmed-bookmark admission result.
 // voice: Current voice observation, or null when voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_bookmark_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
     if (voice != nullptr && (!voice_input_stopped(voice->input.phase) ||
             !voice_sound_state_known(*voice, esp_timer_get_time()))) return;
     CodexAudioStatus status{};
-    const auto error = notify_codex_audio(CodexAudioCue::BookmarkSaved, status);
+    const auto error = notify_codex_audio(CodexAudioCue::BookmarkSaved, status, LUNASHELL_AUDIO_MIX_EFFECT);
     if (error != ESP_OK && error != model.bookmark_audio_error) {
         ESP_LOGW(kTag, "Bookmark cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -884,13 +960,14 @@ void play_device_bookmark_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceS
 
 // model: Retains the optional Events navigation cue's actual admission result.
 // voice: Current voice observation, or null when voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_questions_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
     if (voice != nullptr && (!voice_input_stopped(voice->input.phase) ||
             !voice_sound_state_known(*voice, esp_timer_get_time()))) return;
     CodexAudioStatus status{};
-    const auto error = notify_codex_audio(CodexAudioCue::QuestionsOpen, status);
+    const auto error = notify_codex_audio(CodexAudioCue::QuestionsOpen, status, LUNASHELL_AUDIO_MIX_EFFECT);
     if (error != ESP_OK && error != model.questions_audio_error) {
         ESP_LOGW(kTag, "Questions navigation cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -899,13 +976,14 @@ void play_device_questions_cue(DeviceEffectsModel &model, const LUNASHELL::Voice
 
 // model: Retains the optional current-activity navigation cue's actual result.
 // voice: Current voice observation, or null when voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_activity_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
     if (voice != nullptr && (!voice_input_stopped(voice->input.phase) ||
             !voice_sound_state_known(*voice, esp_timer_get_time()))) return;
     CodexAudioStatus status{};
-    const auto error = notify_codex_audio(CodexAudioCue::ActivityOpen, status);
+    const auto error = notify_codex_audio(CodexAudioCue::ActivityOpen, status, LUNASHELL_AUDIO_MIX_EFFECT);
     if (error != ESP_OK && error != model.activity_audio_error) {
         ESP_LOGW(kTag, "Activity navigation cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -914,6 +992,7 @@ void play_device_activity_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceS
 
 // model: Retains optional admission failures without waiting for the speaker.
 // voice: Current canonical voice observation, or null when voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_key_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
@@ -922,7 +1001,7 @@ void play_device_key_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapsh
     lunashell_audio_cue_status_t status{};
     const lunashell_audio_request_t request{kTapPcm.data(), 320, kTapRateHz,
         kKeyCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
-        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
     const auto error = LUNASHELL_audio_submit(&request, &status);
     if (error != ESP_OK && error != model.tap_audio_error) {
         ESP_LOGW(kTag, "Keyboard cue admission failed (%s)", esp_err_to_name(error));
@@ -932,6 +1011,7 @@ void play_device_key_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapsh
 
 // model: Retains the optional wake chime's admission result.
 // voice: Current voice observation, or null where voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_wake_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
@@ -940,7 +1020,7 @@ void play_device_wake_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnaps
     lunashell_audio_cue_status_t status{};
     const lunashell_audio_request_t request{kWakePcm.data(), kWakePcm.size(), kTapRateHz,
         kWakeCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
-        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
     const auto error = LUNASHELL_audio_submit(&request, &status);
     if (error != ESP_OK && error != model.wake_audio_error) {
         ESP_LOGW(kTag, "Wake cue admission failed (%s)", esp_err_to_name(error));
@@ -950,6 +1030,7 @@ void play_device_wake_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnaps
 
 // model: Retains the jump cue's admission result without changing the pet state.
 // voice: Current voice observation, or null when voice is excluded.
+// Exception: None. The optional admission error stays in the effects model.
 void play_device_jump_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice)
 {
     if (!model.prepared || model.preparation_error != ESP_OK) return;
@@ -958,7 +1039,7 @@ void play_device_jump_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnaps
     lunashell_audio_cue_status_t status{};
     const lunashell_audio_request_t request{kJumpPcm.data(), kJumpPcm.size(), kTapRateHz,
         kJumpCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
-        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
     const auto error = LUNASHELL_audio_submit(&request, &status);
     if (error != ESP_OK && error != model.jump_audio_error) {
         ESP_LOGW(kTag, "Jump cue admission failed (%s)", esp_err_to_name(error));
@@ -1057,8 +1138,8 @@ lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, 
 // model: Retained effect identities and canonical projection scratch, never a scene-owned cache.
 // status: Existing canonical status used for source admission and connection edges.
 // status_valid: Read success for status; false never manufactures a disconnection event.
-// wifi: Independent canonical hardware Wi-Fi observation.
-// wifi_valid: Read success for Wi-Fi, independent of the application projection.
+// hardware: Canonical local Wi-Fi and PMU observations already acquired by the dashboard.
+// hardware_valid: Read success of the hardware projection, independent of app presence.
 // battery: Existing warning identity without altering its independent visual acknowledgment.
 // voice: Optional already-read canonical recording observation.
 // now_us: Monotonic time for expiry, debouncing and reminder policy.
@@ -1066,18 +1147,11 @@ lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, 
 // Exception: Preserves the first original read or playback error, logging only cause changes.
 esp_err_t update_device_effects(DeviceEffectsModel &model,
     const LUNASHELL::CodexPresenceStatus &status, bool status_valid,
-    const LUNASHELL::WifiSnapshot &wifi, bool wifi_valid,
+    const LUNASHELL::HardwareStatus &hardware, bool hardware_valid,
     const BatteryAlertNotice &battery, const LUNASHELL::VoiceSnapshot *voice, int64_t now_us,
     bool startup_wifi_offline)
 {
     SoundRequest request{};
-    switch (model.feedback) {
-    case DeviceFeedback::OptionsOpened:
-        choose(request, CodexAudioCue::ConnectionRestored, SoundPriority::Feedback);
-        break;
-    case DeviceFeedback::None: break;
-    }
-    model.feedback = DeviceFeedback::None;
     auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
     model.event_error = snapshots.readCodexEventObservation(model.event);
     model.pairing_error = snapshots.readPairingObservation(model.pairing);
@@ -1100,18 +1174,30 @@ esp_err_t update_device_effects(DeviceEffectsModel &model,
     if (cadence_gap) {
         model.event_sound = {};
         model.connection_known = false;
+        model.charging_known = false;
         model.connection_lost_at_us = 0;
         model.wifi_edge_since_us = 0;
     }
     observe_event(model, now_us, request);
     const auto event_sound_error = select_event_sound(model, request);
-    observe_connection(model, status, status_valid, now_us, request);
-    observe_wifi(model, wifi, wifi_valid, now_us, startup_wifi_offline, request);
-    if (model.pairing_error == ESP_OK) {
-        observe_pairing(model, request);
-    }
-    observe_battery(model, battery, request);
+    const auto &wifi = hardware.wifi;
+    const bool wifi_known = hardware_valid && wifi.connection_state_valid && !wifi.data_stale;
+    const bool lan_ready = wifi_known && wifi.started && wifi.connected && wifi.ip_acquired && wifi.ip_address[0] != '\0';
+    const bool lan_down = wifi_known && (!wifi.started || !wifi.connected);
+    const bool provisioning = model.pairing_error == ESP_OK && observe_pairing(model, lan_down, request);
+    observe_wifi(model, wifi, hardware_valid, now_us, startup_wifi_offline, provisioning, request);
+    // Unknown hardware cannot start a recovery ledger or charge a disconnection dwell.
+    if (wifi_known) observe_connection(model, status, status_valid, lan_ready, now_us, request);
+    else model.connection_lost_at_us = 0;
+    if (hardware_valid && current(hardware.battery)) observe_battery(model, battery, request);
+    observe_charging(model, hardware.battery, hardware_valid, now_us, request);
+    const SoundRequest critical = request.priority == SoundPriority::CriticalBattery ? request : SoundRequest{};
     const bool suspended = observe_voice(model, voice, now_us, request);
+    if (!suspended && critical.priority == SoundPriority::CriticalBattery &&
+        (voice == nullptr || voice_input_stopped(voice->input.phase) || voice->input.end_sent)) {
+        request = critical;
+        model.battery_sequence = battery.sequence;
+    }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
     const auto speech_error = observe_event_speech(model, now_us, suspended);
     if (speech_error != ESP_OK && speech_error != model.event_speech_error) {

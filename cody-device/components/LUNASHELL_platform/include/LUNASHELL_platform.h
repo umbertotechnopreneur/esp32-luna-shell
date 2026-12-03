@@ -641,7 +641,15 @@ typedef enum {
     LUNASHELL_AUDIO_WAVE_NOISE,
 } lunashell_audio_wave_t;
 
-typedef struct {
+// EFFECT yields to an incoming notice or speech. NOTICE protects important
+// feedback. AUTO uses the existing channel and Codex event kind.
+typedef enum {
+    LUNASHELL_AUDIO_MIX_AUTO = 0,
+    LUNASHELL_AUDIO_MIX_EFFECT,
+    LUNASHELL_AUDIO_MIX_NOTICE,
+} lunashell_audio_mix_role_t;
+
+typedef struct lunashell_audio_request_t {
     const int16_t *samples;
     size_t sample_count;
     uint32_t sample_rate_hz;
@@ -660,6 +668,11 @@ typedef struct {
     bool pin_terminal;
     uint32_t feedback_generation;
     int64_t requested_at_us;
+#ifdef __cplusplus
+    lunashell_audio_mix_role_t mix_role = LUNASHELL_AUDIO_MIX_AUTO;
+#else
+    lunashell_audio_mix_role_t mix_role;
+#endif
 } lunashell_audio_request_t;
 
 // request: Immutable PCM or oscillator metadata; PCM stays valid until terminal status.

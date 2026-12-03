@@ -23,6 +23,21 @@ enum class CodexAudioCue : uint32_t {
     BookmarkSaved = 0x43430011U,
     QuestionsOpen = 0x43430018U,
     ActivityOpen = 0x43430019U,
+    BatteryLow = 0x43430020U,
+    Charging = 0x43430021U,
+    WifiConnected = 0x43430022U,
+    WifiLost = 0x43430023U,
+    PcConnected = 0x43430024U,
+    PcLost = 0x43430025U,
+    ProvisioningFailed = 0x43430026U,
+    VoiceStart = 0x43430027U,
+    VoiceSend = 0x43430028U,
+    VoiceQueued = 0x43430029U,
+    VoiceUnconfirmed = 0x4343002AU,
+    VoiceFailure = 0x4343002BU,
+    VoiceCancelled = 0x4343002CU,
+    BatteryHalf = 0x4343002DU,
+    BatteryCritical = 0x4343002EU,
 };
 namespace CodexAudioAssets {
 struct Clip {
@@ -31,7 +46,7 @@ struct Clip {
     size_t sample_count;
     uint32_t sample_rate_hz;
 };
-inline constexpr size_t clip_count = 19;
+inline constexpr size_t clip_count = 34;
 extern const Clip clips[clip_count];
 } // namespace CodexAudioAssets
 } // namespace CODY

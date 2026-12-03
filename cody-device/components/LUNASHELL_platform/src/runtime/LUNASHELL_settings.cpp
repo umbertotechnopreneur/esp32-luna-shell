@@ -713,10 +713,20 @@ public:
 };
 }
 
+// No parameters. Returns the single settings owner used by all device tasks.
+// Exception: None. Storage for the owner is static on every target.
 UserSettingsService &UserSettingsService::instance()
 {
+#if defined(CODY_HOST_SIMULATOR) && defined(_WIN32)
+    // Windows stops the simulated FreeRTOS workers before DLL teardown. Keep
+    // their process-owned settings alive so no destructor queues work to a dead task.
+    alignas(UserSettingsService) static unsigned char storage[sizeof(UserSettingsService)];
+    static auto *const service = new (storage) UserSettingsService;
+    return *service;
+#else
     static UserSettingsService service;
     return service;
+#endif
 }
 
 UserSettingsService::~UserSettingsService()

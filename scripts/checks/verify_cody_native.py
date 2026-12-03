@@ -25,6 +25,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import tempfile
 import wave
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.common.cody_rig_contract import evaluate, load_contract
 from scripts.common.cody_rig_types import FaceChannel, channel_name, face_channel
 from scripts.common.cody_native_checks import compile_command, resolve_compiler, run_stage
+from scripts.common.cody_host_compiler import prepare_host_compiler
 
 
 # No parameters: inspect only versioned model-notice inputs and outputs, without audio playback or regeneration.
@@ -137,20 +139,71 @@ def compare_geometry(fixture: dict) -> None:
         compare_named_world(expected, case["world"], f"extended face {index}")
 
 
+# compiler: Native C++ driver prepared for the current host.
+# Exception: Propagates the original compiler, executable and filesystem failures.
+def check_audio_mixer(compiler: str) -> None:
+    parent = ROOT / "artifacts/checks"
+    parent.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="cody-audio-mixer-", dir=parent))
+    executable = output / "audio-mixer-contract.exe"
+    includes = ("cody-device/simulator/native/audio_platform", "cody-device/simulator/native/platform",
+                "cody-device/components/LUNASHELL_platform/include", "cody-device/components/LUNASHELL_platform/src/audio")
+    definitions = ("CONFIG_LUNASHELL_BUILD_ENABLE_TTS=1", "CONFIG_LUNASHELL_BUILD_ENABLE_AUDIO=1",
+                   "CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311=1",
+                   "CONFIG_LUNASHELL_BUILD_AUDIO_INPUT_DRIVER_NONE=1")
+    # The ordinary native simulator omits TTS. Compile the actual enabled owner against its desktop BSP.
+    owner = ("cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_audio.cpp",)
+    owner_object = output / "LUNASHELL_audio.obj"
+    command = compile_command(compiler, includes, owner, owner_object, definitions, cxx_standard=20)
+    if Path(compiler).stem.lower() == "cl":
+        # /Fe names a linked image. With /c, name the object explicitly using /Fo.
+        command = [option for option in command if not option.startswith(("/Fo", "/Fe"))]
+        command.extend(("/c", f"/Fo{owner_object}"))
+    else:
+        # Clang/GCC retain compile_command's explicit -o <object> destination.
+        command.append("-c")
+    run_stage(command, output, "compile-tts-owner")
+    if not owner_object.is_file():
+        raise FileNotFoundError(f"The TTS owner compilation did not produce {owner_object}")
+    sources = ("scripts/tests/audio_mixer_contract.cpp",)
+    run_stage(compile_command(compiler, includes, sources, executable, definitions, cxx_standard=20), output, "compile")
+    result = run_stage([str(executable)], output, "audio-mixer")
+    print(result.stdout, end="")
+
+    # Drive the actual event producer and catalog with canonical observations and a recording output boundary.
+    device_includes = ("scripts/tests/cody_native", "cody-device/components/CODY_companion/include",
+                       "cody-device/components/LUNASHELL_platform/include", "cody-device/assets/cody/audio/codex-actions/generated")
+    device_sources = ("scripts/tests/cody_native/device_sound_contract.cpp",
+                      "cody-device/components/CODY_companion/src/runtime/CODY_device_effects.cpp",
+                      "cody-device/components/CODY_companion/src/runtime/CODY_codex_audio.cpp",
+                      "cody-device/assets/cody/audio/codex-actions/generated/codex_audio_assets.cpp")
+    device_executable = output / "device-sound-contract.exe"
+    run_stage(compile_command(compiler, device_includes, device_sources, device_executable, cxx_standard=20),
+              output, "compile-device-sound")
+    print(run_stage([str(device_executable)], output, "device-sound").stdout, end="")
+
+
 # argv: Explicit CLI options forwarded through scripts/device.ps1 check -Check cody-native.
 # Raises original compiler, execution, contract or filesystem errors after saving their status.
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", help="Existing host clang++, g++ or cl; nothing is installed")
-    parser.add_argument("--simd-model", action="store_true",
-                        help="Exercise firmware packing/dispatch with a host arithmetic model, not S3 assembly")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--simd-model", action="store_true",
+                       help="Exercise firmware packing/dispatch with a host arithmetic model, not S3 assembly")
+    modes.add_argument("--audio-mixer-only", action="store_true",
+                       help="Compile the TTS output owner and check streams, mixer admission, PCM gain and device event cues")
     args = parser.parse_args(argv)
+    if args.audio_mixer_only:
+        check_audio_mixer(resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler())
+        return
     output = ROOT / ("artifacts/checks/cody-native-simd-model" if args.simd_model else "artifacts/checks/cody-native")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "failed", "scope": "portable C++ and Python geometry; hardware unverified"}
     try:
         report["model_cost_audio"] = check_model_cost_audio()
         compiler = resolve_compiler(args.compiler)
+        check_audio_mixer(compiler)
         executable = output / "raster-contract.exe"
         include_dirs = ("scripts/tests/cody_native", "cody-device/components/CODY2D/include",
                         "cody-device/components/LUNASHELL_platform/include", "cody-device/assets/cody/scenes/generated",

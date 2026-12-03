@@ -5,13 +5,14 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import sys
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from cody_studio_audio import AudioAudition, CUE_KEYS, SESSION_ROOT
+from cody_studio_audio import AudioAudition, CUE_KEYS, SESSION_ROOT, write_status
 from cody_studio_scenario import default_scenario
 
 
@@ -59,6 +60,53 @@ class AudioStatusContractTests(unittest.TestCase):
         self.status = {"schema": "cody.studio.audio.v1", "scenario_revision": "scenario", "cue": "pet:tap",
                        "library_sha256": "build", "state": "playing", "error": 0}
         self.path.write_text(json.dumps(self.status), encoding="utf-8")
+
+    # self: A real Windows reader holds the prior status across the child's first replace.
+    # Raises AssertionError if publication loses the old status or fails after the reader closes.
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows file sharing")
+    def test_writer_recovers_after_windows_reader_closes(self):
+        updated = dict(self.status, state="completed")
+        with self.path.open("r", encoding="utf-8") as reader:
+            # delay: Bounded retry delay selected by the child after a real sharing failure.
+            # Raises AssertionError if the previous complete status was damaged before handoff.
+            def release_reader(delay):
+                self.assertGreater(delay, 0)
+                self.assertEqual(json.load(reader), self.status)
+                reader.close()
+
+            with patch("cody_studio_audio.time.sleep", side_effect=release_reader) as retry:
+                write_status(self.directory, updated)
+        retry.assert_called_once()
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), updated)
+        self.assertFalse((self.directory / "status.tmp.json").exists())
+
+    # self: A permanently denied replacement; advance the deadline without delaying the test.
+    # Raises AssertionError if the filesystem error is hidden or the last complete status is lost.
+    def test_writer_propagates_persistent_windows_denial(self):
+        denial = PermissionError("locked status")
+        denial.winerror = 5
+        with patch.object(Path, "replace", side_effect=denial) as replace, \
+                patch("cody_studio_audio.time.monotonic", side_effect=[10.0, 10.1, 10.51]), \
+                patch("cody_studio_audio.time.sleep") as retry:
+            with self.assertRaises(PermissionError) as raised:
+                write_status(self.directory, dict(self.status, state="completed"))
+        self.assertIs(raised.exception, denial)
+        self.assertEqual(replace.call_count, 2)
+        retry.assert_called_once()
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), self.status)
+
+    # self: Windows read sharing can fail while the child publishes a replacement.
+    # Raises AssertionError if a live read aborts playback or a failed final read is hidden.
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows file sharing")
+    def test_reader_retries_live_denial_and_preserves_final_error(self):
+        denial = PermissionError(13, "status is being replaced")
+        with patch.object(Path, "read_text", side_effect=denial):
+            self.assertIsNone(self.job.poll())
+            self.process.kill.assert_not_called()
+            self.process.poll.return_value = 0
+            with self.assertRaises(PermissionError) as raised:
+                self.job.poll()
+            self.assertIs(raised.exception, denial)
 
     # self: The first read loses the path during replacement, then actual file bytes become visible.
     # Raises AssertionError if the live child is cancelled or a stale terminal snapshot is accepted.
@@ -126,9 +174,9 @@ class NativeCueTests(unittest.TestCase):
 
     # self: Every published cue must complete through its actual authored native owner.
     # Raises AssertionError for missing identities, silent PCM or unrelated sample rates.
-    def test_all_26_authored_cues_reach_completed_native_pcm(self):
-        self.assertEqual(len(CUE_KEYS), 26)
-        self.assertEqual(len(set(CUE_KEYS)), 26)
+    def test_all_authored_cues_reach_completed_native_pcm(self):
+        self.assertEqual(len(CUE_KEYS), 41)
+        self.assertEqual(len(set(CUE_KEYS)), len(CUE_KEYS))
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = dict(zip(CUE_KEYS, pool.map(audition, CUE_KEYS)))
         identities = set()
@@ -144,6 +192,12 @@ class NativeCueTests(unittest.TestCase):
                 self.assertEqual(result["probe"]["last_rate"], 22050)
                 self.assertNotIn(result["cue_id"], identities)
                 identities.add(result["cue_id"])
+        device_events = ("battery-half", "battery-low", "battery-critical", "charging",
+                         "wifi-connected", "wifi-lost", "pc-connected", "pc-lost", "provisioning-failed",
+                         "voice-start", "voice-send", "voice-queued", "voice-unconfirmed", "voice-failure",
+                         "voice-cancelled")
+        waveforms = {results["codex:" + event]["probe"]["effective_hash"] for event in device_events}
+        self.assertEqual(len(waveforms), len(device_events), "Two different events produced identical speaker PCM")
 
     # self: Both native cue families must honor Sounds before submitting any PCM.
     # Raises AssertionError if unrelated startup sounds leak into the isolated audition.
@@ -224,7 +278,7 @@ def ui_suite(base_class):
             if not window.sections["Animation"][2]:
                 window.sections["Animation"][0].invoke()
             self.reveal_widget(window.cue_control, window.bottom_canvas)
-            self.assertEqual(len(window.cue_control.cget("values")), 26)
+            self.assertEqual(tuple(window.cue_control.cget("values")), CUE_KEYS)
             native_start = AudioAudition.start
 
             # scenario: Actual unsaved form copied by the real Audition cue button.

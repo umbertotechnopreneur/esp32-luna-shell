@@ -14,8 +14,6 @@ namespace CODY {
 
 inline constexpr int64_t kVoiceResultDwellUs = 3000000;
 
-enum class DeviceFeedback : uint8_t { None, OptionsOpened };
-
 // Recent request identities prevent navigation, refresh and reconnect from replaying notices.
 struct DeviceEventSoundRecord {
     char request_id[33]{};
@@ -44,7 +42,6 @@ struct DeviceEffectsModel {
     std::array<DeviceEventSoundRecord, 16> recent_events{};
     DeviceEventSound event_sound{};
     CodexAudioStatus playback{};
-    DeviceFeedback feedback = DeviceFeedback::None;
     esp_err_t boot_audio_error = ESP_ERR_INVALID_STATE;
     esp_err_t tap_audio_error = ESP_OK;
     esp_err_t preference_audio_error = ESP_OK;
@@ -71,6 +68,7 @@ struct DeviceEffectsModel {
     char event_visual_request[33]{};
     LUNASHELL::CodexEventKind event_visual_kind = LUNASHELL::CodexEventKind::None;
     int64_t connection_lost_at_us = 0;
+    int64_t peer_recovery_after_us = 0;
     int64_t wifi_edge_since_us = 0;
     int64_t voice_session_us = 0;
     uint32_t battery_sequence = 0;
@@ -81,6 +79,8 @@ struct DeviceEffectsModel {
     bool boot_cue_requested = false;
     bool connection_known = false;
     bool connected = false;
+    bool charging_known = false;
+    bool charging = false;
     bool wifi_ready = false;
     bool wifi_result_known = false;
     bool event_online = false;
@@ -158,8 +158,8 @@ lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, 
 // model: Sole owner of consumed event identities and observed playback disposition.
 // status: Already-aged connection snapshot shared with the device model.
 // status_valid: True only after the canonical status projection was read successfully.
-// wifi: Independently acquired hardware Wi-Fi observation.
-// wifi_valid: Read success of the hardware projection, independent of app presence.
+// hardware: Canonical local Wi-Fi and PMU observations already acquired by the dashboard.
+// hardware_valid: Read success of the hardware projection, independent of app presence.
 // battery: Current canonical threshold notice; its sequence admits at most one sound.
 // voice: Optional current voice snapshot, null when the feature is absent.
 // now_us: Monotonic runtime time, never a wall clock or a scene animation clock.
@@ -167,7 +167,7 @@ lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, 
 // Exception: Returns the first original projection/admission failure and retains its cause.
 esp_err_t update_device_effects(DeviceEffectsModel &model,
     const LUNASHELL::CodexPresenceStatus &status, bool status_valid,
-    const LUNASHELL::WifiSnapshot &wifi, bool wifi_valid,
+    const LUNASHELL::HardwareStatus &hardware, bool hardware_valid,
     const BatteryAlertNotice &battery, const LUNASHELL::VoiceSnapshot *voice, int64_t now_us,
     bool startup_wifi_offline = false);
 

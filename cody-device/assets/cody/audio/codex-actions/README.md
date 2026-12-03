@@ -1,13 +1,30 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\codex-actions\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/codex-actions/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Cody boot and Codex action sounds
 
-The current set uses nine recordings from the owner's purchased local SFX
-archive. Only transformed Cody cues are versioned. Original source recordings
+The original Codex selection lists nine recordings from the owner's purchased local SFX
+archive. Only transformed Cody cues are versioned in this bank. Original source recordings
 stay read-only outside the repository. `source-selection.json` records their
 relative paths, SHA-256 identities, chosen windows, pitch, filters, envelopes,
 mix gains and provenance. The generated manifest retains exact transformations,
 PCM hashes, durations and digital levels.
+
+The compiled table now contains 34 event sounds. Its 15 new device cues use
+seven existing recordings from the [personality bank](../../personality-icons/audio/),
+six versioned recording-lifecycle WAVs and two synthesized battery variants.
+The generator uses the same rounded-note envelope for the three battery tones.
+The table occupies 338,240 bytes of PCM. Its inputs and exact compiled sample
+hashes are listed in the [manifest](generated/manifest.json).
+
+| Family | Signals |
+| --- | --- |
+| Battery | One soft note at 50%, two descending notes at 20%, and a sharper motif at 10%. At 5% and empty the latter plays two and three times respectively. Charging has its own rising sound. |
+| Network | Four different signals identify Wi-Fi available/lost and authenticated PC available/lost. A provisioning failure has a separate sound. |
+| Voice | Start countdown, send, native queue receipt, unconfirmed result, failure and cancellation. The queue sound requires a successful queue receipt from the PC. |
 
 Generate using the existing public entry point:
 
@@ -119,3 +136,7 @@ does not establish perceived speaker loudness or sound quality.
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\codex-actions\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/codex-actions/README.md`

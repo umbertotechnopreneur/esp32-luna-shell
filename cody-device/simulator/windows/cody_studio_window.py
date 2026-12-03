@@ -458,7 +458,7 @@ class StudioWindow:
         self.cue_stop_button = action(cue_actions, 'Stop cue', self.stop_cue_audition)
         self.cue_stop_button.configure(state='disabled')
         self.cue_stop_button.pack(side='left')
-        self.cue_status = tk.StringVar(value='26 authored cues · uses Scenario Sounds, volume and quiet hours. Audition is not route evidence.')
+        self.cue_status = tk.StringVar(value=f'{len(CUE_KEYS)} authored cues · uses Scenario Sounds, volume and quiet hours.')
         caption(animation, textvariable=self.cue_status, size=10, wraplength=580).pack(anchor='w')
         routes = self.section(bottom, 'Routes', True)
         self.route_summary = tk.StringVar()

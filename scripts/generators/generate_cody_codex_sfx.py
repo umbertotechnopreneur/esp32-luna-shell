@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import struct
 import sys
 import wave
@@ -31,7 +32,58 @@ sys.path.insert(0, str(ROOT))
 from scripts.common.asset_provenance import text_source_hash
 from scripts.common.cody_codex_audio import BOOT_IDENTITY, GENERATED, load_selection
 from scripts.generators.generate_cody_gentle_sfx import probe_source, run_media_tool, source_sha256
+from scripts.generators.generate_cody_personality_audio import note
 
+PERSONALITY_AUDIO = ROOT / "cody-device/assets/cody/personality-icons/audio"
+# These recordings already have versioned PCM and WAV masters. Only their
+# existing samples enter the device catalog. IDs stay stable across reordering.
+DEVICE_RECORDINGS = (
+    (0x43430020, "BatteryLow", PERSONALITY_AUDIO / "low-battery.wav"),
+    (0x43430021, "Charging", PERSONALITY_AUDIO / "charging.wav"),
+    (0x43430022, "WifiConnected", PERSONALITY_AUDIO / "wifi-connected.wav"),
+    (0x43430023, "WifiLost", PERSONALITY_AUDIO / "no-wifi.wav"),
+    (0x43430024, "PcConnected", PERSONALITY_AUDIO / "codex-connected.wav"),
+    (0x43430025, "PcLost", PERSONALITY_AUDIO / "no-codex.wav"),
+    (0x43430026, "ProvisioningFailed", PERSONALITY_AUDIO / "confusion.wav"),
+    (0x43430027, "VoiceStart", GENERATED / "voice-start.wav"),
+    (0x43430028, "VoiceSend", GENERATED / "voice-send.wav"),
+    (0x43430029, "VoiceQueued", GENERATED / "voice-queued.wav"),
+    (0x4343002A, "VoiceUnconfirmed", GENERATED / "voice-unconfirmed.wav"),
+    (0x4343002B, "VoiceFailure", GENERATED / "voice-failure.wav"),
+    (0x4343002C, "VoiceCancelled", GENERATED / "voice-cancelled.wav"),
+)
+
+
+# path: Versioned mono 16 kHz WAV and its sibling raw PCM for a short device event.
+# Raises ValueError or OSError if the format, waveform or size is inconsistent.
+def read_device_recording(path):
+    with wave.open(str(path), "rb") as recording:
+        frames = recording.getnframes()
+        if (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) != (1, 2, 16000):
+            raise ValueError(f"Invalid Cody device cue format: {path}")
+        pcm = recording.readframes(frames)
+    if not 0 < frames <= 5600 or len(pcm) != frames * 2 or pcm != path.with_suffix(".pcm16le").read_bytes():
+        raise ValueError(f"Invalid Cody device cue payload: {path}")
+    return pcm
+
+
+# name: Stable battery threshold cue. Both use the same rounded-note envelope as BatteryLow.
+# Raises ValueError for any unsupported cue name.
+def battery_threshold_pcm(name):
+    if name == "BatteryHalf":
+        duration_ms, peak = 105, 2300
+        tones = ((0.0, .105, 440, -15),)
+    elif name == "BatteryCritical":
+        duration_ms, peak = 195, 5400
+        tones = ((0.0, .067, 740, -60), (.077, .118, 395, -65))
+    else:
+        raise ValueError(f"Unknown battery sound: {name}")
+    count = duration_ms * 16
+    samples = [sum(note(index / 16000 - start, duration, pitch, glide, .08)
+                   for start, duration, pitch, glide in tones) for index in range(count)]
+    scale = peak / max(map(abs, samples))
+    samples[0] = samples[-1] = 0
+    return struct.pack(f"<{count}h", *(round(sample * scale) for sample in samples))
 
 # values: Finite decoded mono samples at the cue's target clock.
 # length: Required exact excerpt length in samples.
@@ -196,6 +248,19 @@ def main():
         path = GENERATED / f"{entry['slug']}.wav"
         write_wav(path, pcm, entry["sample_rate_hz"])
         entry["wav_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    device_pcm = [(cue_id, name, read_device_recording(path), {"source_file": path.relative_to(ROOT).as_posix()})
+                  for cue_id, name, path in DEVICE_RECORDINGS]
+    for cue_id, name in ((0x4343002D, "BatteryHalf"), (0x4343002E, "BatteryCritical")):
+        device_pcm.append((cue_id, name, battery_threshold_pcm(name), {"source": "original rounded-tone synthesis"}))
+    for cue_id, name, pcm, origin in device_pcm:
+        slug = re.sub(r"(?<!^)(?=[A-Z])", "-", name).lower()
+        if any(entry["id"] == cue_id or entry["name"] == name or entry["slug"] == slug for _, _, entry in prepared):
+            raise ValueError(f"Duplicate device cue identity: {name}")
+        count = len(pcm) // 2
+        metadata = {"id": cue_id, "name": name, "slug": slug, **origin,
+                    "sample_rate_hz": 16000, "sample_count": count, "pcm_bytes": len(pcm),
+                    "duration_ms": count / 16, "pcm_sha256": hashlib.sha256(pcm).hexdigest()}
+        prepared.append((struct.unpack(f"<{count}h", pcm), pcm, metadata))
     write_catalog(prepared)
     # Listening preview is not a firmware asset and is never played automatically.
     preview_root = ROOT / "artifacts/audio/cody-codex-sfx"

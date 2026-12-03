@@ -1916,12 +1916,16 @@ struct CueSlot {
     bool draining = false;
     bool terminal = false;
     bool cancel_requested = false;
+    bool yielding = false;
 };
 struct CueOwner {
-    std::array<CueSlot, kCueSlots> slots{};
+    // The final record holds one admitted notice until a physical voice is free.
+    // Status, cancellation, history and pinned PCM ownership cover every record.
+    std::array<CueSlot, kCueSlots + 1U> slots{};
     std::array<lunashell_audio_cue_status_t, kCueHistory> history{};
     size_t history_next = 0;
     uint32_t next_sequence = 0;
+    uint32_t prospective_speech_victim = 0;
     lunashell_personality_audio_policy_t policy{};
     bool policy_configured = false;
     uint32_t generation = 0;
@@ -1938,6 +1942,36 @@ struct CueOwner {
 CueOwner s_cue_owner;
 portMUX_TYPE s_cue_mux = portMUX_INITIALIZER_UNLOCKED;
 std::atomic<TaskHandle_t> s_cue_task{nullptr};
+
+// request: Existing channel policy plus an optional caller-specified mix role.
+// Exception: None. Synchronous PCM keeps its lease until terminal acknowledgement.
+bool is_mix_effect(const lunashell_audio_request_t &request)
+{
+    if (request.pin_terminal || request.channel == LUNASHELL_AUDIO_SYSTEM ||
+        request.channel == LUNASHELL_AUDIO_USER_PCM) return false;
+    if (request.mix_role != LUNASHELL_AUDIO_MIX_AUTO) return request.mix_role == LUNASHELL_AUDIO_MIX_EFFECT;
+    return request.channel == LUNASHELL_AUDIO_PERSONALITY || request.channel == LUNASHELL_AUDIO_PET ||
+        request.channel == LUNASHELL_AUDIO_FEEDBACK_TOUCH || request.channel == LUNASHELL_AUDIO_FEEDBACK_GLYPH ||
+        (request.channel == LUNASHELL_AUDIO_CODEX && request.kind == LUNASHELL_CODEX_CUE_ACTIVITY);
+}
+
+// incoming: Class requesting a physical slot or a bounded priority handoff.
+// speech_reserved: Current stream reservation observed under the admission lock.
+// Exception: None. Does not modify any request or PCM lease.
+LUNASHELL::AudioMixAdmissionPlan plan_cue_locked(LUNASHELL::AudioMixAdmission incoming, bool speech_reserved)
+{
+    std::array<LUNASHELL::AudioMixSlotUsage, kCueSlots> usage{};
+    for (size_t index = 0; index < kCueSlots; ++index) {
+        const auto &slot = s_cue_owner.slots[index];
+        const bool reserved = slot.used && slot.status.request_sequence == s_cue_owner.prospective_speech_victim;
+        usage[index] = {slot.used, slot.yielding || reserved, slot.used && !slot.terminal && is_mix_effect(slot.request),
+            slot.started && !slot.draining, slot.status.request_sequence};
+    }
+    const auto &waiting = s_cue_owner.slots.back();
+    const auto handoff = !waiting.used ? LUNASHELL::AudioMixHandoff::Free :
+        waiting.terminal ? LUNASHELL::AudioMixHandoff::AwaitingAck : LUNASHELL::AudioMixHandoff::Waiting;
+    return LUNASHELL::plan_audio_mix_admission(usage, speech_reserved, handoff, incoming);
+}
 #if CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311
 // No parameters: observes the single mixer task identity without acquiring its codec lock.
 bool on_cue_worker()
@@ -1957,23 +1991,45 @@ std::atomic<uint32_t> s_audio_stream_rate{0};
 std::atomic<uint16_t> s_audio_stream_gain{1000};
 std::atomic_bool s_audio_stream_reserved{false};
 
-// No parameters: reserve one mixer voice without replacing an in-flight cue.
-// Exception: Returns busy when the worker is full or another stream owns the slot.
+// No parameters: reserve one mixer voice, allowing the worker to fade an interruptible effect.
+// Exception: Returns busy when only protected sources remain or another stream owns the slot.
 esp_err_t reserve_audio_stream_slot()
 {
     portENTER_CRITICAL(&s_cue_mux);
-    size_t occupied = 0;
-    for (const auto &slot : s_cue_owner.slots) if (slot.used) ++occupied;
-    const bool available = !s_audio_stream_reserved.load(std::memory_order_relaxed) && occupied < kCueSlots;
-    if (available) s_audio_stream_reserved.store(true, std::memory_order_release);
+    const auto plan = plan_cue_locked(LUNASHELL::AudioMixAdmission::Speech,
+        s_audio_stream_reserved.load(std::memory_order_relaxed));
+    if (plan.accepted) {
+        s_audio_stream_reserved.store(true, std::memory_order_release);
+        s_cue_owner.prospective_speech_victim = plan.yield_slot >= 0 ?
+            s_cue_owner.slots[plan.yield_slot].status.request_sequence : 0;
+    }
     portEXIT_CRITICAL(&s_cue_mux);
-    return available ? ESP_OK : ESP_ERR_NOT_FINISHED;
+    return plan.accepted ? ESP_OK : ESP_ERR_NOT_FINISHED;
 }
 
-// No parameters: release a terminal stream's reservation after worker acknowledgement.
+// generation: Newly opened pipe whose first PCM block can trigger audio rendering.
+// Exception: None. Only commit the fade once the pipe owns the session successfully.
+void commit_audio_stream_slot(uint32_t generation)
+{
+    portENTER_CRITICAL(&s_cue_mux);
+    for (size_t index = 0; index < kCueSlots; ++index) {
+        auto &slot = s_cue_owner.slots[index];
+        if (slot.used && slot.status.request_sequence == s_cue_owner.prospective_speech_victim)
+            slot.yielding = true;
+    }
+    s_cue_owner.prospective_speech_victim = 0;
+    s_audio_stream_generation.store(generation, std::memory_order_release);
+    portEXIT_CRITICAL(&s_cue_mux);
+}
+
+// No parameters: release a failed admission or a terminal stream's reservation after worker acknowledgement.
+// Exception: None. A failed pipe admission leaves the victim's render state untouched.
 void release_audio_stream_slot()
 {
+    portENTER_CRITICAL(&s_cue_mux);
+    s_cue_owner.prospective_speech_victim = 0;
     s_audio_stream_reserved.store(false, std::memory_order_release);
+    portEXIT_CRITICAL(&s_cue_mux);
 }
 #endif
 #endif
@@ -2033,6 +2089,53 @@ bool cue_current_locked(const CueSlot &slot)
 }
 
 #if CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311
+// now: Monotonic time at this block boundary, after the last borrowed PCM read.
+// checked_clock: The worker obtained the application clock policy for this block.
+// clock_error: Original error while reading that policy.
+// allowed: The observed clock allows application cues.
+// volume: The current hardware master volume.
+// Exception: None. Only the worker retires effects and transfers a waiting notice's lease.
+void service_priority_handoff_locked(int64_t now, bool checked_clock, esp_err_t clock_error, bool allowed, int volume)
+{
+    auto &waiting = s_cue_owner.slots.back();
+    if (waiting.used && !waiting.terminal) {
+        const bool application = waiting.request.channel != LUNASHELL_AUDIO_SYSTEM &&
+            waiting.request.channel != LUNASHELL_AUDIO_USER_PCM;
+        if (application && checked_clock && clock_error != ESP_OK)
+            finish_cue_locked(waiting, LUNASHELL_CUE_FAILED, clock_error);
+        else if (!cue_current_locked(waiting) || (application && checked_clock && !allowed) || volume == 0)
+            finish_cue_locked(waiting, LUNASHELL_CUE_SUPPRESSED, ESP_OK);
+        else if (now - waiting.requested_at_us > waiting.expires_after_us)
+            finish_cue_locked(waiting, LUNASHELL_CUE_EXPIRED, ESP_OK);
+    }
+    size_t reserved = 0;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+    if (s_audio_stream_reserved.load(std::memory_order_acquire)) ++reserved;
+#endif
+    size_t occupied = reserved;
+    for (size_t index = 0; index < kCueSlots; ++index)
+        if (s_cue_owner.slots[index].used) ++occupied;
+    const size_t demand = occupied + (waiting.used && !waiting.terminal ? 1U : 0U);
+    size_t releases_needed = demand > kCueSlots ? demand - kCueSlots : 0;
+    CueSlot *available = nullptr;
+    for (size_t index = 0; index < kCueSlots; ++index) {
+        auto &slot = s_cue_owner.slots[index];
+        // A cancelled handoff or naturally freed slot can spare a fading effect.
+        if (slot.yielding && releases_needed == 0) slot.yielding = false;
+        if (slot.yielding) --releases_needed;
+        if (slot.yielding && (!slot.started || slot.draining ||
+                (slot.voice.mix_target == 0 && slot.voice.mix_ramp_frames == 0))) {
+            finish_cue_locked(slot, LUNASHELL_CUE_SUPPRESSED, ESP_OK);
+            --occupied;
+        }
+        if (!slot.used && available == nullptr) available = &slot;
+    }
+    if (waiting.used && !waiting.terminal && available != nullptr && occupied < kCueSlots) {
+        *available = waiting;
+        waiting = {};
+    }
+}
+
 // slot: Validated request copied into the output owner's mixer source.
 // rate: Active duplex transport clock.
 // delay: Silence before this repetition, expressed in transport frames.
@@ -2051,8 +2154,15 @@ esp_err_t start_cue_voice(CueSlot &slot, uint32_t rate, uint32_t delay)
     source.release_frames = slot.request.release_frames;
     source.noise_seed = slot.request.noise_seed;
     source.gain = slot.request.gain;
+    const auto previous = slot.voice;
     slot.voice = {};
-    return LUNASHELL::initialize_audio_voice(slot.voice, source, rate);
+    const auto error = LUNASHELL::initialize_audio_voice(slot.voice, source, rate);
+    if (error == ESP_OK && slot.started) {
+        slot.voice.mix_gain_q16 = previous.mix_gain_q16;
+        slot.voice.mix_target = previous.mix_target;
+        slot.voice.mix_ramp_frames = previous.mix_ramp_frames;
+    }
+    return error;
 }
 
 // error: Original audio transport failure; every occupied slot becomes terminal.
@@ -2280,6 +2390,7 @@ void cue_worker(void *context)
 #endif
                 std::array<CueSlot, kCueSlots> current{};
                 portENTER_CRITICAL(&s_cue_mux);
+                service_priority_handoff_locked(now, has_cue, cue_clock_error, allowed, volume);
                 for (size_t index = 0; index < kCueSlots; ++index) {
                     auto &slot = s_cue_owner.slots[index];
                     // A request admitted after an empty observation waits for its own clock check.
@@ -2323,13 +2434,27 @@ void cue_worker(void *context)
                 }
                 if (error != ESP_OK) break;
                 if (!active) { vTaskDelay(pdMS_TO_TICKS(10) + 1); continue; }
+                bool notice_audible = false;
+                for (const auto &slot : current) {
+                    if (slot.used && slot.started && !slot.draining && !is_mix_effect(slot.request)) notice_audible = true;
+                }
+                bool speech_audible = false;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+                speech_audible = stream_ready || (stream.mixed_any && !stream.cancelled && stream.failure == ESP_OK &&
+                    s_audio_stream_generation.load(std::memory_order_acquire) == stream.generation);
+#endif
                 LUNASHELL::AudioMixerVoice voices[kCueSlots]{};
                 size_t voice_slots[kCueSlots]{};
                 size_t voice_count = 0;
                 size_t frames = std::min<size_t>(320, rate / 50U);
                 for (size_t index = 0; index < kCueSlots; ++index) {
-                    const auto &slot = current[index];
+                    auto &slot = current[index];
                     if (!slot.used || slot.draining || !slot.started) continue;
+                    const uint16_t target = slot.yielding ? 0U :
+                        LUNASHELL::audio_mix_target(is_mix_effect(slot.request), speech_audible, notice_audible);
+                    const uint16_t ramp_ms = slot.yielding ? 8U : target < slot.voice.mix_target ? 12U : 70U;
+                    LUNASHELL::set_audio_mix_gain(slot.voice, target, ramp_ms);
+                    if (slot.yielding) frames = std::min(frames, static_cast<size_t>(slot.voice.mix_ramp_frames));
                     voices[voice_count] = slot.voice;
                     voice_slots[voice_count++] = index;
                     const uint64_t duration = static_cast<uint64_t>(slot.voice.source.duration_frames) * rate;
@@ -2339,9 +2464,9 @@ void cue_worker(void *context)
                     frames = std::min(frames, static_cast<size_t>(remaining_frames));
                 }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-                const bool mixed_stream = stream_ready;
+                // The pipe holds this block unchanged until a yielding effect's final samples are written.
+                const bool mixed_stream = stream_ready && voice_count < kCueSlots;
                 if (mixed_stream) {
-                    if (voice_count == kCueSlots) { stream.failure = ESP_ERR_INVALID_STATE; break; }
                     LUNASHELL::AudioVoiceSource source{};
                     source.pcm = stream.block.pcm.data() + stream.offset;
                     source.pcm_frames = static_cast<uint32_t>(stream.block.frames - stream.offset);
@@ -2411,8 +2536,10 @@ void cue_worker(void *context)
                         }
                     }
                     const bool cancel_requested = slot.cancel_requested;
+                    const bool yielding = slot.yielding;
                     slot = snapshot;
                     slot.cancel_requested = slot.cancel_requested || cancel_requested;
+                    slot.yielding = slot.yielding || yielding;
                 }
                 portEXIT_CRITICAL(&s_cue_mux);
             }
@@ -2564,7 +2691,9 @@ extern "C" esp_err_t LUNASHELL_audio_submit(const lunashell_audio_request_t *req
         (request->repetitions != 1 || request->gap_ms == 0) &&
         (explicit_pcm || (clip_ms_units <= static_cast<uint64_t>(max_clip_ms) * request->sample_rate_hz &&
             total_ms_units <= static_cast<uint64_t>(max_sequence_ms) * request->sample_rate_hz));
-    if (!channel_valid || !kind_valid || !wave_valid || request->cue_id == 0 || request->sample_count == 0 ||
+    if (!channel_valid || !kind_valid || !wave_valid ||
+        (request->mix_role != LUNASHELL_AUDIO_MIX_AUTO && request->mix_role != LUNASHELL_AUDIO_MIX_EFFECT &&
+            request->mix_role != LUNASHELL_AUDIO_MIX_NOTICE) || request->cue_id == 0 || request->sample_count == 0 ||
         request->sample_count > UINT32_MAX || request->gain > 1000 || request->attack_frames > request->sample_count ||
         request->release_frames > request->sample_count ||
         (request->wave == LUNASHELL_AUDIO_WAVE_PCM && request->samples == nullptr) ||
@@ -2606,30 +2735,33 @@ extern "C" esp_err_t LUNASHELL_audio_submit(const lunashell_audio_request_t *req
         (request->kind == LUNASHELL_CODEX_CUE_ACTIVITY ? CODEX_ACTIVITY_COOLDOWN_US : 0) : s_cue_owner.policy.cooldown_us;
     const bool played = codex ? s_cue_owner.codex_have_played : s_cue_owner.have_played;
     const int64_t started = codex ? s_cue_owner.codex_last_started_us : s_cue_owner.last_started_us;
-    CueSlot *free_slot = nullptr;
     bool pending_same = false;
-    size_t occupied = 0;
-    for (auto &slot : s_cue_owner.slots) {
-        if (!slot.used) { if (free_slot == nullptr) free_slot = &slot; continue; }
-        ++occupied;
+    for (const auto &slot : s_cue_owner.slots) {
+        if (!slot.used || slot.yielding) continue;
         const bool slot_codex = slot.request.channel == LUNASHELL_AUDIO_CODEX;
         if (!slot.started && !slot.terminal && cooldown > 0 && slot_codex == codex &&
             slot.request.channel != LUNASHELL_AUDIO_SYSTEM && slot.request.channel != LUNASHELL_AUDIO_USER_PCM &&
             slot.request.channel != LUNASHELL_AUDIO_FEEDBACK_GLYPH && slot.request.channel != LUNASHELL_AUDIO_FEEDBACK_TOUCH)
             pending_same = true;
     }
+    bool speech_reserved = false;
 #if CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311 && CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-    if (s_audio_stream_reserved.load(std::memory_order_acquire) && occupied >= kCueSlots - 1U) free_slot = nullptr;
+    speech_reserved = s_audio_stream_reserved.load(std::memory_order_acquire);
 #endif
+    const auto admission = plan_cue_locked(is_mix_effect(*request) ? LUNASHELL::AudioMixAdmission::Effect :
+        LUNASHELL::AudioMixAdmission::Notice, speech_reserved);
     if (!enabled || suspended || s_standby.load(std::memory_order_acquire) ||
         s_standby_transition.load(std::memory_order_acquire) || (!system &&
             (!LUNASHELL_audio_user_sounds_enabled() || (user_pcm &&
                 s_user_sounds_state.load(std::memory_order_acquire) != request->user_sounds_revision))))
         *status = {LUNASHELL_CUE_SUPPRESSED, ESP_OK, 0, request->cue_id};
-    else if (free_slot == nullptr) *status = {LUNASHELL_CUE_DROPPED_BUSY, ESP_OK, 0, request->cue_id};
+    else if (!admission.accepted) *status = {LUNASHELL_CUE_DROPPED_BUSY, ESP_OK, 0, request->cue_id};
     else if (pending_same || (played && now - started < cooldown)) *status = {LUNASHELL_CUE_DROPPED_COOLDOWN, ESP_OK, 0, request->cue_id};
     else if (s_cue_owner.next_sequence == UINT32_MAX) status->last_error = ESP_ERR_INVALID_STATE;
     else {
+        auto *free_slot = admission.direct_slot >= 0 ? &s_cue_owner.slots[admission.direct_slot] :
+            &s_cue_owner.slots.back();
+        if (admission.yield_slot >= 0) s_cue_owner.slots[admission.yield_slot].yielding = true;
         ++s_cue_owner.next_sequence;
         free_slot->request = *request;
         free_slot->status = {LUNASHELL_CUE_DISPATCHED, ESP_OK, s_cue_owner.next_sequence, request->cue_id};
@@ -2843,10 +2975,6 @@ extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint3
     if (error == ESP_OK) error = ensure_cue_worker();
     if (error == ESP_OK) error = reap_finished_speech_stream();
     bool reserved = false;
-    if (error == ESP_OK) {
-        error = reserve_audio_stream_slot();
-        reserved = error == ESP_OK;
-    }
     SpeechAudioSession session{};
     session.owner = owner;
     session.request_id = request_id;
@@ -2861,12 +2989,16 @@ extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint3
             error = ESP_ERR_INVALID_STATE;
         if (error == ESP_OK) error = LUNASHELL::initialize_audio_resampler(session.resampler,
             source_rate_hz, session.transport_rate);
+        if (error == ESP_OK) {
+            error = reserve_audio_stream_slot();
+            reserved = error == ESP_OK;
+        }
         if (error == ESP_OK) error = LUNASHELL::begin_audio_stream(s_audio_stream, request_id, &session.generation);
         if (error == ESP_OK) {
             s_speech_audio = session;
             s_audio_stream_rate.store(session.transport_rate, std::memory_order_release);
             s_audio_stream_gain.store(1000, std::memory_order_release);
-            s_audio_stream_generation.store(session.generation, std::memory_order_release);
+            commit_audio_stream_slot(session.generation);
         }
     }
     if (error != ESP_OK) {

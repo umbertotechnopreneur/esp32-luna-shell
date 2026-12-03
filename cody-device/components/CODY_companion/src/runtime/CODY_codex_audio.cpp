@@ -68,8 +68,9 @@ lunashell_codex_audio_kind_t cue_kind(CodexAudioCue cue)
 
 // cue: Stable authored identity exposed in the current companion presentation.
 // status: Receives explicit owner admission; no delayed replay is scheduled.
+// role: UI feedback can use a notification recording at ordinary effect priority.
 // Exception: Returns invalid identities or original shared-owner errors.
-esp_err_t notify_codex_audio(CodexAudioCue cue, CodexAudioStatus &status)
+esp_err_t notify_codex_audio(CodexAudioCue cue, CodexAudioStatus &status, lunashell_audio_mix_role_t role)
 {
     const CodexAudioAssets::Clip *selected = nullptr;
     for (const auto &clip : CodexAudioAssets::clips) {
@@ -92,7 +93,7 @@ esp_err_t notify_codex_audio(CodexAudioCue cue, CodexAudioStatus &status)
     lunashell_audio_cue_status_t owner{};
     const lunashell_audio_request_t request{selected->samples, selected->sample_count,
         selected->sample_rate_hz, static_cast<uint32_t>(cue), LUNASHELL_AUDIO_CODEX, cue_kind(cue), 1, 0,
-        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, role};
     const esp_err_t error = LUNASHELL_audio_submit(&request, &owner);
     copy_status(owner, status);
     return error;
@@ -127,7 +128,8 @@ esp_err_t notify_codex_audio_sequence(CodexAudioCue cue, uint8_t repetitions,
     lunashell_audio_cue_status_t owner{};
     const lunashell_audio_request_t request{selected->samples, selected->sample_count,
         selected->sample_rate_hz, static_cast<uint32_t>(cue), LUNASHELL_AUDIO_CODEX,
-        LUNASHELL_CODEX_CUE_NOTICE, repetitions, gap_ms, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+        LUNASHELL_CODEX_CUE_NOTICE, repetitions, gap_ms, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0,
+        false, 0, 0, LUNASHELL_AUDIO_MIX_NOTICE};
     const auto error = LUNASHELL_audio_submit(&request, &owner);
     copy_status(owner, status);
     return error;

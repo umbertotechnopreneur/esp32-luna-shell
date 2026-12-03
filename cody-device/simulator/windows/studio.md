@@ -109,7 +109,7 @@ To listen, open S01 or S02, expand Animation, enable Sounds and choose a volume
 in Scenario, then press Boot replay. Turn Sounds off before Apply and capture
 or before using the capture timeline.
 Static and isolated captures do not open the host audio device or emit sound.
-**Audition cue** selects one of 26 authored firmware sounds (19 Codex and seven
+**Audition cue** selects one of 41 authored firmware sounds (34 event and seven
 Pet cues), using the current unsaved Sounds, volume and civil-clock/quiet-hours
 inputs. It starts an independent native process with its own settings owner and
 a naturally advancing audio clock. Its display remains parked so no unrelated
@@ -262,7 +262,7 @@ invalid inputs and stale build provenance, preserves baseline bytes and writes
 a labelled contact sheet only when every case succeeds. Declared routes are
 not thereby reproduced. C04's ordinary user-facing entry remains unconfirmed;
 S15 scripts a transient provisioning failure without sending a real request.
-The `--audio-cues` extension checks all 26 authored cues through native PCM,
+The `--audio-cues` extension checks all 41 authored cues through native PCM,
 including Sounds, quiet hours, volume and cancellation. `--audio-cues-ui`
 exercises the real Tk audition controls in a fresh native process and verifies
 that the interactive frame, settings, pending form and baseline are retained.

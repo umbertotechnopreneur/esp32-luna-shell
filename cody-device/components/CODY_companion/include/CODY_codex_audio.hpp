@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include "esp_err.h"
+#include "LUNASHELL_platform.h"
 #include "codex_audio_assets.hpp"
 #include "CODY_question_audio.hpp"
 
@@ -37,8 +38,10 @@ struct CodexAudioStatus {
 
 // cue: Authored semantic cue or due question reminder, never a polling/repaint event.
 // status: Receives admitted/dropped/suppressed disposition; Dispatched is not completed playback.
+// role: Override the default class when a notification recording accompanies a local UI action.
 // Exception: Returns rejected identities or the original shared audio owner error.
-esp_err_t notify_codex_audio(CodexAudioCue cue, CodexAudioStatus &status);
+esp_err_t notify_codex_audio(CodexAudioCue cue, CodexAudioStatus &status,
+    lunashell_audio_mix_role_t role = LUNASHELL_AUDIO_MIX_AUTO);
 // cue: Existing short notice clip reused without storing another PCM asset.
 // repetitions: One through five plays in one admitted notice.
 // gap_ms: Bounded silence between plays, zero through 200 ms.
