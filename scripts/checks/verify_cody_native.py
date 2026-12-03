@@ -182,6 +182,24 @@ def check_audio_mixer(compiler: str) -> None:
               output, "compile-device-sound")
     print(run_stage([str(device_executable)], output, "device-sound").stdout, end="")
 
+    # Exercise the same frame-retirement owner and native C renderer used by Muse.
+    from scripts.generators.generate_cody_simulator_graphics import MUSE_DIR, muse_compile_command
+    muse_object = output / "muse_pixel.obj"
+    run_stage(muse_compile_command(compiler, muse_object), output, "compile-muse-renderer")
+    muse_includes = ("scripts/tests/cody_native", "cody-device/components/CODY2D/include",
+                     "cody-device/components/CODY_companion/include",
+                     "cody-device/assets/cody/personality/generated", MUSE_DIR)
+    muse_sources = ("scripts/tests/cody_native/muse_expression_contract.cpp",
+                    "cody-device/components/CODY2D/src/CODY2D.cpp",
+                    "cody-device/components/CODY_companion/src/scenes/CODY_pixel_demo.cpp",
+                    "cody-device/components/CODY_companion/src/rendering/CODY_pixel_avatar.cpp",
+                    "cody-device/components/CODY_companion/src/rendering/CODY_muse_frame.cpp",
+                    muse_object)
+    muse_executable = output / "muse-expression-contract.exe"
+    run_stage(compile_command(compiler, muse_includes, muse_sources, muse_executable, ("CODY_DEVICE_UI_ONLY=1",),
+                              cxx_standard=20), output, "compile-muse-expression")
+    print(run_stage([str(muse_executable)], output, "muse-expression").stdout, end="")
+
 
 # argv: Explicit CLI options forwarded through scripts/device.ps1 check -Check cody-native.
 # Raises original compiler, execution, contract or filesystem errors after saving their status.

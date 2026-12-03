@@ -1,5 +1,6 @@
 // Exercise production device event selection and the actual authored bank with a recording output boundary.
 #include "CODY_device_effects.hpp"
+#include "CODY_muse_presentation_audio.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,8 @@ namespace {
 using Cue = CODY::CodexAudioCue;
 using Phase = LUNASHELL::VoiceInputPhase;
 using Pairing = LUNASHELL::ProvisioningState;
+using Symbol = CODY::MuseSymbol;
+using Emotion = CODY::MuseEmotion;
 
 int64_t clock_us;
 LUNASHELL::PairingObservation pairing{};
@@ -17,6 +20,7 @@ unsigned submissions;
 uint32_t sequence;
 bool suppress;
 bool suspended;
+bool busy;
 
 // condition: Required producer, policy or submission outcome.
 // message: Text that identifies the failing contract.
@@ -44,6 +48,7 @@ struct Fixture {
         pairing = {};
         suppress = false;
         suspended = false;
+        busy = false;
         auto &power = hardware.battery;
         power.health = LUNASHELL::DeviceHealth::Ready;
         power.last_error = ESP_OK;
@@ -93,6 +98,28 @@ struct Fixture {
                 "incorrect cue identity or cadence");
             require(recorded.mix_role == LUNASHELL_AUDIO_MIX_NOTICE, "functional notice classified as an effect");
             require(recorded.samples && recorded.sample_count > 0, "missing samples from the authored bank");
+        }
+    }
+
+    // symbol: Manga symbol visible with this reaction, or None.
+    // emotion: Visible facial expression, or None.
+    // expected: One exact authored request, or None if the producer should make no request.
+    // state: Expected mixer disposition, or producer suppression when there is no request.
+    // voice_snapshot: Optional canonical microphone state.
+    // Exception: None. A mismatch terminates the check.
+    void muse(Symbol symbol, Emotion emotion, Cue expected, lunashell_audio_cue_state_t state = LUNASHELL_CUE_DISPATCHED,
+        const LUNASHELL::VoiceSnapshot *voice_snapshot = nullptr)
+    {
+        submissions = 0;
+        const auto result = CODY::play_device_muse_cue(effects, symbol, emotion, voice_snapshot);
+        require(result.state == state && result.last_error == ESP_OK, "unexpected Muse sound disposition");
+        require(submissions == (expected == Cue::None ? 0U : 1U), "Muse should submit exactly one selected sound");
+        if (expected != Cue::None) {
+            require(recorded.cue_id == static_cast<uint32_t>(expected), "wrong Muse sound variant");
+            require(recorded.channel == LUNASHELL_AUDIO_PET && recorded.mix_role == LUNASHELL_AUDIO_MIX_EFFECT,
+                "Muse sounds should use the pet application policy and yield to notices and speech");
+            require(recorded.samples && recorded.sample_count > 0 && recorded.sample_rate_hz == 16000,
+                "Muse variant is missing its authored PCM");
         }
     }
 };
@@ -241,6 +268,113 @@ void voice_edges()
     f.tick(20000000, Cue::VoiceUnconfirmed);
     f.tick(20100000);
 }
+
+// No parameters. Every family rotates through its authored samples without immediate repeats.
+// Exception: None. A mismatch terminates the check.
+void muse_variant_rotation()
+{
+    Fixture f;
+    struct SymbolFamily {
+        Symbol symbol;
+        std::array<Cue, 3> variants;
+    };
+    constexpr SymbolFamily symbols[] = {
+        {Symbol::Question, {Cue::MuseQuestionA, Cue::MuseQuestionB, Cue::MuseQuestionC}},
+        {Symbol::Exclamation, {Cue::MuseExclamationA, Cue::MuseExclamationB, Cue::MuseExclamationC}},
+        {Symbol::Idea, {Cue::MuseIdeaA, Cue::MuseIdeaB, Cue::MuseIdeaC}},
+        {Symbol::Thinking, {Cue::MuseThinkingA, Cue::MuseThinkingB, Cue::MuseThinkingC}},
+        {Symbol::Heart, {Cue::MuseHeartA, Cue::MuseHeartB, Cue::MuseHeartC}},
+        {Symbol::Sweat, {Cue::MuseSweatA, Cue::MuseSweatB, Cue::MuseSweatC}},
+        {Symbol::Tension, {Cue::MuseTensionA, Cue::MuseTensionB, Cue::MuseTensionC}},
+        {Symbol::Sleep, {Cue::MuseSleepA, Cue::MuseSleepB, Cue::MuseSleepC}},
+    };
+    for (std::size_t turn = 0; turn < 4; ++turn) {
+        for (const auto &family : symbols) {
+            f.muse(family.symbol, Emotion::None, family.variants[turn % family.variants.size()]);
+        }
+    }
+    struct EmotionFamily {
+        Emotion emotion;
+        std::array<Cue, 2> variants;
+    };
+    constexpr EmotionFamily emotions[] = {
+        {Emotion::Joy, {Cue::MuseJoyA, Cue::MuseJoyB}},
+        {Emotion::Fear, {Cue::MuseFearA, Cue::MuseFearB}},
+        {Emotion::Sadness, {Cue::MuseSadnessA, Cue::MuseSadnessB}},
+        {Emotion::Crying, {Cue::MuseCryingA, Cue::MuseCryingB}},
+    };
+    for (std::size_t turn = 0; turn < 3; ++turn) {
+        for (const auto &family : emotions) {
+            f.muse(Symbol::None, family.emotion, family.variants[turn % family.variants.size()]);
+        }
+    }
+    f.muse(Symbol::None, Emotion::None, Cue::None, LUNASHELL_CUE_SUPPRESSED);
+    f.voice.input.phase = Phase::Listening;
+    f.muse(Symbol::Heart, Emotion::Joy, Cue::None, LUNASHELL_CUE_SUPPRESSED, &f.voice);
+    suppress = true;
+    f.muse(Symbol::Heart, Emotion::Joy, Cue::MuseJoyB, LUNASHELL_CUE_SUPPRESSED);
+    suppress = false;
+    f.muse(Symbol::Heart, Emotion::Joy, Cue::MuseJoyB);
+    f.muse(Symbol::Heart, Emotion::None, Cue::MuseHeartB);
+}
+
+// No parameters. The display's retired presentation yields one opportunity per independent reaction.
+// Exception: None. A mismatch terminates the check.
+void muse_presentation_edges()
+{
+    Fixture f;
+    CODY::MusePresentationAudio audio{};
+    CODY::observe_muse_presentation_audio(audio, Symbol::Heart, Emotion::Joy, 1, 110);
+    auto cue = CODY::next_muse_presentation_cue(audio, 100);
+    require(cue.symbol == Symbol::None && cue.emotion == Emotion::Joy, "face and matching overlay share the original sound");
+    busy = true;
+    f.muse(cue.symbol, cue.emotion, Cue::MuseJoyA, LUNASHELL_CUE_DROPPED_BUSY);
+    CODY::observe_muse_presentation_audio(audio, Symbol::Heart, Emotion::Joy, 1, 200);
+    cue = CODY::next_muse_presentation_cue(audio, 109);
+    require(cue.emotion == Emotion::Joy, "busy admission can retry the visible reaction");
+    require(audio.emotion_due_us == 110, "redraw must not refresh a busy reaction's deadline");
+    busy = false;
+    f.muse(cue.symbol, cue.emotion, Cue::MuseJoyA);
+    CODY::consume_muse_presentation_cue(audio, cue);
+    CODY::observe_muse_presentation_audio(audio, Symbol::Heart, Emotion::Joy, 1, 220);
+    cue = CODY::next_muse_presentation_cue(audio, 120);
+    require(cue.symbol == Symbol::None && cue.emotion == Emotion::None, "redraw replays neither sound");
+    CODY::observe_muse_presentation_audio(audio, Symbol::Heart, Emotion::Joy, 2, 230);
+    cue = CODY::next_muse_presentation_cue(audio, 130);
+    f.muse(cue.symbol, cue.emotion, Cue::MuseJoyB);
+    CODY::consume_muse_presentation_cue(audio, cue);
+    CODY::observe_muse_presentation_audio(audio, Symbol::None, Emotion::Joy, 3, 240);
+    cue = CODY::next_muse_presentation_cue(audio, 140);
+    f.muse(cue.symbol, cue.emotion, Cue::MuseJoyA);
+    CODY::consume_muse_presentation_cue(audio, cue);
+    CODY::observe_muse_presentation_audio(audio, Symbol::Heart, Emotion::Joy, 3, 250);
+    cue = CODY::next_muse_presentation_cue(audio, 150);
+    require(cue.symbol == Symbol::None && cue.emotion == Emotion::None,
+        "a matching overlay arriving after the expression must stay silent");
+    CODY::observe_muse_presentation_audio(audio, Symbol::Heart, Emotion::None, 0, 260);
+    cue = CODY::next_muse_presentation_cue(audio, 160);
+    require(cue.symbol == Symbol::None && cue.emotion == Emotion::None,
+        "a matched overlay does not replay when the expression disappears");
+    CODY::observe_muse_presentation_audio(audio, Symbol::None, Emotion::Fear, 4, 270);
+    CODY::observe_muse_presentation_audio(audio, Symbol::None, Emotion::None, 0, 280);
+    require(CODY::next_muse_presentation_cue(audio, 180).emotion == Emotion::None,
+        "an expression that disappears while waiting cannot play later");
+    CODY::observe_muse_presentation_audio(audio, Symbol::Question, Emotion::Crying, 5, 290);
+    cue = CODY::next_muse_presentation_cue(audio, 190);
+    f.muse(cue.symbol, cue.emotion, Cue::MuseCryingA);
+    CODY::consume_muse_presentation_cue(audio, cue);
+    cue = CODY::next_muse_presentation_cue(audio, 190);
+    f.muse(cue.symbol, cue.emotion, Cue::MuseQuestionA);
+    CODY::consume_muse_presentation_cue(audio, cue);
+    CODY::observe_muse_presentation_audio(audio, Symbol::None, Emotion::Fear, 6, 300);
+    require(CODY::next_muse_presentation_cue(audio, 300).emotion == Emotion::None,
+        "a visible expression expires at its admission deadline");
+
+    require(CODY::muse_face_shares_symbol(Symbol::Exclamation, Emotion::Fear) &&
+        CODY::muse_face_shares_symbol(Symbol::Tension, Emotion::Sadness) &&
+        CODY::muse_face_shares_symbol(Symbol::Sweat, Emotion::Crying),
+        "each combined expression must identify its own matching overlay");
+}
 } // namespace
 
 // The fixture supplies canonical observations and records requests made by the real product wrappers.
@@ -331,8 +465,10 @@ extern "C" esp_err_t LUNASHELL_audio_submit(const lunashell_audio_request_t *req
 {
     ++submissions;
     recorded = *request;
-    *status = {suppress || suspended ? LUNASHELL_CUE_SUPPRESSED : LUNASHELL_CUE_DISPATCHED,
-        ESP_OK, ++sequence, request->cue_id};
+    auto state = LUNASHELL_CUE_DISPATCHED;
+    if (suppress || suspended) state = LUNASHELL_CUE_SUPPRESSED;
+    else if (busy) state = LUNASHELL_CUE_DROPPED_BUSY;
+    *status = {state, ESP_OK, ++sequence, request->cue_id};
     return ESP_OK;
 }
 
@@ -355,5 +491,7 @@ int main()
     provisioning_edges();
     battery_edges();
     voice_edges();
+    muse_variant_rotation();
+    muse_presentation_edges();
     std::puts("Device sound contracts passed.");
 }

@@ -24,6 +24,7 @@
 #include "CODY_codex_browser.hpp"
 #include "CODY_audio_view.hpp"
 #include "CODY_pixel_demo.hpp"
+#include "CODY_muse_presentation_audio.hpp"
 #include "CODY_pet_service.hpp"
 #include "CODY_screensaver.hpp"
 #include "CODY_status_overlay.hpp"
@@ -206,15 +207,11 @@ struct CharacterModel {
     uint8_t applied_character_theme = UINT8_MAX;
     esp_err_t theme_error = ESP_ERR_NOT_FINISHED;
     CODY::PixelAvatarFrame birth_avatar{};
-    bool pet_tap_cue_pending = false;
     CODY::PixelDemoView pixel_demo{kMuseViewport};
-    CODY::MuseSymbol announced_symbol = CODY::MuseSymbol::None;
+    CODY::MusePresentationAudio presentation_audio{};
     Layer announced_cue_layer = Layer::Blank;
     bool announced_working = false;
-    bool announced_surprise = false;
-    bool symbol_cue_pending = false;
     bool working_cue_pending = false;
-    int64_t symbol_cue_deadline_us = 0;
     int64_t working_cue_deadline_us = 0;
     CODY::PixelDemoView animation_preview{kMuseViewport};
 #if CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX
@@ -1647,9 +1644,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
     static int64_t frame_retry_at_us = 0;
     if (frame_retry_pending(admission, esp_timer_get_time(), frame_retry_at_us)) return ESP_ERR_NOT_FINISHED;
     auto &ui = *s_ui;
-    if (frame.layer != Layer::Mascot && !frame.pc_alert_detail && !frame.guide_mascot && !frame.waiting_mascot && !frame.failure_mascot) CODY::hide_pixel_demo(ui.character.pixel_demo);
-    if (frame.layer != Layer::Animation && frame.layer != Layer::UsageAlarm && frame.layer != Layer::EventCody)
-        CODY::hide_pixel_demo(ui.character.animation_preview);
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
     // Standby retains the route so an eligible dashboard can still wake by voice.
     const bool keep_voice_route = frame.layer == Layer::Blank && voice_route_available(ui);
@@ -2052,13 +2046,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
     }
     const bool failure_visible = frame.failure_mascot ||
         (frame.layer == Layer::Scene && CODY::onboarding_connection_mascot() == 2);
-    if (failure_visible && (!old.valid || !old.failure_mascot || old.layer != frame.layer)) {
-        const LUNASHELL::VoiceSnapshot *voice = nullptr;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
-        voice = &ui.model.voice;
-#endif
-        (void)CODY::play_device_symbol_cue(ui.character.effects, CODY::MuseSymbol::Sweat, voice);
-    }
     if (frame.guide_mascot && (!old.valid || old.layer != Layer::Scene ||
         ui.state.completed_scene.content.control_revision != ui.state.scene.content.control_revision)) {
         const LUNASHELL::VoiceSnapshot *voice = nullptr;
@@ -2094,9 +2081,25 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old.onboarding_chrome = onboarding_chrome;
     ui.state.status_retired = show_status;
     if (show_status) ui.state.retired_status = ui.state.status;
-    if (frame.layer == Layer::Mascot || frame.pc_alert_detail || frame.guide_mascot || frame.waiting_mascot || frame.failure_mascot) CODY::retire_pixel_demo(ui.character.pixel_demo);
-    if (frame.layer == Layer::Animation || frame.layer == Layer::UsageAlarm || frame.layer == Layer::EventCody)
+    // Sleep and other lifecycle handoffs can retire a new layer outside the
+    // normal display tick. Drop old cue retries only after that layer is visible.
+    if (ui.character.announced_cue_layer != frame.layer) {
+        ui.character.presentation_audio = {};
+        ui.character.announced_working = false;
+        ui.character.working_cue_pending = false;
+        ui.character.announced_cue_layer = frame.layer;
+    }
+    if (frame.layer == Layer::Mascot || frame.pc_alert_detail || frame.guide_mascot ||
+        frame.waiting_mascot || frame.failure_mascot) {
+        CODY::retire_pixel_demo(ui.character.pixel_demo);
+    } else {
+        CODY::hide_pixel_demo(ui.character.pixel_demo);
+    }
+    if (frame.layer == Layer::Animation || frame.layer == Layer::UsageAlarm || frame.layer == Layer::EventCody) {
         CODY::retire_pixel_demo(ui.character.animation_preview);
+    } else {
+        CODY::hide_pixel_demo(ui.character.animation_preview);
+    }
     if (frame.layer == Layer::Scene) {
         ui.state.completed_scene = ui.state.scene;
         ui.state.scene_dirty = false;
@@ -2720,7 +2723,6 @@ esp_err_t sample_touch()
                 return ESP_OK;
             }
             CODY::start_pixel_demo_reaction(ui.character.pixel_demo);
-            ui.character.pet_tap_cue_pending = true;
         }
         return ESP_OK;
     }
@@ -3701,40 +3703,24 @@ esp_err_t update_and_draw(int64_t now_us)
             play_activity_cue(ui);
         }
     }
-    const auto startup_symbol = ui.state.retired.valid && ui.state.retired.layer == Layer::Scene
+    const auto cue_layer = ui.state.retired.layer;
+    const auto startup_symbol = ui.state.retired.valid && cue_layer == Layer::Scene
         ? CODY::onboarding_startup_retired_symbol(ui.state.completed_scene) : CODY::MuseSymbol::None;
+    const bool live_muse = cue_layer == Layer::Mascot || cue_layer == Layer::Animation;
     if (error == ESP_OK && ui.state.retired.valid &&
-        (ui.state.retired.layer == Layer::Mascot || ui.state.retired.layer == Layer::Animation ||
-            ui.state.retired.failure_mascot ||
-         startup_symbol != CODY::MuseSymbol::None)) {
-        const auto &visible = ui.state.retired.layer == Layer::Mascot ? ui.character.pixel_demo : ui.character.animation_preview;
-        const auto retired_symbol = ui.state.retired.layer == Layer::Scene ? startup_symbol : visible.retired_symbol;
-        const bool retired_working = ui.state.retired.layer != Layer::Scene && visible.retired_working;
-        const bool retired_surprise = ui.state.retired.layer != Layer::Scene && visible.retired_surprise;
-        if (ui.character.announced_cue_layer != ui.state.retired.layer) {
-            ui.character.announced_symbol = CODY::MuseSymbol::None;
-            ui.character.announced_working = false;
-            ui.character.announced_surprise = false;
-            ui.character.symbol_cue_pending = false;
-            ui.character.working_cue_pending = false;
-            ui.character.announced_cue_layer = ui.state.retired.layer;
-        }
+        (live_muse || ui.state.retired.failure_mascot || startup_symbol != CODY::MuseSymbol::None)) {
+        const auto &visible = cue_layer == Layer::Animation ? ui.character.animation_preview : ui.character.pixel_demo;
+        const auto retired_symbol = ui.state.retired.failure_mascot ? CODY::MuseSymbol::Sweat :
+            live_muse ? visible.retired_symbol : startup_symbol;
+        const auto emotion = live_muse ? visible.retired_emotion : CODY::MuseEmotion::None;
+        const auto emotion_sequence = live_muse ? visible.retired_emotion_sequence : 0U;
+        const bool retired_working = live_muse && visible.retired_working;
         const LUNASHELL::VoiceSnapshot *voice = nullptr;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
         voice = &ui.model.voice;
 #endif
-        if (ui.character.pet_tap_cue_pending && ui.state.retired.layer == Layer::Mascot) {
-            ui.character.pet_tap_cue_pending = false;
-            const auto cue_error = CODY::play_pet_cue(ui.character.effects, CODY::PetCue::Tap, voice);
-            if (cue_error != ESP_OK) ESP_LOGW(kTag, "Muse tap cue admission failed (%s)", esp_err_to_name(cue_error));
-        } else if (ui.state.retired.layer != Layer::Mascot) {
-            ui.character.pet_tap_cue_pending = false;
-        }
-        if (retired_symbol != ui.character.announced_symbol) {
-            ui.character.announced_symbol = retired_symbol;
-            ui.character.symbol_cue_pending = retired_symbol != CODY::MuseSymbol::None;
-            ui.character.symbol_cue_deadline_us = frame_now_us + kMuseCueWaitUs;
-        }
+        auto &audio = ui.character.presentation_audio;
+        CODY::observe_muse_presentation_audio(audio, retired_symbol, emotion, emotion_sequence, frame_now_us + kMuseCueWaitUs);
         if (retired_working != ui.character.announced_working) {
             ui.character.announced_working = retired_working;
             ui.character.working_cue_pending = retired_working;
@@ -3742,7 +3728,7 @@ esp_err_t update_and_draw(int64_t now_us)
         }
         // The shared speaker may be busy with a different event. Retry only while
         // the corresponding retired visual is still present and the cue is fresh.
-        // Working has priority; a simultaneously visible symbol can follow it.
+        // Working has priority; a separately visible reaction can follow it.
         if (ui.character.working_cue_pending) {
             if (frame_now_us >= ui.character.working_cue_deadline_us) {
                 ui.character.working_cue_pending = false;
@@ -3751,27 +3737,16 @@ esp_err_t update_and_draw(int64_t now_us)
                 if (status.state != LUNASHELL_CUE_DROPPED_BUSY) ui.character.working_cue_pending = false;
             }
         }
-        if (ui.character.symbol_cue_pending && !ui.character.working_cue_pending) {
-            if (frame_now_us >= ui.character.symbol_cue_deadline_us) {
-                ui.character.symbol_cue_pending = false;
-            } else {
-                const auto status = CODY::play_device_symbol_cue(ui.character.effects, ui.character.announced_symbol, voice);
-                if (status.state != LUNASHELL_CUE_DROPPED_BUSY) ui.character.symbol_cue_pending = false;
-            }
+        const auto cue = CODY::next_muse_presentation_cue(audio, frame_now_us);
+        if (!ui.character.working_cue_pending &&
+            (cue.symbol != CODY::MuseSymbol::None || cue.emotion != CODY::MuseEmotion::None)) {
+            const auto status = CODY::play_device_muse_cue(ui.character.effects, cue.symbol, cue.emotion, voice);
+            if (status.state != LUNASHELL_CUE_DROPPED_BUSY) CODY::consume_muse_presentation_cue(audio, cue);
         }
-        if (retired_surprise && !ui.character.announced_surprise) {
-            const auto cue_error = CODY::play_pet_cue(ui.character.effects, CODY::PetCue::Surprise, voice);
-            if (cue_error != ESP_OK) ESP_LOGW(kTag, "Muse surprise cue admission failed (%s)", esp_err_to_name(cue_error));
-        }
-        ui.character.announced_surprise = retired_surprise;
     } else if (error == ESP_OK) {
-        ui.character.announced_symbol = CODY::MuseSymbol::None;
+        ui.character.presentation_audio = {};
         ui.character.announced_working = false;
-        ui.character.announced_surprise = false;
-        ui.character.symbol_cue_pending = false;
         ui.character.working_cue_pending = false;
-        ui.character.announced_cue_layer = Layer::Blank;
-        ui.character.pet_tap_cue_pending = false;
     }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WIFI && CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX
     if (animation_result == ESP_OK) {

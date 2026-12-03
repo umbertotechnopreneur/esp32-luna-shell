@@ -15,6 +15,7 @@ struct MuseShowcasePose {
     uint32_t pose_ms;
     bool working;
     MuseSymbol symbol;
+    MuseEmotion emotion = MuseEmotion::None;
 };
 
 // Artistic playback owned by the display worker. It has no authority over
@@ -65,26 +66,34 @@ public:
             // stage here so the sleeping character remains visible.
             pose_ms = std::min(pose_ms, uint32_t{1020});
         }
-        return {entry.pose, pose_ms, entry.working, entry.symbol};
+        return {entry.pose, pose_ms, entry.working, entry.symbol, entry.emotion};
     }
 
 private:
-    struct Entry { PixelAvatarPose pose; bool working; MuseSymbol symbol; };
-    static constexpr std::array<Entry, 13> kEntries{{
-        {PixelAvatarPose::Idle, false, MuseSymbol::None},
-        {PixelAvatarPose::Listening, false, MuseSymbol::Question},
-        {PixelAvatarPose::Thinking, false, MuseSymbol::Thinking},
-        {PixelAvatarPose::Thinking, true, MuseSymbol::None},
-        {PixelAvatarPose::Reply, false, MuseSymbol::Idea},
-        {PixelAvatarPose::Error, false, MuseSymbol::Exclamation},
-        {PixelAvatarPose::Sleep, false, MuseSymbol::Sleep},
-        {PixelAvatarPose::Waking, false, MuseSymbol::None},
-        {PixelAvatarPose::Idle, false, MuseSymbol::Heart},
-        {PixelAvatarPose::Idle, false, MuseSymbol::Sweat},
-        {PixelAvatarPose::Error, false, MuseSymbol::Tension},
-        {PixelAvatarPose::Thinking, false, MuseSymbol::Question},
-        {PixelAvatarPose::Listening, false, MuseSymbol::Exclamation},
+    struct Entry {
+        PixelAvatarPose pose;
+        bool working;
+        MuseSymbol symbol;
+        MuseEmotion emotion;
+    };
+    static constexpr std::array<Entry, 15> kEntries{{
+        {PixelAvatarPose::Idle, false, MuseSymbol::None, MuseEmotion::None},
+        {PixelAvatarPose::Listening, false, MuseSymbol::Question, MuseEmotion::None},
+        {PixelAvatarPose::Thinking, false, MuseSymbol::Thinking, MuseEmotion::None},
+        {PixelAvatarPose::Thinking, true, MuseSymbol::None, MuseEmotion::None},
+        {PixelAvatarPose::Reply, false, MuseSymbol::Idea, MuseEmotion::None},
+        {PixelAvatarPose::Error, false, MuseSymbol::Exclamation, MuseEmotion::None},
+        {PixelAvatarPose::Sleep, false, MuseSymbol::Sleep, MuseEmotion::None},
+        {PixelAvatarPose::Waking, false, MuseSymbol::None, MuseEmotion::None},
+        {PixelAvatarPose::Idle, false, MuseSymbol::Heart, MuseEmotion::None},
+        {PixelAvatarPose::Idle, false, MuseSymbol::Sweat, MuseEmotion::None},
+        {PixelAvatarPose::Error, false, MuseSymbol::Tension, MuseEmotion::None},
+        {PixelAvatarPose::Thinking, false, MuseSymbol::Question, MuseEmotion::None},
+        {PixelAvatarPose::Listening, false, MuseSymbol::Exclamation, MuseEmotion::None},
+        {PixelAvatarPose::Idle, false, MuseSymbol::Tension, MuseEmotion::Sadness},
+        {PixelAvatarPose::Idle, false, MuseSymbol::Sweat, MuseEmotion::Crying},
     }};
+    static_assert(kEntries.size() < 16, "Keep showcase entries within the draw bag");
     static constexpr uint8_t kIdle = 0;
     static constexpr uint16_t kAll = (uint16_t{1} << kEntries.size()) - 1;
     static constexpr uint32_t kDefaultSeed = 0xa341316c;

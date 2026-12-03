@@ -1057,16 +1057,54 @@ static esp_err_t notify_pet_expression(CodexAudioCue cue, lunashell_audio_cue_st
         if (clip.sample_rate_hz != 16000) return ESP_ERR_INVALID_SIZE;
         const lunashell_audio_request_t request{clip.samples, clip.sample_count, clip.sample_rate_hz,
             static_cast<uint32_t>(cue), LUNASHELL_AUDIO_PET, LUNASHELL_CODEX_CUE_NOTICE,
-            1, 0, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
+            1, 0, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
         return LUNASHELL_audio_submit(&request, &status);
     }
     return ESP_ERR_NOT_FOUND;
 }
 
-// model: Receives the optional icon cue's original admission error.
-// symbol: One newly presented overlay, never a fabricated assistant event.
+// symbol: Visual manga overlay identity.
+// Exception: None. An absent or unsupported symbol has no variants.
+static std::array<CodexAudioCue, 3> muse_variants(MuseSymbol symbol)
+{
+    using Cue = CodexAudioCue;
+    switch (symbol) {
+    case MuseSymbol::Question: return {Cue::MuseQuestionA, Cue::MuseQuestionB, Cue::MuseQuestionC};
+    case MuseSymbol::Exclamation: return {Cue::MuseExclamationA, Cue::MuseExclamationB, Cue::MuseExclamationC};
+    case MuseSymbol::Idea: return {Cue::MuseIdeaA, Cue::MuseIdeaB, Cue::MuseIdeaC};
+    case MuseSymbol::Thinking: return {Cue::MuseThinkingA, Cue::MuseThinkingB, Cue::MuseThinkingC};
+    case MuseSymbol::Heart: return {Cue::MuseHeartA, Cue::MuseHeartB, Cue::MuseHeartC};
+    case MuseSymbol::Sweat: return {Cue::MuseSweatA, Cue::MuseSweatB, Cue::MuseSweatC};
+    case MuseSymbol::Tension: return {Cue::MuseTensionA, Cue::MuseTensionB, Cue::MuseTensionC};
+    case MuseSymbol::Sleep: return {Cue::MuseSleepA, Cue::MuseSleepB, Cue::MuseSleepC};
+    case MuseSymbol::None:
+    case MuseSymbol::Count: break;
+    }
+    return {};
+}
+
+// emotion: Visible expression identity.
+// Exception: None. A third entry of None marks a two-variant family.
+static std::array<CodexAudioCue, 3> muse_variants(MuseEmotion emotion)
+{
+    using Cue = CodexAudioCue;
+    switch (emotion) {
+    case MuseEmotion::Joy: return {Cue::MuseJoyA, Cue::MuseJoyB, Cue::None};
+    case MuseEmotion::Fear: return {Cue::MuseFearA, Cue::MuseFearB, Cue::None};
+    case MuseEmotion::Sadness: return {Cue::MuseSadnessA, Cue::MuseSadnessB, Cue::None};
+    case MuseEmotion::Crying: return {Cue::MuseCryingA, Cue::MuseCryingB, Cue::None};
+    case MuseEmotion::None:
+    case MuseEmotion::Count: break;
+    }
+    return {};
+}
+
+// model: Retains per-family rotation and the optional cue's original admission error.
+// symbol: One newly presented manga overlay, or None.
+// emotion: One newly presented expression. When both describe one reaction, its expression selects the sound.
 // voice: Current voice observation used to avoid interrupting capture.
-lunashell_audio_cue_status_t play_device_symbol_cue(DeviceEffectsModel &model, MuseSymbol symbol,
+// Exception: Returns invalid arguments or the original audio worker error. Busy and suppressed attempts keep their variant.
+lunashell_audio_cue_status_t play_device_muse_cue(DeviceEffectsModel &model, MuseSymbol symbol, MuseEmotion emotion,
     const LUNASHELL::VoiceSnapshot *voice)
 {
     lunashell_audio_cue_status_t status{LUNASHELL_CUE_UNAVAILABLE, ESP_OK, 0, 0};
@@ -1074,7 +1112,16 @@ lunashell_audio_cue_status_t play_device_symbol_cue(DeviceEffectsModel &model, M
         status.last_error = model.prepared ? model.preparation_error : ESP_ERR_INVALID_STATE;
         return status;
     }
-    if (symbol == MuseSymbol::None) {
+    const auto symbol_index = static_cast<std::size_t>(symbol);
+    const auto emotion_index = static_cast<std::size_t>(emotion);
+    if (symbol_index >= model.muse_symbol_next.size() || emotion_index >= model.muse_emotion_next.size()) {
+        ESP_LOGW(kTag, "Muse cue rejected: symbol=%u emotion=%u", static_cast<unsigned>(symbol),
+            static_cast<unsigned>(emotion));
+        return {LUNASHELL_CUE_FAILED, ESP_ERR_INVALID_ARG, 0, 0};
+    }
+    const bool expressive = emotion != MuseEmotion::None;
+    const auto variants = expressive ? muse_variants(emotion) : muse_variants(symbol);
+    if (variants.front() == CodexAudioCue::None) {
         status.state = LUNASHELL_CUE_SUPPRESSED;
         return status;
     }
@@ -1083,28 +1130,19 @@ lunashell_audio_cue_status_t play_device_symbol_cue(DeviceEffectsModel &model, M
         status.state = LUNASHELL_CUE_SUPPRESSED;
         return status;
     }
-    CodexAudioCue cue = CodexAudioCue::None;
-    switch (symbol) {
-    case MuseSymbol::Question: cue = CodexAudioCue::Question; break;
-    case MuseSymbol::Exclamation: cue = CodexAudioCue::ApprovalRequired; break;
-    case MuseSymbol::Idea: cue = CodexAudioCue::ResponseReady; break;
-    case MuseSymbol::Thinking: cue = CodexAudioCue::Reading; break;
-    case MuseSymbol::Heart: cue = CodexAudioCue::AnswerReceived; break;
-    case MuseSymbol::Sweat: cue = CodexAudioCue::Interrupted; break;
-    case MuseSymbol::Tension: cue = CodexAudioCue::ChecksFailed; break;
-    case MuseSymbol::Sleep: cue = CodexAudioCue::SessionEnded; break;
-    case MuseSymbol::None: case MuseSymbol::Count:
-        status.state = LUNASHELL_CUE_SUPPRESSED;
-        return status;
-    }
+    auto &next_variant = expressive ? model.muse_emotion_next[emotion_index] : model.muse_symbol_next[symbol_index];
+    const auto cue = variants[next_variant];
     const auto error = notify_pet_expression(cue, status);
-    if (error != ESP_OK && error != model.symbol_audio_error) {
-        ESP_LOGW(kTag, "Muse icon cue %u failed (%s)", static_cast<unsigned>(symbol), esp_err_to_name(error));
+    if (error != ESP_OK && error != model.muse_audio_error) {
+        ESP_LOGW(kTag, "Muse cue 0x%x failed (%s)", static_cast<unsigned>(cue), esp_err_to_name(error));
     }
-    model.symbol_audio_error = error;
+    model.muse_audio_error = error;
     if (error != ESP_OK) {
         status.state = LUNASHELL_CUE_FAILED;
         status.last_error = error;
+    } else if (status.state == LUNASHELL_CUE_DISPATCHED) {
+        const uint8_t variant_count = variants.back() == CodexAudioCue::None ? 2U : 3U;
+        next_variant = static_cast<uint8_t>((next_variant + 1U) % variant_count);
     }
     return status;
 }
@@ -1124,10 +1162,10 @@ lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, 
         return status;
     }
     const auto error = notify_pet_expression(CodexAudioCue::Working, status);
-    if (error != ESP_OK && error != model.symbol_audio_error) {
+    if (error != ESP_OK && error != model.muse_audio_error) {
         ESP_LOGW(kTag, "Muse working cue failed (%s)", esp_err_to_name(error));
     }
-    model.symbol_audio_error = error;
+    model.muse_audio_error = error;
     if (error != ESP_OK) {
         status.state = LUNASHELL_CUE_FAILED;
         status.last_error = error;

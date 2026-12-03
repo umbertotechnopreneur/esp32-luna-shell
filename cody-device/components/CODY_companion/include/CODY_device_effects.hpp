@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "CODY_battery_alerts.hpp"
@@ -48,7 +49,7 @@ struct DeviceEffectsModel {
     esp_err_t bookmark_audio_error = ESP_OK;
     esp_err_t questions_audio_error = ESP_OK;
     esp_err_t activity_audio_error = ESP_OK;
-    esp_err_t symbol_audio_error = ESP_OK;
+    esp_err_t muse_audio_error = ESP_OK;
     esp_err_t wake_audio_error = ESP_OK;
     esp_err_t jump_audio_error = ESP_OK;
     esp_err_t pet_audio_error = ESP_OK;
@@ -74,6 +75,8 @@ struct DeviceEffectsModel {
     uint32_t battery_sequence = 0;
     uint32_t pairing_session = 0;
     uint32_t voice_warning_sequence = 0;
+    std::array<uint8_t, static_cast<std::size_t>(MuseSymbol::Count)> muse_symbol_next{};
+    std::array<uint8_t, static_cast<std::size_t>(MuseEmotion::Count)> muse_emotion_next{};
     uint8_t next_event_slot = 0;
     bool prepared = false;
     bool boot_cue_requested = false;
@@ -143,11 +146,12 @@ void play_device_wake_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnaps
 // Call exactly once for a real pet jump animation, never for an unrelated pose.
 void play_device_jump_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice);
 
-// model: Retains the current optional icon sound's real admission error.
-// symbol: Retired manga overlay; None never produces a cue.
+// model: Owns the next variant per visual family and retains the admission error.
+// symbol: Manga overlay confirmed by the display, or None.
+// emotion: Visible expression, or None. If both values describe one reaction, the expression supplies its sound.
 // voice: Canonical voice observation, or null when the feature is excluded.
-// Returns the actual shared-worker disposition; a busy caller may retry while visible.
-lunashell_audio_cue_status_t play_device_symbol_cue(DeviceEffectsModel &model, MuseSymbol symbol,
+// Exception: Returns invalid arguments or the shared worker's actual admission result. Busy retries keep their variant.
+lunashell_audio_cue_status_t play_device_muse_cue(DeviceEffectsModel &model, MuseSymbol symbol, MuseEmotion emotion,
     const LUNASHELL::VoiceSnapshot *voice);
 
 // model: Retains the cue's original admission result.

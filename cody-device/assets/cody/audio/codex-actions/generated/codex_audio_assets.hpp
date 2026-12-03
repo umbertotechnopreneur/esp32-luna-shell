@@ -38,6 +38,38 @@ enum class CodexAudioCue : uint32_t {
     VoiceCancelled = 0x4343002CU,
     BatteryHalf = 0x4343002DU,
     BatteryCritical = 0x4343002EU,
+    MuseQuestionA = 0x43430030U,
+    MuseQuestionB = 0x43430031U,
+    MuseQuestionC = 0x43430032U,
+    MuseExclamationA = 0x43430033U,
+    MuseExclamationB = 0x43430034U,
+    MuseExclamationC = 0x43430035U,
+    MuseIdeaA = 0x43430036U,
+    MuseIdeaB = 0x43430037U,
+    MuseIdeaC = 0x43430038U,
+    MuseThinkingA = 0x43430039U,
+    MuseThinkingB = 0x4343003AU,
+    MuseThinkingC = 0x4343003BU,
+    MuseHeartA = 0x4343003CU,
+    MuseHeartB = 0x4343003DU,
+    MuseHeartC = 0x4343003EU,
+    MuseSweatA = 0x4343003FU,
+    MuseSweatB = 0x43430040U,
+    MuseSweatC = 0x43430041U,
+    MuseTensionA = 0x43430042U,
+    MuseTensionB = 0x43430043U,
+    MuseTensionC = 0x43430044U,
+    MuseSleepA = 0x43430045U,
+    MuseSleepB = 0x43430046U,
+    MuseSleepC = 0x43430047U,
+    MuseJoyA = 0x43430048U,
+    MuseJoyB = 0x43430049U,
+    MuseFearA = 0x4343004AU,
+    MuseFearB = 0x4343004BU,
+    MuseSadnessA = 0x4343004CU,
+    MuseSadnessB = 0x4343004DU,
+    MuseCryingA = 0x4343004EU,
+    MuseCryingB = 0x4343004FU,
 };
 namespace CodexAudioAssets {
 struct Clip {
@@ -46,7 +78,7 @@ struct Clip {
     size_t sample_count;
     uint32_t sample_rate_hz;
 };
-inline constexpr size_t clip_count = 34;
+inline constexpr size_t clip_count = 66;
 extern const Clip clips[clip_count];
 } // namespace CodexAudioAssets
 } // namespace CODY

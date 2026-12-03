@@ -10,12 +10,17 @@ enum class MuseSymbol : uint8_t {
     None, Question, Exclamation, Idea, Thinking, Heart, Sweat, Tension, Sleep, Count,
 };
 
+// One expression of the character in a composed frame. This is presentation state.
+enum class MuseEmotion : uint8_t {
+    None, Joy, Fear, Sadness, Crying, Count,
+};
+
 enum class MuseEyeStyle : uint8_t {
     Automatic, Normal, Wide, Happy, Cross, Closed, Count,
 };
 
 enum class MuseMouthStyle : uint8_t {
-    Automatic, Smile, Round, Thoughtful, Talking, Grin, Flat, Count,
+    Automatic, Smile, Round, Thoughtful, Talking, Grin, Flat, Frown, Count,
 };
 
 // Explicit face selections override pose and symbol expression independently.
@@ -77,6 +82,7 @@ struct MuseVisualStyle {
     MuseSymbolStyle symbol{};
     float pose_transition_seconds = 0.28f; // Valid range 0..3 seconds.
     uint8_t character_theme = 0; // Stable character theme ID; unknown IDs use Classic.
+    MuseEmotion emotion = MuseEmotion::None;
 };
 
 } // namespace CODY

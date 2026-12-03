@@ -13,12 +13,16 @@ relative paths, SHA-256 identities, chosen windows, pitch, filters, envelopes,
 mix gains and provenance. The generated manifest retains exact transformations,
 PCM hashes, durations and digital levels.
 
-The compiled table now contains 34 event sounds. Its 15 new device cues use
+The compiled table contains 66 clips. The 15 dedicated device cues use
 seven existing recordings from the [personality bank](../../personality-icons/audio/),
 six versioned recording-lifecycle WAVs and two synthesized battery variants.
 The generator uses the same rounded-note envelope for the three battery tones.
-The table occupies 338,240 bytes of PCM. Its inputs and exact compiled sample
-hashes are listed in the [manifest](generated/manifest.json).
+The 32 additional Muse clips include three for each manga symbol and two each
+for joy, fear, sadness and crying. The versioned WAVs in `muse/`
+retain the precise purchased master paths, hashes, offsets and processing in
+their [selection](muse/selection.json). The compiled table occupies 965,170
+bytes of PCM. Its inputs and exact compiled sample hashes are listed in the
+[manifest](generated/manifest.json).
 
 | Family | Signals |
 | --- | --- |
@@ -39,8 +43,8 @@ is selected. Generated WAV/PCM and the typed C++ asset catalog are in
 `generated/`. The combined listening preview is
 `artifacts/audio/cody-codex-sfx/cody-codex-sfx-audition.wav`, with one second
 before the first cue and between cues. Its offsets are recorded in the manifest.
-Individual WAV previews remain beside the versioned PCM so a build cleanup
-does not remove the selected sounds.
+Individual action WAV previews remain beside the versioned PCM. Muse inputs
+are immutable WAVs and feed the same generated C++ bank directly.
 
 | Cue | Duration | Intended actual event |
 | --- | ---: | --- |

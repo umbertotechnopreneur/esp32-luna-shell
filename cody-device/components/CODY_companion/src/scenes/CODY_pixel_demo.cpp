@@ -161,42 +161,46 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
         if (view.manual_pose == PixelAvatarPose::Sleep) pose_ms = std::min(pose_ms, uint32_t{1020});
         pose = {view.manual_pose, pose_ms, view.manual_working, view.manual_symbol};
     }
-    view.prepared_symbol = pose.symbol;
-    view.prepared_working = pose.working;
     uint32_t reaction_ms = kPixelAvatarReactionMs;
     if (view.reaction_active) {
         const uint64_t elapsed_ms = (view.elapsed_us - view.reaction_started_us) / 1000U;
         reaction_ms = static_cast<uint32_t>(std::min<uint64_t>(elapsed_ms, kPixelAvatarReactionMs));
         view.reaction_active = reaction_ms < kPixelAvatarReactionMs;
     }
+    const uint64_t tap_age_us = view.elapsed_us - view.reaction_started_us;
+    if (view.tap_expression_active && tap_age_us >= kExpressionUs) {
+        view.tap_expression_active = false;
+    }
     auto style = view.visual_style;
     if (view.suppress_particles) style.particles.count = 0;
-    style.symbol.symbol = pose.symbol;
     apply_pixel_demo_motion(style, view.motion);
-    view.prepared_surprise = view.motion.surprised && !view.reaction_active && !view.manual &&
+    const bool showing_tap = !view.manual && view.tap_expression_active;
+    view.prepared_surprise = view.motion.surprised && !showing_tap && !view.reaction_active && !view.manual &&
         pose.pose != PixelAvatarPose::Waking && pose.pose != PixelAvatarPose::Sleep &&
         (style.face.left_eye == MuseEyeStyle::Automatic || style.face.right_eye == MuseEyeStyle::Automatic ||
          style.face.mouth == MuseMouthStyle::Automatic);
-    if (view.prepared_surprise) {
-        if (style.face.left_eye == MuseEyeStyle::Automatic) style.face.left_eye = MuseEyeStyle::Wide;
-        if (style.face.right_eye == MuseEyeStyle::Automatic) style.face.right_eye = MuseEyeStyle::Wide;
-        if (style.face.mouth == MuseMouthStyle::Automatic) style.face.mouth = MuseMouthStyle::Round;
+    // A real touch or motion reaction owns one coherent face and icon while visible.
+    // The showcase clock continues independently while the reaction is shown.
+    if (showing_tap) {
+        pose = {PixelAvatarPose::Idle, static_cast<uint32_t>(tap_age_us / 1000U), false,
+            MuseSymbol::Heart, MuseEmotion::Joy};
+    } else if (view.prepared_surprise) {
+        pose = {PixelAvatarPose::Idle, 0, false, MuseSymbol::Exclamation, MuseEmotion::Fear};
     }
-    // Expressions are decorative and must not replace a showcase pose, symbol,
-    // manual preview, motion reaction or the existing animated tap reaction.
+    style.symbol.symbol = pose.symbol;
+    style.emotion = pose.emotion;
+    view.prepared_symbol = pose.symbol;
+    view.prepared_working = pose.working;
+    view.prepared_emotion = pose.emotion;
+    view.prepared_tap_sequence = showing_tap ? view.tap_sequence : 0;
+
+    // The incidental thoughtful mouth belongs to plain idle.
     const uint64_t since_interaction = view.elapsed_us - view.last_interaction_us;
-    const bool neutral_idle = !view.manual && !view.prepared_surprise && !view.reaction_active &&
+    const bool neutral_idle = !view.manual && pose.emotion == MuseEmotion::None &&
         pose.pose == PixelAvatarPose::Idle && !pose.working && pose.symbol == MuseSymbol::None;
-    if (view.tap_expression_active && view.elapsed_us - view.reaction_started_us >= kExpressionUs) {
-        view.tap_expression_active = false;
-    }
-    if (neutral_idle && view.tap_expression_active) {
-        if (style.face.left_eye == MuseEyeStyle::Automatic) style.face.left_eye = MuseEyeStyle::Happy;
-        if (style.face.right_eye == MuseEyeStyle::Automatic) style.face.right_eye = MuseEyeStyle::Happy;
-        if (style.face.mouth == MuseMouthStyle::Automatic) style.face.mouth = MuseMouthStyle::Smile;
-    } else if (neutral_idle && since_interaction >= kIdleVariationUs &&
-               since_interaction % kIdleVariationUs < kExpressionUs &&
-               style.face.mouth == MuseMouthStyle::Automatic) {
+    if (neutral_idle && since_interaction >= kIdleVariationUs &&
+        since_interaction % kIdleVariationUs < kExpressionUs &&
+        style.face.mouth == MuseMouthStyle::Automatic) {
         style.face.mouth = MuseMouthStyle::Thoughtful;
     }
     if (view.manual && !view.manual_playing && view.retired_valid && !view.manual_needs_compose) {
@@ -205,6 +209,8 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
         view.prepared_symbol = view.retired_symbol;
         view.prepared_working = view.retired_working;
         view.prepared_surprise = view.retired_surprise;
+        view.prepared_emotion = view.retired_emotion;
+        view.prepared_tap_sequence = view.retired_tap_sequence;
     } else {
         compose_pixel_avatar(view.frames[view.write_buffer], pose.pose,
             static_cast<uint32_t>((view.manual ? view.manual_elapsed_us : view.elapsed_us) / 1000U), pose.pose_ms,
@@ -249,6 +255,15 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
 // view: Fully retired mascot frame whose grid becomes the damage baseline.
 void retire_pixel_demo(PixelDemoView &view)
 {
+    if (view.prepared_emotion == MuseEmotion::None) {
+        view.retired_emotion_sequence = 0;
+    } else if (!view.retired_valid || view.prepared_emotion != view.retired_emotion ||
+        view.prepared_tap_sequence != view.retired_tap_sequence) {
+        if (++view.expression_sequence == 0) ++view.expression_sequence;
+        view.retired_emotion_sequence = view.expression_sequence;
+    }
+    view.retired_emotion = view.prepared_emotion;
+    view.retired_tap_sequence = view.prepared_tap_sequence;
     view.retired_symbol = view.prepared_symbol;
     view.retired_working = view.prepared_working;
     view.retired_surprise = view.prepared_surprise;
@@ -267,6 +282,9 @@ void hide_pixel_demo(PixelDemoView &view)
     view.reaction_active = false;
     view.tap_expression_active = false;
     view.touch_candidate = false;
+    view.retired_emotion = MuseEmotion::None;
+    view.retired_emotion_sequence = 0;
+    view.retired_tap_sequence = 0;
     view.motion = {};
 }
 
@@ -311,6 +329,7 @@ bool observe_pixel_demo_touch(PixelDemoView &view, CODY2D::Point point,
 void start_pixel_demo_reaction(PixelDemoView &view)
 {
     if (!view.visible || !view.retired_valid) return;
+    if (++view.tap_sequence == 0) ++view.tap_sequence;
     view.reaction_started_us = view.elapsed_us;
     view.reaction_active = true;
     view.tap_expression_active = true;

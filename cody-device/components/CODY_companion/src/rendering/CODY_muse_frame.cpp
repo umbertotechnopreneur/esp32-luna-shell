@@ -36,6 +36,7 @@ static_assert(static_cast<unsigned>(MuseMouthStyle::Thoughtful) == MUSE_MOUTH_TH
 static_assert(static_cast<unsigned>(MuseMouthStyle::Talking) == MUSE_MOUTH_TALKING);
 static_assert(static_cast<unsigned>(MuseMouthStyle::Grin) == MUSE_MOUTH_GRIN);
 static_assert(static_cast<unsigned>(MuseMouthStyle::Flat) == MUSE_MOUTH_FLAT);
+static_assert(static_cast<unsigned>(MuseMouthStyle::Frown) == MUSE_MOUTH_FROWN);
 static_assert(static_cast<unsigned>(MuseMouthStyle::Count) == MUSE_MOUTH_COUNT);
 
 constexpr std::array<muse_mode_t, 7> kMuseModes{
@@ -72,6 +73,45 @@ uint16_t theme_rgb565(uint32_t color, unsigned percent = 100)
     const auto b = (color & 255U) * percent / 100U;
     return static_cast<uint16_t>(((r >> 3U) << 11U) | ((g >> 2U) << 5U) | (b >> 3U));
 }
+
+// style: Validated artwork receiving one emotion in its automatic facial channels.
+// Exception: None. Authored explicit eyes and mouth keep their selections.
+void apply_emotion(MuseVisualStyle &style)
+{
+    MuseEyeStyle eyes = MuseEyeStyle::Automatic;
+    MuseMouthStyle mouth = MuseMouthStyle::Automatic;
+    switch (style.emotion) {
+    case MuseEmotion::Joy:
+        eyes = MuseEyeStyle::Happy;
+        mouth = MuseMouthStyle::Smile;
+        break;
+    case MuseEmotion::Fear:
+        eyes = MuseEyeStyle::Wide;
+        mouth = MuseMouthStyle::Round;
+        break;
+    case MuseEmotion::Sadness:
+        style.pose.gaze_y = std::clamp(style.pose.gaze_y + 0.32f, -1.0f, 1.0f);
+        style.pose.eye_openness *= 0.65f;
+        mouth = MuseMouthStyle::Frown;
+        break;
+    case MuseEmotion::Crying:
+        eyes = MuseEyeStyle::Closed;
+        mouth = MuseMouthStyle::Round;
+        if (!style.symbol.custom_color) {
+            style.symbol.custom_color = true;
+            style.symbol.color_rgb = 0x58c8ff;
+        }
+        break;
+    case MuseEmotion::None:
+    case MuseEmotion::Count:
+        return;
+    }
+    if (style.face.left_eye == MuseEyeStyle::Automatic) style.face.left_eye = eyes;
+    if (style.face.right_eye == MuseEyeStyle::Automatic) style.face.right_eye = eyes;
+    if (style.face.mouth == MuseMouthStyle::Automatic) style.face.mouth = mouth;
+}
+
+}  // namespace
 
 // frame: Newly copied indexed avatar and its original state-dependent palettes.
 // theme_id: Stable character theme identity; Classic and unknown IDs preserve every pixel.
@@ -132,6 +172,7 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
         !bounded(pose_style.right_hand_x, -8, 8) || !bounded(pose_style.right_hand_y, -8, 8) ||
         !bounded(pose_style.gaze_x, -1, 1) || !bounded(pose_style.gaze_y, -1, 1) ||
         !bounded(pose_style.eye_openness, 0, 1) ||
+        static_cast<unsigned>(input.style.emotion) >= static_cast<unsigned>(MuseEmotion::Count) ||
         static_cast<unsigned>(face.left_eye) >= static_cast<unsigned>(MuseEyeStyle::Count) ||
         static_cast<unsigned>(face.right_eye) >= static_cast<unsigned>(MuseEyeStyle::Count) ||
         static_cast<unsigned>(face.mouth) >= static_cast<unsigned>(MuseMouthStyle::Count) ||
@@ -153,6 +194,7 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
         !std::isfinite(transition) || transition < 0 || transition > 3) {
         return PixelAvatarComposeStatus::InvalidVisualStyle;
     }
+    apply_emotion(input.style);
     const muse_art_t art{
         particles.count, particles.size, particles.speed, particles.radius,
         particles.vertical_scale, particles.twinkle_speed, particles.brightness,
@@ -164,6 +206,7 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
         symbol.scale, symbol.bob_speed, symbol.custom_color, symbol.color_rgb, transition,
         static_cast<muse_eye_style_t>(face.left_eye), static_cast<muse_eye_style_t>(face.right_eye),
         static_cast<muse_mouth_style_t>(face.mouth), face.talking_openness,
+        input.style.emotion == MuseEmotion::Crying,
     };
 
     // Same hold and final 400 ms fade as muse_state_happiness().

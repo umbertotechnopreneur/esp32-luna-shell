@@ -14,12 +14,13 @@
 #
 # VBWR E
 
-"""Author Cody's boot chime and bounded Codex action cues from purchased local samples."""
+"""Author Cody's boot, Codex, device and Muse cues."""
 
 from array import array
 from pathlib import Path
 import argparse
 import hashlib
+from io import BytesIO
 import json
 import math
 import re
@@ -30,11 +31,12 @@ import wave
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.common.asset_provenance import text_source_hash
-from scripts.common.cody_codex_audio import BOOT_IDENTITY, GENERATED, load_selection
+from scripts.common.cody_codex_audio import BOOT_IDENTITY, GENERATED, fields, load_selection, number, unique_mapping
 from scripts.generators.generate_cody_gentle_sfx import probe_source, run_media_tool, source_sha256
 from scripts.generators.generate_cody_personality_audio import note
 
 PERSONALITY_AUDIO = ROOT / "cody-device/assets/cody/personality-icons/audio"
+MUSE_SELECTION = GENERATED.parent / "muse" / "selection.json"
 # These recordings already have versioned PCM and WAV masters. Only their
 # existing samples enter the device catalog. IDs stay stable across reordering.
 DEVICE_RECORDINGS = (
@@ -57,14 +59,69 @@ DEVICE_RECORDINGS = (
 # path: Versioned mono 16 kHz WAV and its sibling raw PCM for a short device event.
 # Raises ValueError or OSError if the format, waveform or size is inconsistent.
 def read_device_recording(path):
-    with wave.open(str(path), "rb") as recording:
-        frames = recording.getnframes()
-        if (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) != (1, 2, 16000):
-            raise ValueError(f"Invalid Cody device cue format: {path}")
-        pcm = recording.readframes(frames)
-    if not 0 < frames <= 5600 or len(pcm) != frames * 2 or pcm != path.with_suffix(".pcm16le").read_bytes():
+    pcm = read_cue_wav(path, path.read_bytes(), 5600)
+    if pcm != path.with_suffix(".pcm16le").read_bytes():
         raise ValueError(f"Invalid Cody device cue payload: {path}")
     return pcm
+
+
+# path: Authored file identity for diagnostics.
+# wav_bytes: Complete immutable WAV to decode.
+# max_frames: Inclusive duration limit at 16 kHz.
+# Raises ValueError or wave.Error for invalid geometry or a truncated payload.
+def read_cue_wav(path, wav_bytes, max_frames):
+    with wave.open(BytesIO(wav_bytes), "rb") as recording:
+        frames = recording.getnframes()
+        if (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) != (1, 2, 16000):
+            raise ValueError(f"Invalid Cody cue format: {path}")
+        pcm = recording.readframes(frames)
+    if not 0 < frames <= max_frames or len(pcm) != frames * 2:
+        raise ValueError(f"Invalid Cody cue payload: {path}")
+    return pcm
+
+
+# No parameters: loads the bounded 16 kHz edits selected for Muse artwork.
+# Raises ValueError or OSError for malformed provenance, identity or waveform data.
+def read_muse_recordings():
+    selection = json.loads(MUSE_SELECTION.read_text(encoding="utf-8"), object_pairs_hook=unique_mapping)
+    fields(selection, ("schema_version", "cues"), "Muse selection")
+    if type(selection["schema_version"]) is not int or selection["schema_version"] != 1:
+        raise ValueError("Unsupported Muse cue selection schema")
+    if not isinstance(selection["cues"], list) or not selection["cues"]:
+        raise ValueError("Muse cue selection requires recordings")
+    recordings = []
+    for cue in selection["cues"]:
+        fields(cue, ("id", "name", "file", "source", "source_sha256", "start_s", "processing", "intent",
+                    "wav_sha256"), "Muse cue")
+        cue_id, name = cue["id"], cue["name"]
+        if type(cue_id) is not int or not 0x43430030 <= cue_id <= 0x434300FF:
+            raise ValueError(f"Invalid Muse cue ID: {cue_id!r}")
+        if not isinstance(name, str) or not re.fullmatch(r"Muse[A-Z][a-z]+[ABC]", name):
+            raise ValueError(f"Invalid Muse cue name: {name!r}")
+        filename = f"{name[4:-1].lower()}-{name[-1].lower()}.wav"
+        if cue["file"] != filename:
+            raise ValueError(f"Invalid Muse cue filename for {name}")
+        source = cue["source"]
+        if (not isinstance(source, str) or any(part in ("", ".", "..") for part in source.split("/")) or
+                any(char in source for char in ("\\", ":", "\0"))):
+            raise ValueError(f"Invalid Muse master path for {name}")
+        source_hash = cue["source_sha256"]
+        if not isinstance(source_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", source_hash):
+            raise ValueError(f"Invalid Muse master hash for {name}")
+        number(cue["start_s"], 0, 60, f"Muse {name} source offset")
+        if any(not isinstance(cue[key], str) or not cue[key].strip() for key in ("processing", "intent")):
+            raise ValueError(f"Missing Muse cue processing or intent for {name}")
+        path = MUSE_SELECTION.parent / filename
+        wav_bytes = path.read_bytes()
+        if hashlib.sha256(wav_bytes).hexdigest() != cue["wav_sha256"]:
+            raise ValueError(f"Muse WAV identity mismatch: {path}")
+        # A single Pet-channel clip may last at most two seconds.
+        pcm = read_cue_wav(path, wav_bytes, 32000)
+        origin = {"source_file": path.relative_to(ROOT).as_posix(), "wav_sha256": cue["wav_sha256"],
+                  "source_path": source, "source_sha256": source_hash, "source_start_s": cue["start_s"],
+                  "processing": cue["processing"], "intent": cue["intent"]}
+        recordings.append((cue_id, name, pcm, origin))
+    return recordings
 
 
 # name: Stable battery threshold cue. Both use the same rounded-note envelope as BatteryLow.
@@ -241,17 +298,13 @@ def main():
         if digest != authored["sha256"]:
             raise ValueError(f"Cody action audio: source identity mismatch for {identity}")
         sources[identity] = {"path": path, "relative_path": authored["path"], "sha256": digest, "format": probe_source(path)}
-    prepared = [render_cue(cue, sources) for cue in selection["cues"]]
-    GENERATED.mkdir(parents=True, exist_ok=True)
-    for _, pcm, entry in prepared:
-        (GENERATED / f"{entry['slug']}.pcm16le").write_bytes(pcm)
-        path = GENERATED / f"{entry['slug']}.wav"
-        write_wav(path, pcm, entry["sample_rate_hz"])
-        entry["wav_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    authored = [render_cue(cue, sources) for cue in selection["cues"]]
+    prepared = authored.copy()
     device_pcm = [(cue_id, name, read_device_recording(path), {"source_file": path.relative_to(ROOT).as_posix()})
                   for cue_id, name, path in DEVICE_RECORDINGS]
     for cue_id, name in ((0x4343002D, "BatteryHalf"), (0x4343002E, "BatteryCritical")):
         device_pcm.append((cue_id, name, battery_threshold_pcm(name), {"source": "original rounded-tone synthesis"}))
+    device_pcm.extend(read_muse_recordings())
     for cue_id, name, pcm, origin in device_pcm:
         slug = re.sub(r"(?<!^)(?=[A-Z])", "-", name).lower()
         if any(entry["id"] == cue_id or entry["name"] == name or entry["slug"] == slug for _, _, entry in prepared):
@@ -261,6 +314,12 @@ def main():
                     "sample_rate_hz": 16000, "sample_count": count, "pcm_bytes": len(pcm),
                     "duration_ms": count / 16, "pcm_sha256": hashlib.sha256(pcm).hexdigest()}
         prepared.append((struct.unpack(f"<{count}h", pcm), pcm, metadata))
+    GENERATED.mkdir(parents=True, exist_ok=True)
+    for _, pcm, entry in authored:
+        (GENERATED / f"{entry['slug']}.pcm16le").write_bytes(pcm)
+        path = GENERATED / f"{entry['slug']}.wav"
+        write_wav(path, pcm, entry["sample_rate_hz"])
+        entry["wav_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     write_catalog(prepared)
     # Listening preview is not a firmware asset and is never played automatically.
     preview_root = ROOT / "artifacts/audio/cody-codex-sfx"

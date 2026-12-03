@@ -781,6 +781,7 @@ typedef enum {
     MOUTH_TALK,
     MOUTH_GRIN,
     MOUTH_FLAT,
+    MOUTH_FROWN,
 } mouth_t;
 
 static void draw_mouth(int x, int y, mouth_t m, float open)
@@ -823,7 +824,21 @@ static void draw_mouth(int x, int y, mouth_t m, float open)
         stamp(S, 1, x - 1, y + 1, C_MOUTH, C_MOUTH);
         break;
     }
+    case MOUTH_FROWN: {
+        static const char *const S[] = { ".##.", "#..#" };
+        stamp(S, 2, x - 2, y, C_MOUTH, C_MOUTH);
+        break;
     }
+    }
+}
+
+/* eye_x, eye_y: Face-relative origin of one tear stream.
+ * tick: Shared animation step, offset for the second eye. */
+static void draw_tear(int eye_x, int eye_y, unsigned tick)
+{
+    static const char *const drop[] = { ".#.", "#o#", ".#." };
+    const int y = eye_y + 1 + (int)(tick % 4u);
+    stamp(drop, 3, eye_x - 1, y, C_SYMBOL, C_WHITE);
 }
 
 /* x, y: Particle center on the logical pixel grid.
@@ -1385,6 +1400,7 @@ void muse_pixel_render(const muse_pose_t *p)
             break;
         case MUSE_MOUTH_GRIN: mouth = MOUTH_GRIN; break;
         case MUSE_MOUTH_FLAT: mouth = MOUTH_FLAT; break;
+        case MUSE_MOUTH_FROWN: mouth = MOUTH_FROWN; break;
         default: break; /* Automatic retains the existing face. */
         }
     }
@@ -1412,6 +1428,11 @@ void muse_pixel_render(const muse_pose_t *p)
     draw_blush(iround(j.fx + j.fa * 0.72f), iround(eye_y + 2), blush);
 
     draw_mouth(iround(j.fx), iround(eye_y + 3), mouth, mouth_open);
+    if (p->art && p->art->crying_tears) {
+        const unsigned tick = (unsigned)(p->mode_t * 8.0f);
+        draw_tear(bl - 1, iround(eye_y), tick);
+        draw_tear(br + 1, iround(eye_y), tick + 2u);
+    }
 
     /* ---- foreground ---- */
     draw_sparkles(p, j.cx, j.cy, true, spk_speed, spk_count);

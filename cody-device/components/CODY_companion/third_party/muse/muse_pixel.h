@@ -56,7 +56,7 @@ typedef enum {
 
 typedef enum {
     MUSE_MOUTH_AUTO, MUSE_MOUTH_SMILE, MUSE_MOUTH_ROUND, MUSE_MOUTH_THOUGHTFUL,
-    MUSE_MOUTH_TALKING, MUSE_MOUTH_GRIN, MUSE_MOUTH_FLAT, MUSE_MOUTH_COUNT
+    MUSE_MOUTH_TALKING, MUSE_MOUTH_GRIN, MUSE_MOUTH_FLAT, MUSE_MOUTH_FROWN, MUSE_MOUTH_COUNT
 } muse_mouth_style_t;
 
 /* Artwork-only parameters; all values are validated by the Cody owner. */
@@ -79,6 +79,7 @@ typedef struct {
     muse_eye_style_t left_eye, right_eye;
     muse_mouth_style_t mouth;
     float talking_openness;
+    bool crying_tears;
 } muse_art_t;
 
 typedef struct {

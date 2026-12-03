@@ -182,6 +182,7 @@ CODY_HOST_EXPORT esp_err_t cody_host_muse_frame(uint32_t time_ms, uint32_t react
     CODY::MuseVisualStyle style{};
     style.character_theme = s_theme;
     style.symbol.symbol = pose.symbol;
+    style.emotion = pose.emotion;
     CODY::apply_pixel_demo_motion(style, s_motion);
     return render_muse_pose(static_cast<uint32_t>(pose.pose), time_ms,
         pose.pose_ms, reaction_ms, 0.0f, pose.working ? 1U : 0U, side, pixels, count, style);

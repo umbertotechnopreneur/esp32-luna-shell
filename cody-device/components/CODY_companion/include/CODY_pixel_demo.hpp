@@ -55,6 +55,14 @@ struct PixelDemoView {
     MuseShowcase showcase{};
     MuseSymbol prepared_symbol = MuseSymbol::None;
     MuseSymbol retired_symbol = MuseSymbol::None;
+    MuseEmotion prepared_emotion = MuseEmotion::None;
+    MuseEmotion retired_emotion = MuseEmotion::None;
+    // The display owner publishes a sequence only for an expression it actually showed.
+    uint32_t retired_emotion_sequence = 0;
+    uint32_t expression_sequence = 0;
+    uint32_t tap_sequence = 0;
+    uint32_t prepared_tap_sequence = 0;
+    uint32_t retired_tap_sequence = 0;
     bool prepared_working = false;
     bool retired_working = false;
     bool prepared_surprise = false;
