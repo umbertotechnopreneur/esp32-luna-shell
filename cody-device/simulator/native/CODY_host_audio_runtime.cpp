@@ -329,7 +329,7 @@ CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_playback(CodyHostAudioPlay
     return ESP_OK;
 }
 
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 // discard: Zero writes two distinct voiced blocks across a deliberate producer gap.
 // One discards the opened generation before the second marker reaches the mixer.
 // Exception: Preserves the first native stream, timeout or retirement error.
@@ -377,6 +377,9 @@ CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_speech_stream(uint32_t dis
     return LUNASHELL_audio_end_speech(request, error);
 }
 
+#endif
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
 // Consumed by simulator diagnostics in both host-output and PCM-probe mode.
 CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_speech_status(uint32_t *request_id,
     uint32_t *state, uint32_t *samples, uint32_t *rate, esp_err_t *last_error)

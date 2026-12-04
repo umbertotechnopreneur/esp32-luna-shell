@@ -16,7 +16,7 @@ inline std::atomic<uint32_t> discarded_conversation_generation{0};
 
 // request: Nonzero identity from the conversation playback worker.
 // generation: Receives the mixer generation after successful admission.
-// Exception: Returns the original speech engine admission failure.
+// Exception: Returns the original mixer admission failure.
 esp_err_t begin_conversation_speech(uint32_t request, uint32_t &generation);
 
 } // namespace LUNASHELL

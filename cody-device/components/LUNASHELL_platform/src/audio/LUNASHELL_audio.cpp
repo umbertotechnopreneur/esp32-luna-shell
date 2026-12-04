@@ -22,7 +22,7 @@
 
 #include "LUNASHELL_platform.h"
 #include "LUNASHELL_audio_mixer.hpp"
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 #include "LUNASHELL_audio_stream.hpp"
 #include "LUNASHELL_audio_conversation.hpp"
 #include "LUNASHELL_audio_resampler.hpp"
@@ -52,7 +52,7 @@
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
 #include "LUNASHELL_voice_capture_guard.hpp"
 #endif
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS || CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311
+#if CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311
 #include "driver/i2s_common.h"
 #endif
 
@@ -1985,7 +1985,7 @@ bool on_cue_worker()
 StaticTask_t s_cue_task_control;
 EXT_RAM_BSS_ATTR StackType_t s_cue_task_stack[PERSONALITY_STACK_BYTES / sizeof(StackType_t)];
 std::mutex s_cue_worker_prepare_mutex;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 LUNASHELL::AudioStreamPipe s_audio_stream;
 std::atomic<uint32_t> s_audio_stream_generation{0};
 std::atomic<uint32_t> s_audio_stream_rate{0};
@@ -2110,7 +2110,7 @@ void service_priority_handoff_locked(int64_t now, bool checked_clock, esp_err_t 
             finish_cue_locked(waiting, LUNASHELL_CUE_EXPIRED, ESP_OK);
     }
     size_t reserved = 0;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
     if (s_audio_stream_reserved.load(std::memory_order_acquire)) ++reserved;
 #endif
     size_t occupied = reserved;
@@ -2202,7 +2202,7 @@ esp_err_t retire_mixer_tail(uint32_t rate, int volume)
     return ESP_OK;
 }
 
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 struct StreamWorkerState {
     LUNASHELL::AudioStreamBlock block{};
     uint32_t generation = 0;
@@ -2280,11 +2280,11 @@ esp_err_t service_audio_stream(StreamWorkerState &state, int64_t now, bool &read
 void cue_worker(void *context)
 {
     (void)context;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
     StreamWorkerState stream{};
 #endif
     for (;;) {
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
         const TickType_t wait = s_audio_stream_generation.load(std::memory_order_acquire) != 0
             ? pdMS_TO_TICKS(10) + 1 : portMAX_DELAY;
         ulTaskNotifyTake(pdTRUE, wait);
@@ -2294,7 +2294,7 @@ void cue_worker(void *context)
         for (;;) {
             bool any = false;
             const int64_t check_time = esp_timer_get_time();
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
             bool stream_ready = false;
             if ((s_standby_transition.load(std::memory_order_acquire) ||
                     s_standby.load(std::memory_order_acquire)) &&
@@ -2325,7 +2325,7 @@ void cue_worker(void *context)
             SemaphoreHandle_t mutex = audio_mutex();
             if (mutex == nullptr) {
                 fail_all_cues(ESP_ERR_NO_MEM);
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 if (s_audio_stream_generation.load(std::memory_order_acquire) != 0)
                     stream.failure = ESP_ERR_NO_MEM;
 #endif
@@ -2337,7 +2337,7 @@ void cue_worker(void *context)
                 s_standby.load(std::memory_order_acquire) || s_audio_state_poisoned.load(std::memory_order_acquire)))
                 error = ESP_ERR_INVALID_STATE;
             uint32_t rate = s_microphone_open ? s_microphone_sample_rate_hz : s_speaker_sample_rate_hz;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
             if (stream_ready) {
                 const uint32_t stream_rate = s_audio_stream_rate.load(std::memory_order_acquire);
                 if (s_microphone_open && rate != stream_rate) error = ESP_ERR_INVALID_STATE;
@@ -2351,7 +2351,7 @@ void cue_worker(void *context)
             if (error == ESP_OK) error = static_cast<esp_err_t>(esp_codec_dev_get_out_vol(s_speaker, &volume));
             bool mute_policy_read = false;
             if (error == ESP_OK) {
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 if (stream.restore_mute) {
                     previous_mute = stream.prior_mute;
                     mute_policy_read = true;
@@ -2385,7 +2385,7 @@ void cue_worker(void *context)
                 const int64_t now = esp_timer_get_time();
                 bool active = false;
                 bool remaining = false;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 // Pipe operations use a zero-time lock. Never wait for a producer while
                 // holding the codec: retry after releasing it on lock contention/underrun.
                 if ((s_standby_transition.load(std::memory_order_acquire) ||
@@ -2459,7 +2459,7 @@ void cue_worker(void *context)
                     if (slot.used && slot.started && !slot.draining && !is_mix_effect(slot.request)) notice_audible = true;
                 }
                 bool speech_audible = false;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 speech_audible = stream_ready || (stream.mixed_any && !stream.cancelled && stream.failure == ESP_OK &&
                     s_audio_stream_generation.load(std::memory_order_acquire) == stream.generation);
 #endif
@@ -2483,7 +2483,7 @@ void cue_worker(void *context)
                         slot.voice.source.source_rate_hz + slot.voice.delay_remaining;
                     frames = std::min(frames, static_cast<size_t>(remaining_frames));
                 }
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 // The pipe holds this block unchanged until a yielding effect's final samples are written.
                 const bool mixed_stream = stream_ready && voice_count < kCueSlots;
                 if (mixed_stream) {
@@ -2501,13 +2501,13 @@ void cue_worker(void *context)
 #endif
                 int16_t mixed[320]{};
                 const size_t cue_voice_count = voice_count
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                     - (mixed_stream ? 1U : 0U)
 #endif
                     ;
                 uint32_t playback_cue = 0;
                 if (voice_count == 1 && cue_voice_count == 1) playback_cue = current[voice_slots[0]].request.cue_id;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 else if (voice_count == 1 && mixed_stream) playback_cue = 0x54545301U;
 #endif
                 error = LUNASHELL::render_audio_mix(voices, voice_count, rate, mixed, frames);
@@ -2515,7 +2515,7 @@ void cue_worker(void *context)
                 if (error != ESP_OK) break;
                 wrote = true;
                 const int64_t submitted_at = esp_timer_get_time();
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 if (mixed_stream) {
                     stream.mixed_any = true;
                     stream.offset += frames;
@@ -2565,13 +2565,13 @@ void cue_worker(void *context)
             }
             bool flush_tail = cancelled_cue;
             bool had_output = wrote;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
             had_output = wrote || stream.restore_mute;
             flush_tail = flush_tail || (stream.terminal && stream.drain_until_us > esp_timer_get_time());
 #endif
             if (had_output && flush_tail && error == ESP_OK) {
                 bool silence_output = cancelled_cue;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 silence_output = silence_output || stream.cancelled || stream.failure != ESP_OK;
 #endif
                 bool other_source = false;
@@ -2580,19 +2580,19 @@ void cue_worker(void *context)
                     if (slot.used && !slot.terminal && cue_current_locked(slot)) { other_source = true; break; }
                 }
                 portEXIT_CRITICAL(&s_cue_mux);
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 other_source = other_source || (s_audio_stream_generation.load(std::memory_order_acquire) != 0 &&
                     !stream.cancelled && stream.failure == ESP_OK);
 #endif
                 silence_output = silence_output && !other_source;
                 if (silence_output) error = static_cast<esp_err_t>(esp_codec_dev_set_out_mute(s_speaker, true));
                 if (error == ESP_OK) error = retire_mixer_tail(rate, volume);
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 if (error == ESP_OK) stream.drain_until_us = esp_timer_get_time();
 #endif
             }
             bool keep_output = false;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
             keep_output = mute_policy_read && had_output && error == ESP_OK && !stream.terminal &&
                 stream.drain_until_us > esp_timer_get_time();
             stream.restore_mute = keep_output;
@@ -2616,7 +2616,7 @@ void cue_worker(void *context)
             audio_unlock(mutex);
             if (error != ESP_OK) {
                 ESP_LOGE(TAG, "Audio mixer worker failed (%s)", esp_err_to_name(error));
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
                 if (s_audio_stream_generation.load(std::memory_order_acquire) != 0 && stream.failure == ESP_OK)
                     stream.failure = error;
 #endif
@@ -2633,7 +2633,7 @@ esp_err_t ensure_cue_worker()
 {
     std::lock_guard<std::mutex> guard(s_cue_worker_prepare_mutex);
     if (s_cue_task.load(std::memory_order_acquire) != nullptr) return ESP_OK;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
     if (s_audio_stream.lock == nullptr) {
         const auto error = LUNASHELL::initialize_audio_stream(s_audio_stream);
         if (error != ESP_OK) return error;
@@ -2774,7 +2774,7 @@ extern "C" esp_err_t LUNASHELL_audio_submit(const lunashell_audio_request_t *req
             pending_same = true;
     }
     bool speech_reserved = false;
-#if CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311 && CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
     speech_reserved = s_audio_stream_reserved.load(std::memory_order_acquire);
 #endif
     const auto admission = plan_cue_locked(is_mix_effect(*request) ? LUNASHELL::AudioMixAdmission::Effect :
@@ -2904,7 +2904,7 @@ extern "C" esp_err_t LUNASHELL_audio_set_personality_suspended(bool suspended)
     return error;
 }
 
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 namespace {
 constexpr uint32_t kSpeechWaitMs = 5000;
 struct SpeechAudioSession {
@@ -2988,7 +2988,7 @@ esp_err_t reap_finished_speech_stream()
 }
 } // namespace
 
-// source_rate_hz: Actual mono PCM clock supplied by the speech engine.
+// source_rate_hz: Actual mono PCM clock supplied by the producer.
 // request_id: Nonzero identity owned by the speech worker.
 // Exception: Reserves one mixer voice and returns original format, lifecycle or codec errors.
 extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint32_t request_id)

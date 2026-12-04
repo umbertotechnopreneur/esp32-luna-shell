@@ -12,7 +12,7 @@
 #include <mutex>
 
 namespace LUNASHELL::voice_reply {
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 namespace {
 struct Block {
     int16_t samples[kBlockFrames]{};
