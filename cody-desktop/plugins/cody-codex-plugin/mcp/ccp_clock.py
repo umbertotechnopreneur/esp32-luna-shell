@@ -163,14 +163,22 @@ class ClockRequests:
                 or not 0 <= time.monotonic() - peer.observed_at <= self._protocol.LIVENESS_TIMEOUT_SECONDS
                 or not hmac.compare_digest(self._protocol.make_proof(peer.key, "clock-cap", *(fields[name] for name in names)), fields["proof"])):
             raise ValueError("CLOCKCAP authentication failed")
-        association = hashlib.sha256(active).hexdigest()
+        self.register_confirmed(fields["device"], peer)
+
+    # device: Device identity whose capability was authenticated by the caller.
+    # peer: Confirmed event peer for that heartbeat, passed without the event lock held.
+    def register_confirmed(self, device: str, peer: Any) -> None:
+        association = hashlib.sha256(peer.key).hexdigest()
         with self._lock:
+            with self._owner._event_lock:
+                if self._owner._event_peers.get(device) is not peer:
+                    return
             self._prune_locked()
-            if self._used_nonce.get(fields["device"]) != fields["nonce"]:
-                self._peers[fields["device"]] = peer
-            if len(self._setup) >= 128 and fields["device"] not in self._setup:
+            if self._used_nonce.get(device) != peer.nonce:
+                self._peers[device] = peer
+            if len(self._setup) >= 128 and device not in self._setup:
                 raise ValueError("Clock setup registry is full")
-            self._setup[fields["device"]] = {"association": association, "status": "offset_supported"}
+            self._setup[device] = {"association": association, "status": "offset_supported"}
 
     # No parameters: called while holding the private registry lock to expire bounded leases.
     def _prune_locked(self) -> None:

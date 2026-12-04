@@ -649,9 +649,13 @@ esp_err_t prepare_device_dashboard(DeviceView &view, DeviceFrameContent &frame,
         return prepare_token_history(interval, data.intervals, title_font, body_font, view.history, frame.content, &data.history_local);
     }
     if (screen == WidgetScreen::Reset) {
-        const bool saved = device_saved_page_epoch(data, screen) > 0;
+        const bool trusted_clock = data.clock.data_valid && !data.clock.data_stale && data.clock.last_error == ESP_OK;
+        const auto reading = counter_reading(data.weekly, data.weekly.source_age_at_receive_ms,
+            data.weekly.reset_unix_seconds > 0, data.saved.weekly_stamp, now_us,
+            trusted_clock ? data.clock.utc_epoch_seconds : 0);
+        const bool saved = reading.origin == CounterReading::Origin::History;
         return view.countdown.prepare(saved ? data.saved.weekly : data.weekly, data.clock, now_us,
-            title_font, body_font, frame.content, &data.reset_local, saved);
+            title_font, body_font, frame.content, &data.reset_local, saved, false, reading);
     }
 
     if (screen == WidgetScreen::Context) {
@@ -669,7 +673,24 @@ esp_err_t prepare_device_dashboard(DeviceView &view, DeviceFrameContent &frame,
     default: return ESP_ERR_INVALID_ARG;
     }
     return prepare_account_dashboard(page, data.details, data.weekly, data.clock, title_font, body_font,
-        view.account, frame.content, device_saved_page_epoch(data, screen) > 0 ? &data.saved : nullptr, vouchers);
+        view.account, frame.content, &data.saved, vouchers);
+}
+
+// view: Retained account presentation used by the Counter pages.
+// frame: Receives the prepared content and its draw callback.
+// data: Current device clock and the live and last-known balance for this device.
+// credit_budget: Zero selects the balance page. A positive value selects the percentage page.
+// Exception: Returns the original native preparation error.
+esp_err_t prepare_device_credit_counter(DeviceView &view, DeviceFrameContent &frame,
+    const DeviceDashboardData &data, uint32_t credit_budget)
+{
+    frame = {};
+    view.overview.valid = false;
+    view.plain.valid = false;
+    const auto page = credit_budget > 0 ?
+        AccountDashboardPage::RemainingCreditsPercentage : AccountDashboardPage::RemainingCredits;
+    return prepare_account_dashboard(page, data.details, data.weekly, data.clock, SceneData::title_font, SceneData::body_font,
+        view.account, frame.content, &data.saved, {}, credit_budget);
 }
 
 // view: Persistent information presentation, changed after the previous frame retires.

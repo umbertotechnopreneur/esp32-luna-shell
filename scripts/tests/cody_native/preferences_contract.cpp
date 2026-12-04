@@ -24,6 +24,8 @@
 #include "LUNASHELL_settings.hpp"
 
 #include <cstdio>
+#include <cstring>
+#include <vector>
 #include <cstdlib>
 #include <map>
 #include <string>
@@ -45,8 +47,20 @@ struct StoredValue {
     unsigned writes = 0;
 };
 
+struct StoredBlob {
+    bool present = false;
+    std::vector<uint8_t> value;
+    esp_err_t read_error = ESP_OK;
+    esp_err_t write_error = ESP_OK;
+    esp_err_t readback_error = ESP_OK;
+    bool mismatch_readback = false;
+    bool awaiting_readback = false;
+    unsigned writes = 0;
+};
+
 struct Fixture {
     std::map<std::string, StoredValue> keys;
+    std::map<std::string, StoredBlob> blobs;
     bool initialized = false;
     esp_err_t initialize_error = ESP_OK;
     unsigned initialize_calls = 0;
@@ -192,6 +206,129 @@ void check_absence_and_strict_reads()
     expect(CODY::load_companion_preferences() == ESP_ERR_INVALID_RESPONSE, "default mismatch must fail");
     expect(absent.writes == 1U && fixture.sound_calls == 0U, "failed default readback must not be applied");
     expect_invalid(ESP_ERR_INVALID_RESPONSE);
+}
+
+// No parameters: verifies the optional credit reference across a reload and failed save.
+// Exception: Exits on a persistence or snapshot publication error.
+void check_credit_budget_persistence()
+{
+    reset_existing();
+    using CODY::PreferenceId;
+    expect(CODY::load_companion_preferences() == ESP_OK, "credit budget absence must not block startup");
+    auto &stored = fixture.keys["cody_cr_budget"];
+    expect(stored.present && stored.value == 0U && stored.writes == 1U &&
+        fixture.observation.preferences.credit_budget_error == ESP_OK,
+        "an absent credit budget must default to off");
+    expect(CODY::persist_companion_preference(PreferenceId::CreditBudget, 10000U) == ESP_OK &&
+        stored.value == 10000U, "a five-digit budget must persist exactly");
+    expect(CODY::load_companion_preferences() == ESP_OK &&
+        fixture.observation.preferences.credit_budget == 10000U && stored.writes == 2U,
+        "reloading preferences must restore the reference without rewriting it");
+
+    stored.write_error = kStorageFailure;
+    expect(CODY::persist_companion_preference(PreferenceId::CreditBudget, 0U) == kStorageFailure &&
+        fixture.observation.preferences.credit_budget == 10000U,
+        "a failed attempt to turn off the budget must keep the confirmed value");
+    stored.write_error = ESP_OK;
+    expect(CODY::persist_companion_preference(PreferenceId::CreditBudget, 0U) == ESP_OK &&
+        stored.value == 0U && fixture.observation.preferences.credit_budget == 0U,
+        "zero must turn off the reference after successful persistence");
+    expect(CODY::persist_companion_preference(PreferenceId::CreditBudget, 1000000U) == ESP_ERR_INVALID_ARG &&
+        stored.value == 0U, "out-of-range input must preserve the last saved budget");
+}
+
+// No parameters: checks exact alarm threshold persistence, ordering and original storage failures.
+// Exception: Exits if a setting is fabricated, overwritten or loses its failure.
+void check_weekly_threshold_persistence()
+{
+    reset_existing();
+    expect(CODY::load_companion_preferences() == ESP_OK, "baseline preferences must load");
+    auto &stored = fixture.blobs["cody_wthresh"];
+    const std::vector<uint8_t> defaults{70, 50, 20, 10, 5};
+    expect(stored.present && stored.value == defaults && stored.writes == 1U,
+        "absent thresholds must persist the default once");
+    expect(fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds[2] == 20,
+        "the confirmed defaults must be published");
+
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 25) == ESP_OK,
+        "a valid chosen threshold must persist");
+    expect(stored.value[2] == 25 && fixture.observation.preferences.weekly_alarm_thresholds[2] == 25,
+        "only the confirmed chosen value may be published");
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold5, 0) == ESP_OK &&
+        stored.value[4] == 0, "zero must be a valid configurable threshold");
+    const auto writes = stored.writes;
+    fixture.initialized = false;
+    expect(CODY::load_companion_preferences() == ESP_OK, "configured thresholds must reload");
+    expect(stored.writes == writes && fixture.observation.preferences.weekly_alarm_thresholds[2] == 25,
+        "restart must retain settings without rewriting them");
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 50) == ESP_ERR_INVALID_ARG &&
+        stored.writes == writes && stored.value[2] == 25, "duplicate thresholds must not be written");
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 101) == ESP_ERR_INVALID_ARG &&
+        stored.writes == writes, "values above 100 must not be written");
+
+    stored.write_error = kStorageFailure;
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 24) == kStorageFailure,
+        "a failed save must return the original storage error");
+    expect(stored.value[2] == 25 && !fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds_error == kStorageFailure,
+        "a failed save must retain stored data and publish its error");
+    CODY::SettingsView retry_view{};
+    CODY::capture_settings_view(retry_view, CODY::settings_domain(CODY::SettingsDomain::Options));
+    expect(CODY::preference_would_change(CODY::PreferenceId::WeeklyThreshold3, 24, retry_view),
+        "retry must recognize a change against the last confirmed value");
+    expect(!CODY::preference_would_change(CODY::PreferenceId::WeeklyThreshold3, 25, retry_view),
+        "retry of the confirmed value must not claim a change");
+    retry_view.options_error = kStorageFailure;
+    expect(!CODY::preference_would_change(CODY::PreferenceId::WeeklyThreshold3, 24, retry_view),
+        "a failed snapshot read must not fabricate a change");
+    stored.write_error = ESP_OK;
+    stored.read_error = kStorageFailure;
+    const auto attempts_before_failed_read = stored.writes;
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 24) == kStorageFailure &&
+        stored.writes == attempts_before_failed_read && stored.value[2] == 25,
+        "retry must not write if the stored threshold cannot be read");
+    stored.read_error = ESP_OK;
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 24) == ESP_OK &&
+        stored.value[2] == 24 && fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds[2] == 24,
+        "explicit retry must reload valid storage, save and publish the confirmed threshold");
+
+    reset_existing();
+    expect(CODY::load_companion_preferences() == ESP_OK, "readback fixture must load");
+    auto &mismatch = fixture.blobs["cody_wthresh"];
+    mismatch.mismatch_readback = true;
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 25) ==
+        ESP_ERR_INVALID_RESPONSE, "mismatched threshold readback must be rejected");
+    expect(!fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds_error == ESP_ERR_INVALID_RESPONSE,
+        "unconfirmed readback must expose its cause");
+    mismatch.mismatch_readback = false;
+    expect(CODY::persist_companion_preference(CODY::PreferenceId::WeeklyThreshold3, 25) == ESP_OK &&
+        fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds[2] == 25,
+        "explicit retry after a transient readback mismatch must confirm the saved value");
+
+    reset_existing();
+    auto &failed_read = fixture.blobs["cody_wthresh"];
+    failed_read.read_error = kStorageFailure;
+    expect(CODY::load_companion_preferences() == ESP_OK, "an optional alarm setting must not stop boot");
+    expect(failed_read.writes == 0U && !fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds_error == kStorageFailure,
+        "a failed threshold read must not create defaults or conceal its cause");
+    CODY::SettingsView unavailable_view{};
+    CODY::capture_settings_view(unavailable_view, CODY::settings_domain(CODY::SettingsDomain::Options));
+    expect(!CODY::preference_would_change(CODY::PreferenceId::WeeklyThreshold3, 24, unavailable_view),
+        "unconfirmed defaults must not fabricate a prior value or confirmation cue");
+
+    reset_existing();
+    auto &invalid = fixture.blobs["cody_wthresh"];
+    invalid.present = true;
+    invalid.value = {70, 50, 50, 10, 5};
+    expect(CODY::load_companion_preferences() == ESP_OK, "invalid optional thresholds must not stop boot");
+    expect(invalid.writes == 0U && !fixture.observation.preferences.weekly_alarm_thresholds_valid &&
+        fixture.observation.preferences.weekly_alarm_thresholds_error == ESP_ERR_INVALID_RESPONSE,
+        "invalid stored ordering must be reported and preserved");
 }
 
 // No parameters: save errors retain the previous runtime gate until an explicit successful Retry.
@@ -999,6 +1136,47 @@ esp_err_t UserSettingsService::setUInt32(const char *key, uint32_t value)
     return ESP_OK;
 }
 
+// key: Exact owned NVS blob key requested by the real settings implementation.
+// data: Receives bytes only when the synthetic storage read and size check succeed.
+// size: Required exact record size.
+// Exception: Preserves fixture read errors and distinguishes absence from wrong size.
+esp_err_t UserSettingsService::getBlobExact(const char *key, void *data, size_t size) const
+{
+    if (key == nullptr || data == nullptr) return ESP_ERR_INVALID_ARG;
+    auto &stored = fixture.blobs[key];
+    if (stored.read_error != ESP_OK) return stored.read_error;
+    if (!stored.present) return ESP_ERR_NVS_NOT_FOUND;
+    if (stored.value.size() != size) return ESP_ERR_INVALID_SIZE;
+    if (stored.awaiting_readback) {
+        stored.awaiting_readback = false;
+        if (stored.readback_error != ESP_OK) return stored.readback_error;
+        if (stored.mismatch_readback && size > 0) {
+            std::memcpy(data, stored.value.data(), size);
+            static_cast<uint8_t *>(data)[0] ^= 1U;
+            return ESP_OK;
+        }
+    }
+    std::memcpy(data, stored.value.data(), size);
+    return ESP_OK;
+}
+
+// key: Exact owned NVS blob key selected by the real settings owner.
+// data: Caller-owned bytes to retain only when the injected write succeeds.
+// size: Number of bytes in the exact record.
+// Exception: Returns the injected error without overwriting previous stored bytes.
+esp_err_t UserSettingsService::setBlob(const char *key, const void *data, size_t size)
+{
+    if (key == nullptr || data == nullptr) return ESP_ERR_INVALID_ARG;
+    auto &stored = fixture.blobs[key];
+    ++stored.writes;
+    if (stored.write_error != ESP_OK) return stored.write_error;
+    const auto *first = static_cast<const uint8_t *>(data);
+    stored.value.assign(first, first + size);
+    stored.present = true;
+    stored.awaiting_readback = true;
+    return ESP_OK;
+}
+
 // key: Historical first-boot key, needed when linking the complete real source file.
 // value: Receives only a successfully read strict fixture boolean.
 // Exception: Returns original storage errors or a non-boolean value error.
@@ -1185,6 +1363,8 @@ int main()
 {
     check_persistent_sounds_off();
     check_absence_and_strict_reads();
+    check_credit_budget_persistence();
+    check_weekly_threshold_persistence();
     check_failed_save_and_explicit_retry();
     check_owner_and_publication_failures();
     check_onboarding_settings_model();

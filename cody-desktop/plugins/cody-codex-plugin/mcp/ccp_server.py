@@ -33,10 +33,12 @@ import socket
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
+from ccp_codex_hooks import display_excerpt
 from ccp_account_limits import AccountDetails, AccountObservation, AccountUsageReader, FRESH_SECONDS
 from ccp_activity import ActivityStore, HookObservation, Phase
+from ccp_chat_title import NativeChatTitleReader
 from ccp_state_registry import StateRegistry
 from ccp_state_storage import RegistryStorage
 import ccp_interactions as interactions
@@ -70,11 +72,12 @@ ACCOUNT_DETAILS_FIELDS = ("short_reset", "short_remaining", "short_minutes", "an
 SUBSCRIPTION_FIELDS = ("plan_label", "plan_icon", "plan_price")
 VOUCHER_FIELDS = ("series", "available", "expiries", "age")
 PBKDF2_ITERATIONS = 50_000
-SERVER_VERSION = "0.7.8"
+SERVER_VERSION = "0.7.13"
 LIVENESS_TIMEOUT_SECONDS = 10.0
 PC_ALERT_CAPABILITY_WAIT_SECONDS = 1.6
 PROJECTION_RETRY_SECONDS = 0.35
 MAX_PROJECTION_SENDS = 3
+COUNTER_PARTS = frozenset({"allowance", "account", "account2", "vouchers"})
 MAX_PREVIOUS_AUDIO_NONCES = 8
 CHALLENGE_TIMEOUT_SECONDS = 2.0
 MAX_DISCOVERY_OFFERS = 16
@@ -132,6 +135,10 @@ class CommitChallenge:
     challenge: str
     find_fields: dict[str, str]
     projection_capable: bool = False
+    counter_capable: bool = False
+    profile: dict[str, str] | None = None
+    # At most one signed allowance request and one signed voucher request can await COMMITTED.
+    counter_requests: tuple[tuple[str, dict[str, str]], ...] = ()
 
 
 @dataclass
@@ -140,6 +147,7 @@ class ProjectionPacket:
     expected_receipt: str
     attempts: int = 0
     applied: bool = False
+    retry_at: float = 0.0
 
 
 @dataclass
@@ -148,9 +156,8 @@ class ProjectionFlight:
     key: bytes
     source: tuple[str, int]
     created: float
-    next_retry: float
     capable: bool
-    expected_ready: str
+    counter_capable: bool
     chat: str
     revision: str
     parts: dict[str, ProjectionPacket]
@@ -187,14 +194,46 @@ class EventPeer:
                    for value, observed in confirmed)
 
 
-# data: Validated version-4 reply event encoded in lowercase hexadecimal.
+# data: Public version-4 reply metadata, already signed for its exact ticket by the enclosing EVENT.
+# preview: Volatile excerpts and truncation flags belonging to that same native turn.
+# link_key: Current authenticated physical association.
+# device_id: Recipient device bound into the encryption key.
+# request_id: Immutable notification identity bound into the authenticated ciphertext.
+# Raises ImportError or ValueError on unavailable encryption, invalid input or overflow.
+def seal_reply_preview(data: str, preview: interactions.ReplyPreview, link_key: bytes,
+                       device_id: str, request_id: str) -> str:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    raw = bytearray.fromhex(data)
+    if len(raw) < 2 or raw[0] != 4 or raw[1] != int(interactions.EventKind.REPLY_READY):
+        raise ValueError("Reply preview requires a version-4 ReplyReady event")
+    prompt = preview.prompt.encode("ascii", "strict")
+    answer = preview.answer.encode("ascii", "strict")
+    if (not prompt and not answer or len(prompt) > 128 or len(answer) > 128 or
+            any(byte < 32 or byte > 126 for byte in prompt + answer) or
+            (not prompt and preview.prompt_truncated) or (not answer and preview.answer_truncated)):
+        raise ValueError("Invalid bounded reply preview")
+    flags = int(preview.prompt_truncated) | (int(preview.answer_truncated) << 1)
+    plain = bytes((flags, len(prompt), len(answer))) + prompt + answer
+    domain = b"cody-reply-preview-v1|" + device_id.encode("ascii")
+    key = hmac.digest(link_key, domain, "sha256")
+    iv = secrets.token_bytes(12)
+    cipher = AESGCM(key).encrypt(iv, plain, domain + b"|" + request_id.encode("ascii"))
+    raw[0] = 7
+    raw.extend(len(plain).to_bytes(2, "big") + iv + cipher)
+    if len(raw) > 1728:
+        raise ValueError("Encrypted reply preview exceeds the EVENT envelope")
+    return raw.hex()
+
+
+# data: Validated version-4 reply metadata or version-7 metadata with a sealed text preview.
 # text: One complete bounded UTF-8 reply segment; never logged or persisted.
 # link_key: The confirmed active association credential.
 # device_id: Exact authenticated physical recipient.
 # request_id: Immutable EVENT ticket identity.
 # index: Zero-based segment identity.
 # total: Exact total number of segments.
-# Returns version-5 EVENT data with an authenticated encrypted reply trailer.
+# Returns the negotiated EVENT data with a separate authenticated voice trailer.
 # Raises ImportError or ValueError if the cipher or bounded content is unavailable.
 def seal_reply_event(data: str, text: str, link_key: bytes, device_id: str, request_id: str,
                      index: int, total: int) -> str:
@@ -204,15 +243,16 @@ def seal_reply_event(data: str, text: str, link_key: bytes, device_id: str, requ
     if not 1 <= len(plaintext) <= 400 or not 1 <= total <= 64 or not 0 <= index < total:
         raise ValueError("Reply speech exceeds its bounded encrypted payload")
     raw = bytearray.fromhex(data)
-    if len(raw) < 2 or raw[0] != 4 or raw[1] != int(interactions.EventKind.REPLY_READY):
-        raise ValueError("Reply speech requires a version-4 ReplyReady payload")
+    if len(raw) < 2 or raw[0] not in {4, 7} or raw[1] != int(interactions.EventKind.REPLY_READY):
+        raise ValueError("Reply speech requires a ReplyReady payload")
     domain = b"cody-reply-speech-v1|" + device_id.encode("ascii")
     key = hmac.digest(link_key, domain, "sha256")
     aad = (domain + b"|" + request_id.encode("ascii") + b"|" + str(index).encode("ascii") +
            b"|" + str(total).encode("ascii"))
     iv = secrets.token_bytes(12)
     sealed = AESGCM(key).encrypt(iv, plaintext, aad)
-    raw[0] = 5
+    if raw[0] == 4:
+        raw[0] = 5
     raw.extend(index.to_bytes(2, "big"))
     raw.extend(total.to_bytes(2, "big"))
     raw.extend(len(plaintext).to_bytes(2, "big"))
@@ -868,8 +908,13 @@ class CompanionResponder:
                     print(f"CCP UDP receive failed: {error}", file=sys.stderr, flush=True)
                 return
             try:
-                if not self._admission.admit(source[0]):
-                    self._report_rejection("UDP ingress", "packet budget exhausted")
+                liveness = (len(payload) <= MAX_DATAGRAM_BYTES
+                            and payload.startswith((b"CCP1|FIND|", b"CCP1|COMMITTED|")))
+                if not self._admission.admit(source[0], liveness_port=source[1] if liveness else None):
+                    self._report_rejection("UDP ingress", "packet budget exhausted "
+                                           f"liveness_drops={self._admission.liveness_drops} "
+                                           f"other_drops={self._admission.other_drops} "
+                                           f"liveness_reserved={self._admission.liveness_reserved}")
                     continue
                 self._handle_datagram(payload, source)
             except (OSError, RuntimeError, ValueError) as error:
@@ -948,7 +993,11 @@ class CompanionResponder:
         presence_fields = {"device", "pc", "nonce", "proof"}
         activity_fields = presence_fields | {"activity"}
         event_fields = activity_fields | {"events", "current", "state", "event_select"}
-        with_speech = field_names == event_fields | {"speech", "speech_ack"}
+        speech_fields = event_fields | {"speech", "speech_ack"}
+        with_profile = field_names == speech_fields | {"profile"}
+        if with_profile and (fields["profile"] not in {"1", "2"} or observation_source(source[0]) != "LAN"):
+            raise ValueError("Unsupported CCP device profile")
+        with_speech = with_profile or field_names == speech_fields
         with_events = with_speech or field_names == event_fields
         with_activity = with_events or field_names == activity_fields
         if not with_activity and field_names != presence_fields:
@@ -964,7 +1013,7 @@ class CompanionResponder:
             if fields["events"] != "3":
                 raise ValueError("Unsupported CCP events capability")
             if (interactions.IDENTITY.fullmatch(fields["current"]) is None
-                    or fields["state"] not in interactions.DEVICE_STATES
+                    or fields["state"] not in interactions.DEVICE_STATES | {"parked"}
                     or (fields["current"] == "0" * 32) != (fields["state"] == "none")):
                 raise ValueError("CCP FIND question observation is incoherent")
             if (interactions.IDENTITY.fullmatch(fields["event_select"]) is None or
@@ -991,6 +1040,9 @@ class CompanionResponder:
                 values.extend((fields["current"], fields["state"], fields["event_select"]))
                 if with_speech:
                     values.extend((fields["speech"], fields["speech_ack"]))
+            if with_profile:
+                domain = "find-profile-v" + fields["profile"]
+                values.append(fields["profile"])
             expected = make_proof(candidate, domain, *values)
             if hmac.compare_digest(expected, fields["proof"]):
                 link_key = candidate
@@ -1076,7 +1128,12 @@ class CompanionResponder:
             # The old active link remains usable during commissioning. A candidate
             # receives interactions only after COMMITTED proves durable promotion.
             association = hashlib.sha256(link_key).hexdigest()
-            defer = self._requests.should_defer_pc_alert(fields["device"], association,
+            if fields["state"] == "parked":
+                self._requests.park_presentation(fields["device"], association, fields["current"])
+                fields = {**fields, "current": interactions.ZERO_TICKET, "state": "none"}
+            profile = challenge.profile
+            supports_alert = profile is not None and profile["companion"] == "1"
+            defer = profile is None and self._requests.should_defer_pc_alert(fields["device"], association,
                 fields["current"], fields["state"], fields["event_select"])
             with self._event_lock:
                 self._event_peers = {identity: peer for identity, peer in self._event_peers.items()
@@ -1089,15 +1146,19 @@ class CompanionResponder:
                         and hmac.compare_digest(previous.key, link_key)):
                     recent = previous.rotate_audio_nonce(fields["nonce"], now)
                 self._event_peers[fields["device"]] = EventPeer(fields["nonce"], link_key, source, now, recent,
-                    fields.get("speech") == "1", dict(fields), event_due=now + PC_ALERT_CAPABILITY_WAIT_SECONDS if defer else 0.0)
+                    fields.get("speech") == "1", dict(fields), pc_alert_capable=supports_alert, event_due=now + PC_ALERT_CAPABILITY_WAIT_SECONDS if defer else 0.0)
                 self._debug_peers = {identity: peer for identity, peer in self._debug_peers.items()
                                      if 0 <= now - peer.observed_at <= LIVENESS_TIMEOUT_SECONDS}
+            for version, capability in challenge.counter_requests:
+                self._accept_allowance_capability(capability, source, version=version)
             if fields.get("speech") != "1":
                 self._requests.clear_reply_speech(fields["device"], association)
             elif fields.get("speech_ack", "-") != "-":
                 reply_id, segment = fields["speech_ack"].split(":", 1)
                 self._requests.acknowledge_reply_speech(fields["device"], association, reply_id, int(segment))
-            if not defer:
+            if profile is not None:
+                self._apply_confirmed_profile(fields["device"], profile)
+            elif not defer:
                 self._send_event_projection(fields["device"], supports_pc_alert=False)
             request = self._resets.claim(fields["device"], hashlib.sha256(link_key).hexdigest(),
                                          fields["nonce"], source)
@@ -1118,7 +1179,7 @@ class CompanionResponder:
     # chat: Identity projected by both immutable payloads, including the empty sentinel.
     # revision: Activity revision from the same locked observation as TECH.
     # parts: Signed datagrams in ACTIVITY then TECH order, each with its expected device receipt.
-    # Raises OSError on a send error; an ambiguous send consumes one attempt.
+    # A failed initial send is recorded per packet and leaves its retry scheduled.
     def _start_projection(self, challenge: CommitChallenge, chat: str, revision: str,
                           parts: dict[str, ProjectionPacket]) -> None:
         device = challenge.find_fields["device"]
@@ -1130,14 +1191,22 @@ class CompanionResponder:
                          and 0 <= now - previous.created < LIVENESS_TIMEOUT_SECONDS)
             if same_peer and previous.nonce == challenge.nonce:
                 return
-            ready = make_proof(challenge.key, "projection-ack-v1", device, self._state.pc_id,
-                               challenge.nonce, "ready", "-")
             capable = challenge.projection_capable or bool(same_peer and previous.capable)
             self._projection_peers[device] = ProjectionFlight(challenge.nonce, challenge.key, challenge.source,
-                now, now + PROJECTION_RETRY_SECONDS, capable, ready, chat, revision, parts)
+                now, capable, challenge.counter_capable, chat, revision, parts)
             for packet in parts.values():
-                packet.attempts += 1
-                self._socket.sendto(packet.payload, challenge.source)
+                packet.retry_at = now + PROJECTION_RETRY_SECONDS
+                self._send_initial_projection(packet, challenge.source)
+
+    # packet: Immutable publication registered in the retry window.
+    # endpoint: Confirmed UDP peer for this heartbeat.
+    # A failed first send consumes an attempt. Other parts and EventPeer setup remain independent.
+    def _send_initial_projection(self, packet: ProjectionPacket, endpoint: tuple[str, int]) -> None:
+        packet.attempts += 1
+        try:
+            self._socket.sendto(packet.payload, endpoint)
+        except OSError as error:
+            self._report_rejection("initial projection send", str(error))
 
     # fields: Signed device receipt for one exact published packet or its opt-in capability.
     # source: Must match the current authenticated UDP endpoint including port.
@@ -1146,7 +1215,7 @@ class CompanionResponder:
         if (set(fields) != {"device", "pc", "nonce", "part", "proof"} or fields["pc"] != self._state.pc_id
                 or any(HEX_PATTERNS[name].fullmatch(fields[name]) is None
                        for name in ("device", "pc", "nonce", "proof"))
-                or fields["part"] not in {"ready", "activity", "tech"}):
+                or fields["part"] not in {"ready", "ready2", "activity", "tech"} | COUNTER_PARTS):
             raise ValueError("CCP projection receipt fields are invalid")
         device, part = fields["device"], fields["part"]
         now = time.monotonic()
@@ -1154,30 +1223,38 @@ class CompanionResponder:
         # only; it cannot authorize any outbound projection or an applied receipt before confirmation.
         identity = (device, source[0], source[1])
         challenge = self._commit_challenges.get(identity)
-        if (part == "ready" and challenge is not None and challenge.nonce == fields["nonce"]
+        readiness = part in {"ready", "ready2"}
+        if (readiness and challenge is not None and challenge.nonce == fields["nonce"]
                 and 0 <= now - challenge.observed_at <= CHALLENGE_TIMEOUT_SECONDS):
             expected = make_proof(challenge.key, "projection-ack-v1", device, fields["pc"],
                                   fields["nonce"], part, "-")
             if not hmac.compare_digest(expected, fields["proof"]):
                 raise ValueError("CCP projection capability authentication failed")
-            self._commit_challenges[identity] = replace(challenge, projection_capable=True)
+            self._commit_challenges[identity] = replace(challenge, projection_capable=True,
+                counter_capable=challenge.counter_capable or part == "ready2")
             return
         with self._projection_lock:
             peer = self._projection_peers.get(device)
             if (peer is None or source != peer.source or peer.nonce != fields["nonce"]
                     or not 0 <= now - peer.created < LIVENESS_TIMEOUT_SECONDS):
                 raise ValueError("CCP projection receipt has no current delivery")
-            expected = peer.expected_ready if part == "ready" else peer.parts[part].expected_receipt
+            if readiness:
+                expected = make_proof(peer.key, "projection-ack-v1", device, fields["pc"], peer.nonce, part, "-")
+            else:
+                packet = peer.parts.get(part)
+                if packet is None or not packet.attempts:
+                    raise ValueError("CCP projection receipt precedes its publication")
+                expected = packet.expected_receipt
             if not hmac.compare_digest(expected, fields["proof"]):
                 raise ValueError("CCP projection receipt authentication failed")
             active = self._state.retained_keys(device).active
             if active is None or not hmac.compare_digest(active, peer.key):
                 raise ValueError("CCP projection receipt association was retired")
             peer.capable = True
-            if part != "ready":
-                if not peer.parts[part].attempts:
-                    raise ValueError("CCP projection receipt precedes its publication")
-                peer.parts[part].applied = True
+            if part == "ready2" or part in COUNTER_PARTS:
+                peer.counter_capable = True
+            if not readiness:
+                packet.applied = True
 
     # now: Monotonic socket-worker time; a fresh handshake supersedes the previous pair.
     # Raises OSError on an ambiguous UDP failure after charging the attempt.
@@ -1187,17 +1264,19 @@ class CompanionResponder:
                 if not 0 <= now - peer.created < LIVENESS_TIMEOUT_SECONDS:
                     del self._projection_peers[device]
                     continue
-                if not peer.capable or now < peer.next_retry:
+                if not peer.capable:
                     continue
-                due = [part for part in peer.parts.values() if not part.applied and part.attempts < MAX_PROJECTION_SENDS]
+                due = [packet for name, packet in peer.parts.items()
+                       if not packet.applied and packet.attempts < MAX_PROJECTION_SENDS and now >= packet.retry_at
+                       and (name not in COUNTER_PARTS or peer.counter_capable)]
                 if not due:
                     continue
                 active = self._state.state_active_key(device)
                 if active is None or not hmac.compare_digest(active[0], peer.key):
                     del self._projection_peers[device]
                     continue
-                peer.next_retry = now + PROJECTION_RETRY_SECONDS
                 for packet in due:
+                    packet.retry_at = now + PROJECTION_RETRY_SECONDS
                     packet.attempts += 1
                     self._send_state_packet(packet.payload, peer.source, device, active[1])
 
@@ -1233,6 +1312,13 @@ class CompanionResponder:
         association = hashlib.sha256(active).hexdigest()
         request_id, state, ttl, data = self._requests.snapshot(device_id, association, fields["current"],
             fields["state"], fields["event_select"], supports_pc_alert=supports_pc_alert)
+        if fields.get("profile") == "2" and data.startswith("0408"):
+            preview = self._requests.reply_preview(device_id, association, request_id)
+            if preview is not None:
+                try:
+                    data = seal_reply_preview(data, preview, active, device_id, request_id)
+                except (ImportError, ValueError) as error:
+                    self._report_rejection("encrypted reply preview", type(error).__name__)
         sent_speech_index = None
         if peer.speech_enabled:
             reply = self._requests.reply_speech(device_id, association, request_id)
@@ -1301,17 +1387,23 @@ class CompanionResponder:
                     or not hmac.compare_digest(make_proof(peer.key, "app-cap-v1", fields["device"],
                         fields["pc"], fields["nonce"], "1"), fields["proof"])):
                 raise ValueError("App presence capability authentication failed")
-            self._app_peers = {identity: candidate for identity, candidate in self._app_peers.items()
-                               if identity in self._event_peers and
-                               0 <= now - candidate.observed_at <= LIVENESS_TIMEOUT_SECONDS}
-            if len(self._app_peers) >= 128 and fields["device"] not in self._app_peers:
-                raise ValueError("App presence capability registry is full")
-            self._app_peers[fields["device"]] = peer
-            try:
-                self._send_app_presence_locked(fields["device"], peer)
-            except (OSError, RuntimeError, ValueError) as error:
-                self.app_presence_error = error
-                raise
+            self._register_app_locked(fields["device"], peer)
+
+    # device and peer: Capable, authenticated recipient. Caller owns _event_lock.
+    # A failed initial send records the publication error for the existing retry path.
+    def _register_app_locked(self, device: str, peer: EventPeer) -> None:
+        now = time.monotonic()
+        self._app_peers = {identity: candidate for identity, candidate in self._app_peers.items()
+                           if identity in self._event_peers and
+                           0 <= now - candidate.observed_at <= LIVENESS_TIMEOUT_SECONDS}
+        if len(self._app_peers) >= 128 and device not in self._app_peers:
+            raise ValueError("App presence capability registry is full")
+        self._app_peers[device] = peer
+        try:
+            self._send_app_presence_locked(device, peer)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.app_presence_error = error
+            raise
 
     # self: UDP owner serving the bounded Events view for one retained association.
     # fields: Signed request for an offset and an optional ready-reply dismissal.
@@ -1334,13 +1426,19 @@ class CompanionResponder:
                 or not hmac.compare_digest(active, peer.key)
                 or not hmac.compare_digest(make_proof(active, "inbox-cap-v1", *values), fields["proof"])):
             raise ValueError("CCP inbox capability authentication failed")
-        data = self._requests.inbox_page(fields["device"], hashlib.sha256(active).hexdigest(),
-                                         int(fields["offset"]), fields["dismiss"], peer.pc_alert_capable)
+        self._publish_inbox(fields["device"], peer, fields["offset"], fields["dismiss"])
+
+    # device and peer: Confirmed inbox reader and its current authenticated endpoint.
+    # offset and dismiss: Validated page index and ticket to dismiss (zero for no dismissal).
+    # A send failure can be retried by the device on its next authenticated request.
+    def _publish_inbox(self, device: str, peer: EventPeer, offset: str, dismiss: str) -> None:
+        data = self._requests.inbox_page(device, hashlib.sha256(peer.key).hexdigest(),
+                                         int(offset), dismiss, peer.pc_alert_capable)
         response_names = ("device", "pc", "nonce", "requested", "dismiss", "data")
-        response_values = [*values, data]
+        response_values = [device, self._state.pc_id, peer.nonce, offset, dismiss, data]
         payload = encode_datagram("INBOX", list(zip(response_names, response_values))
-                                  + [("proof", make_proof(active, "inbox-v1", *response_values))])
-        self._socket.sendto(payload, source)
+                                  + [("proof", make_proof(peer.key, "inbox-v1", *response_values))])
+        self._socket.sendto(payload, peer.source)
 
     # self: Responder owning the current endpoint and active association.
     # fields: Capability bound to this heartbeat's nonce and fixed version.
@@ -1379,8 +1477,29 @@ class CompanionResponder:
         self._socket.sendto(encode_datagram("PCALERTACK", list(zip(("device", "pc", "nonce", "status"), values))
                                             + [("proof", proof)]), source)
 
+    # device: Identity from the authenticated account capability.
+    # peer: Current physical endpoint and active key under the event lock.
+    # packets: Independently acknowledged counter datagrams from one source read.
+    # Raises ValueError if the authenticated peer changed. A UDP error leaves the packet eligible for retry.
+    def _send_counter_packets(self, device: str, peer: EventPeer, packets: dict[str, bytes]) -> None:
+        with self._projection_lock:
+            flight = self._projection_peers.get(device)
+            if flight is None or flight.nonce != peer.nonce or flight.source != peer.source or flight.key != peer.key:
+                raise ValueError("Counter capability has no matching confirmed projection")
+            first_sends = []
+            for part, payload in packets.items():
+                if part not in flight.parts:
+                    # A repeated capability must never replace the packet whose receipt is outstanding.
+                    tag = payload.rsplit(b"|proof=", 1)[1].decode("ascii")
+                    receipt = make_proof(peer.key, "projection-ack-v1", device, self._state.pc_id, peer.nonce, part, tag)
+                    flight.parts[part] = ProjectionPacket(payload, receipt)
+                    first_sends.append(flight.parts[part])
+            for packet in first_sends:
+                packet.retry_at = time.monotonic() + PROJECTION_RETRY_SECONDS
+                self._send_initial_projection(packet, peer.source)
+
     # self: Existing responder supplying account metadata to authenticated physical Cody devices.
-    # fields: Exact signed allowance capability envelope after COMMITTED for the same heartbeat.
+    # fields: Exact signed capability envelope, possibly reordered ahead of COMMITTED for this heartbeat.
     # source: Observed UDP endpoint, required to match the active authenticated peer.
     # version: Negotiated envelope version selected by the datagram kind.
     # Raises ValueError for rejected identity or proof, or RuntimeError/OSError for optional delivery failure.
@@ -1393,74 +1512,133 @@ class CompanionResponder:
         for name in ("device", "pc", "nonce", "proof"):
             if HEX_PATTERNS[name].fullmatch(fields[name]) is None:
                 raise ValueError("Weekly allowance capability identity or proof malformed")
+        now = time.monotonic()
+        device = fields["device"]
+        identity = (device, source[0], source[1])
+        challenge = self._commit_challenges.get(identity)
+        if (challenge is not None and challenge.nonce == fields["nonce"] and "events" in challenge.find_fields
+                and fields["pc"] == self._state.pc_id and 0 <= now - challenge.observed_at <= CHALLENGE_TIMEOUT_SECONDS):
+            expected = make_proof(challenge.key, "allowance-cap-v1", device, fields["pc"], fields["nonce"], version)
+            if not hmac.compare_digest(expected, fields["proof"]):
+                raise ValueError("Weekly allowance capability authentication failed")
+            # Store only verified intent on the bounded challenge. No reads or sends before COMMITTED.
+            for admitted, _ in challenge.counter_requests:
+                if admitted == version:
+                    return
+                if admitted != "4" and version != "4":
+                    raise ValueError("A heartbeat cannot change its allowance schema")
+            self._commit_challenges[identity] = replace(challenge,
+                counter_requests=(*challenge.counter_requests, (version, dict(fields))))
+            return
         with self._event_lock:
-            peer = self._event_peers.get(fields["device"])
-            active = self._state.retained_keys(fields["device"]).active
-            now = time.monotonic()
+            peer = self._event_peers.get(device)
+            active = self._state.retained_keys(device).active
             if (peer is None or active is None or source != peer.source or fields["nonce"] != peer.nonce
                     or fields["pc"] != self._state.pc_id or not hmac.compare_digest(active, peer.key)
                     or not 0 <= now - peer.observed_at <= LIVENESS_TIMEOUT_SECONDS
-                    or not hmac.compare_digest(make_proof(peer.key, "allowance-cap-v1", fields["device"],
+                    or not hmac.compare_digest(make_proof(peer.key, "allowance-cap-v1", device,
                         fields["pc"], fields["nonce"], version), fields["proof"])):
                 raise ValueError("Weekly allowance capability authentication failed")
+            self._publish_counters(device, peer, version)
 
-            if version == "4":
-                details = None
-                if self.app_presence.snapshot().state == AppState.OPEN:
-                    details = self._account_usage.voucher_details()
-                else:
-                    self._account_usage.invalidate()
-                values = [fields["device"], fields["pc"], fields["nonce"]]
-                values.extend(voucher_values(details, time.monotonic()))
-                payload = encode_datagram("VOUCHERS", list(zip(
-                    ("device", "pc", "nonce", *VOUCHER_FIELDS), values))
-                    + [("proof", make_proof(peer.key, "vouchers-v1", *values))])
-                self._socket.sendto(payload, source)
+    # device and peer: Authenticated LAN recipient, also checked against its projection flight.
+    # version: Validated allowance schema (1 to 3) or the voucher subscription (4).
+    # A failed initial send is tracked by the projection retry scheduler.
+    def _publish_counters(self, device: str, peer: EventPeer, version: str) -> None:
+        with self._projection_lock:
+            flight = self._projection_peers.get(device)
+            if flight is None or flight.nonce != peer.nonce:
+                raise ValueError("Counter capability has no matching confirmed projection")
+            if ("vouchers" if version == "4" else "allowance") in flight.parts:
                 return
-
-            account = AccountObservation()
+        if version == "4":
+            details = None
             if self.app_presence.snapshot().state == AppState.OPEN:
-                # A refresh runs off the liveness socket. The next authenticated
-                # heartbeat can receive the completed observation.
-                account = self._account_usage.request()
+                details = self._account_usage.voucher_details()
             else:
                 self._account_usage.invalidate()
-            now = time.monotonic()
-            identity = [fields["device"], fields["pc"], fields["nonce"]]
-            values = identity.copy()
-            weekly = account.weekly
-            if weekly is None:
-                values.extend(("-", "-", "-"))
-            else:
-                values.extend((str(weekly.reset_unix_seconds), str(weekly.remaining_bps),
-                               str(int((now - weekly.observed_at) * 1000))))
-            payload = encode_datagram("ALLOWANCE", list(zip(
-                ("device", "pc", "nonce", "reset", "remaining", "age"), values))
-                + [("proof", make_proof(peer.key, "allowance-v1", *values))])
-            self._socket.sendto(payload, source)
-            subscription = version == "3"
-            names = ("device", "pc", "nonce", *ACCOUNT_DETAILS_FIELDS)
-            plan_fields = ("-", "-", "-")
-            wire_plan = None
-            if subscription and account.details is not None and self._subscriptions is not None:
-                native_plan = account.details.raw_plan or account.details.plan
-                if native_plan is not None:
-                    try:
-                        self._subscriptions.start_refresh()
-                    except (OSError, RuntimeError, ValueError) as error:
-                        print(f"CCP subscription catalog refresh failed: {error}", file=sys.stderr, flush=True)
-                    plan_fields = self._subscriptions.projection(native_plan)
-                    if plan_fields[0] != "-" and account.details.plan is None:
-                        wire_plan = "other"
-            values = identity + account_details_values(account.details, now, extended_days=version != "1",
-                                                       plan=wire_plan)
-            if subscription:
-                names += SUBSCRIPTION_FIELDS
-                values.extend(plan_fields)
-            kind, domain = ("ACCOUNT2", "account-v2") if subscription else ("ACCOUNT", "account-v1")
-            payload = encode_datagram(kind, list(zip(names, values))
-                                      + [("proof", make_proof(peer.key, domain, *values))])
-            self._socket.sendto(payload, source)
+            values = [device, self._state.pc_id, peer.nonce]
+            values.extend(voucher_values(details, time.monotonic()))
+            payload = encode_datagram("VOUCHERS", list(zip(
+                ("device", "pc", "nonce", *VOUCHER_FIELDS), values))
+                + [("proof", make_proof(peer.key, "vouchers-v1", *values))])
+            self._send_counter_packets(device, peer, {"vouchers": payload})
+            return
+
+        account = AccountObservation()
+        if self.app_presence.snapshot().state == AppState.OPEN:
+            # A refresh runs off the liveness socket. The next authenticated
+            # heartbeat can receive the completed observation.
+            account = self._account_usage.request()
+        else:
+            self._account_usage.invalidate()
+        now = time.monotonic()
+        identity = [device, self._state.pc_id, peer.nonce]
+        values = identity.copy()
+        weekly = account.weekly
+        if weekly is None:
+            values.extend(("-", "-", "-"))
+        else:
+            values.extend((str(weekly.reset_unix_seconds), str(weekly.remaining_bps),
+                           str(int((now - weekly.observed_at) * 1000))))
+        payload = encode_datagram("ALLOWANCE", list(zip(
+            ("device", "pc", "nonce", "reset", "remaining", "age"), values))
+            + [("proof", make_proof(peer.key, "allowance-v1", *values))])
+        packets = {"allowance": payload}
+        subscription = version == "3"
+        names = ("device", "pc", "nonce", *ACCOUNT_DETAILS_FIELDS)
+        plan_fields = ("-", "-", "-")
+        wire_plan = None
+        if subscription and account.details is not None and self._subscriptions is not None:
+            native_plan = account.details.raw_plan or account.details.plan
+            if native_plan is not None:
+                try:
+                    self._subscriptions.start_refresh()
+                except (OSError, RuntimeError, ValueError) as error:
+                    print(f"CCP subscription catalog refresh failed: {error}", file=sys.stderr, flush=True)
+                plan_fields = self._subscriptions.projection(native_plan)
+                if plan_fields[0] != "-" and account.details.plan is None:
+                    wire_plan = "other"
+        values = identity + account_details_values(account.details, now, extended_days=version != "1",
+                                                   plan=wire_plan)
+        if subscription:
+            names += SUBSCRIPTION_FIELDS
+            values.extend(plan_fields)
+        kind, domain = ("ACCOUNT2", "account-v2") if subscription else ("ACCOUNT", "account-v1")
+        payload = encode_datagram(kind, list(zip(names, values))
+                                  + [("proof", make_proof(peer.key, domain, *values))])
+        packets[kind.lower()] = payload
+        self._send_counter_packets(device, peer, packets)
+
+    # part: Static diagnostic label for one optional publication or capability.
+    # operation: Existing bounded sender or registration method for that part.
+    # args: Already authenticated profile arguments required by the operation.
+    def _profile_operation(self, part: str, operation: Callable[..., Any], *args: Any) -> None:
+        try:
+            operation(*args)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._report_rejection(f"profile {part}", str(error))
+
+    # device: Current confirmed physical peer. Only the socket worker rotates its nonce.
+    # profile: Capabilities and inbox cursor authenticated with this consumed challenge.
+    # Preserve device receive order; each failed publication gets another opportunity on the next heartbeat.
+    def _apply_confirmed_profile(self, device: str, profile: dict[str, str]) -> None:
+        companion = profile["companion"] == "1"
+        self._profile_operation("event", self._send_event_projection, device, companion)
+        with self._event_lock:
+            peer = self._event_peers[device]
+            if companion and self._debug_used_nonce.get(device) != peer.nonce:
+                self._debug_peers[device] = peer
+            self._profile_operation("app", self._register_app_locked, device, peer)
+        if companion:
+            self._profile_operation("animation", self.animations.register_confirmed, device, peer)
+        if profile["clock"] != "0":
+            self._profile_operation("clock", self.clock.register_confirmed, device, peer)
+        if profile["name"] == "1":
+            self._profile_operation("name", self.names.register_confirmed, device, peer)
+        self._profile_operation("inbox", self._publish_inbox, device, peer, profile["offset"], profile["dismiss"])
+        self._profile_operation("allowance", self._publish_counters, device, peer, "3")
+        self._profile_operation("vouchers", self._publish_counters, device, peer, "4")
 
     # self: Responder holding _event_lock; callers already admitted this active capable peer.
     # device_id: Retained device identity from the authenticated challenge.
@@ -1759,6 +1937,9 @@ class CompanionResponder:
     # Raises ValueError for replay, endpoint or proof failure; RuntimeError for persistence failure.
     def _accept_committed(self, fields: dict[str, str], source: tuple[str, int]) -> None:
         names = ("device", "pc", "nonce", "challenge", "address", "port")
+        extended = "profile" in fields
+        if extended:
+            names += ("profile", "companion", "clock", "name", "offset", "dismiss")
         if set(fields) != {*names, "proof"}:
             raise ValueError("CCP COMMITTED has unexpected or missing fields")
         for name in ("device", "pc", "nonce", "challenge", "proof"):
@@ -1771,12 +1952,24 @@ class CompanionResponder:
                 or fields["address"] != source[0] or fields["port"] != str(source[1])
                 or not 0 <= time.monotonic() - challenge.observed_at <= CHALLENGE_TIMEOUT_SECONDS):
             raise ValueError("CCP COMMITTED does not match a fresh endpoint challenge")
-        expected = make_proof(challenge.key, "committed-v2", *(fields[name] for name in names))
+        if fields.get("profile") != challenge.find_fields.get("profile"):
+            raise ValueError("CCP COMMITTED must match the negotiated FIND profile")
+        if extended and (fields["companion"] not in {"0", "1"}
+                or fields["clock"] not in {"0", "1", "2"} or fields["name"] not in {"0", "1"}
+                or not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", fields["offset"])
+                or int(fields["offset"]) >= interactions.MAX_TICKETS
+                or not interactions.IDENTITY.fullmatch(fields["dismiss"])):
+            raise ValueError("CCP COMMITTED profile fields are invalid")
+        domain = "committed-profile-v" + fields["profile"] if extended else "committed-v2"
+        expected = make_proof(challenge.key, domain, *(fields[name] for name in names))
         if not hmac.compare_digest(expected, fields["proof"]):
             raise ValueError("CCP COMMITTED proof is invalid")
         # Consume before persistence or outgoing effects; a failure waits for the next fresh FIND.
         del self._commit_challenges[identity]
         self._state.confirm_device_choice(fields["device"], challenge.key, challenge.pending_key)
+        self._admission.confirm_endpoint(source)
+        if extended:
+            challenge = replace(challenge, profile=fields, projection_capable=True, counter_capable=True)
         self._send_confirmed_projection(challenge)
 
 
@@ -1798,7 +1991,10 @@ class CcpService:
         listener = open_companion_listener()
         try:
             self.state = StateStore()
-            registry = StateRegistry(registry_storage, self.state.pc_id) if registry_storage is not None else None
+            registry = None
+            if registry_storage is not None:
+                registry = StateRegistry(registry_storage, self.state.pc_id,
+                                         archive_reader=NativeChatTitleReader().read_archive_states)
             self.activity = ActivityStore(pricing, state_registry=registry)
             self.interactions = interactions.InteractionStore(storage=question_storage, owner_id=self.state.pc_id,
                                                              notification_storage=notification_storage)
@@ -1884,7 +2080,11 @@ class CcpService:
                 # invocation. A followed chat or a caller label cannot bind it.
                 self.activity.state_registry.associate_question(
                     observation.question_request_id, observation.session_id, observation.turn_id)
-                self.interactions.set_question_origin(observation.question_request_id, observation.title or "")
+                observation = self.activity.refresh_notice_title(observation)
+                project = observation.project
+                if len(project) > 24:
+                    project = project[:21] + "..."
+                self.interactions.set_question_origin(observation.question_request_id, observation.title or "", project)
             if observation.state_only:
                 return {}
             result: dict[str, Any] = {}
@@ -1915,10 +2115,6 @@ class CcpService:
     # Hook notices reuse the exact originating title acquisition owner without changing chat focus.
     # Raises ValueError for a lost association or full bounded notification queue.
     def notify_hook_notice(self, observation: HookObservation) -> bool:
-        if observation.event == "UserPromptSubmit":
-            # Approval attention belongs to the followed turn. The new prompt
-            # retires it across recipients without touching other chats' replies.
-            self.interactions.retire_native(None, interactions.EventKind.APPROVAL_ON_PC)
         if (observation.event in {"UserPromptSubmit", "Interrupt", "SessionEnd"}
                 or observation.event == "Stop" and observation.reply_ready):
             # Other chats keep their unread replies.
@@ -1984,6 +2180,13 @@ class CcpService:
         body = observation.title or fallback_body
         if not approval and len(body) > 63:
             body = fallback_body
+        preview = observation.reply_preview if not approval else None
+        if not approval and reply and (preview is None or not preview.answer):
+            # The optional speech worker has already verified this exact session, turn and final answer.
+            answer, truncated = display_excerpt(reply)
+            if answer:
+                preview = (replace(preview, answer=answer, answer_truncated=truncated) if preview
+                           else interactions.ReplyPreview("", answer, answer_truncated=truncated))
         for device_id in targets:
             active = self.state.retained_keys(device_id).active
             if active is None:
@@ -1995,7 +2198,8 @@ class CcpService:
             self.interactions.enqueue(device_id, payload, "LAN",
                                       association_id=hashlib.sha256(active).hexdigest(),
                                       native_session=observation.session_id,
-                                      reply_speech=reply if speech_enabled else "")
+                                      reply_speech=reply if speech_enabled else "",
+                                      reply_preview=preview)
             if approval:
                 self.activity.mark_approval_notice_sent(observation, device_id)
                 self.trace_approval_notice(observation, "queued", "first_notice_for_recipient_in_turn")

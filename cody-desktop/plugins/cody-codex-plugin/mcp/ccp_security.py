@@ -15,6 +15,9 @@ GLOBAL_PACKET_RATE = 64.0
 GLOBAL_PACKET_BURST = 128.0
 SOURCE_PACKET_RATE = 16.0
 SOURCE_PACKET_BURST = 32.0
+# Keep one FIND/COMMITTED exchange per source and four across the broker inside the hard caps.
+SOURCE_LIVENESS_RESERVE = 2.0
+GLOBAL_LIVENESS_RESERVE = 8.0
 REJECTION_REPORT_SECONDS = 5.0
 RUNTIME_LOG_BYTES = 2 * 1024 * 1024
 RUNTIME_LOG_BACKUPS = 2
@@ -24,6 +27,7 @@ RUNTIME_LOG_BACKUPS = 2
 class PacketBucket:
     tokens: float
     observed_at: float
+    confirmed_port: int | None = None
 
 
 class DatagramAdmission:
@@ -32,36 +36,64 @@ class DatagramAdmission:
         now = time.monotonic()
         self._global = PacketBucket(GLOBAL_PACKET_BURST, now)
         self._sources: dict[str, PacketBucket] = {}
+        self.liveness_drops = 0
+        self.other_drops = 0
+        self.liveness_reserved = 0
 
     # bucket: Mutable token owner, confined to the responder thread.
     # now: Current monotonic time; never obtained from a packet.
     # rate: Maximum sustained token replenishment per second.
     # burst: Maximum retained tokens after an idle period.
+    # reserve: Tokens that this packet must leave available to confirmed endpoint handshakes.
     @staticmethod
-    def _consume(bucket: PacketBucket, now: float, rate: float, burst: float) -> bool:
+    def _consume(bucket: PacketBucket, now: float, rate: float, burst: float, reserve: float) -> bool:
         bucket.tokens = min(burst, bucket.tokens + max(0.0, now - bucket.observed_at) * rate)
         bucket.observed_at = now
-        if bucket.tokens < 1.0:
+        if bucket.tokens < 1.0 + reserve:
             return False
         bucket.tokens -= 1.0
         return True
 
     # self: Serialized responder's ingress owner.
+    # source: Socket endpoint that just completed the authenticated COMMITTED challenge.
+    def confirm_endpoint(self, source: tuple[str, int]) -> None:
+        bucket = self._sources.get(source[0])
+        if bucket is not None:
+            bucket.confirmed_port = source[1]
+
+    # self: Serialized responder's ingress owner.
+    # liveness_port: Observed source port for a bounded FIND or COMMITTED, otherwise None.
+    def _drop(self, liveness_port: int | None) -> bool:
+        if liveness_port is None:
+            self.other_drops += 1
+        else:
+            self.liveness_drops += 1
+        return False
+
+    # self: Serialized responder's ingress owner.
     # address: Socket-observed source IP; no packet-provided identity grants admission.
+    # liveness_port: Observed source port only for a bounded FIND or COMMITTED candidate.
     # Returns false before parsing, DPAPI or HMAC work when either budget is exhausted.
-    def admit(self, address: str) -> bool:
+    def admit(self, address: str, *, liveness_port: int | None = None) -> bool:
         now = time.monotonic()
-        # Charge the global budget first so spoofed addresses cannot create unbounded work.
-        if not self._consume(self._global, now, GLOBAL_PACKET_RATE, GLOBAL_PACKET_BURST):
-            return False
         bucket = self._sources.get(address)
+        confirmed = liveness_port is not None and bucket is not None and bucket.confirmed_port == liveness_port
+        # Charge the global budget first so spoofed addresses cannot create unbounded work.
+        if not self._consume(self._global, now, GLOBAL_PACKET_RATE, GLOBAL_PACKET_BURST,
+                             0.0 if confirmed else GLOBAL_LIVENESS_RESERVE):
+            return self._drop(liveness_port)
         if bucket is None:
             if len(self._sources) >= MAX_SOURCE_BUCKETS:
                 oldest = min(self._sources, key=lambda source: self._sources[source].observed_at)
                 del self._sources[oldest]
             bucket = PacketBucket(SOURCE_PACKET_BURST, now)
             self._sources[address] = bucket
-        return self._consume(bucket, now, SOURCE_PACKET_RATE, SOURCE_PACKET_BURST)
+        if not self._consume(bucket, now, SOURCE_PACKET_RATE, SOURCE_PACKET_BURST,
+                             0.0 if confirmed else SOURCE_LIVENESS_RESERVE):
+            return self._drop(liveness_port)
+        if confirmed and (bucket.tokens < SOURCE_LIVENESS_RESERVE or self._global.tokens < GLOBAL_LIVENESS_RESERVE):
+            self.liveness_reserved += 1
+        return True
 
 
 class RejectionReporter:

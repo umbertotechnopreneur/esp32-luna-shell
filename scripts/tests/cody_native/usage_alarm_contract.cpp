@@ -118,33 +118,119 @@ void check_freshness_and_pending()
     CODY::acknowledge_usage_alarm(fixture.state, pending);
 }
 
-// No parameters: checks skipped thresholds, recovery and weekly-window replacement.
-// Exception: Terminates the fixture when a crossing is replayed or not rearmed.
+// No parameters: checks that acknowledged thresholds stay quiet until the weekly window changes.
+// Exception: Terminates the fixture if an alert repeats or a new window fails to rearm.
 void check_rearm_and_weekly_reset()
 {
     Fixture fixture;
     (void)fixture.observe();
     fixture.weekly.remaining_basis_points = 400;
     const auto urgent = fixture.observe();
-    require(urgent.sequence != 0 && urgent.threshold_percent == 5 && urgent.intensity == 5,
-        "a jump below several thresholds must issue the most urgent alert");
+    require(urgent.sequence != 0 && urgent.threshold_percent == 5 &&
+        urgent.remaining_basis_points == 400 && urgent.intensity == 5,
+        "a jump below several thresholds must issue one alert with the actual allowance");
     CODY::acknowledge_usage_alarm(fixture.state, urgent);
     require(fixture.observe().sequence == 0, "skipped thresholds must not replay later");
     fixture.weekly.remaining_basis_points = 2100;
     require(fixture.observe().sequence == 0, "quota recovery must not itself notify");
     fixture.weekly.remaining_basis_points = 2000;
-    const auto rearmed = fixture.observe();
-    require(rearmed.sequence > urgent.sequence && rearmed.threshold_percent == 20,
-        "a recovered threshold must notify on its next downward crossing");
-    CODY::acknowledge_usage_alarm(fixture.state, urgent);
-    require(fixture.observe().sequence == rearmed.sequence,
-        "an old notice must not consume a newer alert");
-    CODY::acknowledge_usage_alarm(fixture.state, rearmed);
+    require(fixture.observe().sequence == 0, "a threshold already reported this week must not rearm");
+    fixture.options.enabled = false;
+    require(fixture.observe().sequence == 0, "disabling alerts must stay quiet");
+    fixture.options.enabled = true;
+    require(fixture.observe().sequence == 0, "reenabling must not replay a previously reported threshold");
     fixture.weekly.reset_unix_seconds = 3000;
     fixture.weekly.remaining_basis_points = 10000;
     require(fixture.observe().sequence == 0, "a fresh weekly window at 100 percent must stay quiet");
     fixture.weekly.remaining_basis_points = 7000;
-    require(fixture.observe().threshold_percent == 70, "a new weekly window must rearm its thresholds");
+    const auto next_week = fixture.observe();
+    require(next_week.sequence > urgent.sequence && next_week.threshold_percent == 70,
+        "a new weekly window must rearm its thresholds");
+    CODY::acknowledge_usage_alarm(fixture.state, urgent);
+    require(fixture.observe().sequence == next_week.sequence,
+        "an old notice must not consume a newer weekly alert");
+}
+
+// No parameters: configures distinct percentage values, including zero, and rejects invalid ordering.
+// Exception: Terminates the fixture on an ignored, duplicate or invalid configured threshold.
+void check_custom_thresholds_and_zero()
+{
+    Fixture fixture;
+    const std::array<uint8_t, 5> chosen{90, 60, 30, 10, 0};
+    for (size_t i = 0; i < chosen.size(); ++i) fixture.options.percentages[i] = chosen[i];
+    (void)fixture.observe();
+    fixture.weekly.remaining_basis_points = 6001;
+    auto notice = fixture.observe();
+    require(notice.threshold_percent == 90 && notice.remaining_basis_points == 6001,
+        "configured threshold must preserve the exact non-rounded actual allowance");
+    CODY::acknowledge_usage_alarm(fixture.state, notice);
+    fixture.weekly.remaining_basis_points = 6000;
+    notice = fixture.observe();
+    require(notice.threshold_percent == 60 && notice.remaining_basis_points == 6000,
+        "configured percentage must trigger at its exact edge");
+    CODY::acknowledge_usage_alarm(fixture.state, notice);
+    fixture.weekly.remaining_basis_points = 0;
+    notice = fixture.observe();
+    require(notice.sequence != 0 && notice.threshold_percent == 0 && notice.remaining_basis_points == 0,
+        "configured zero threshold must report an actual zero");
+    CODY::acknowledge_usage_alarm(fixture.state, notice);
+    fixture.weekly.remaining_basis_points = 1;
+    require(fixture.observe().sequence == 0, "recovery from zero must stay quiet");
+    fixture.weekly.remaining_basis_points = 0;
+    require(fixture.observe().sequence == 0, "zero must not replay in the same weekly window");
+
+    CODY::UsageAlarmNotice rejected{};
+    fixture.options.percentages[1] = fixture.options.percentages[0];
+    require(CODY::observe_usage_alarms(fixture.state, fixture.options, fixture.weekly, fixture.clock, rejected) ==
+        ESP_ERR_INVALID_ARG, "duplicate thresholds must be rejected");
+    fixture.options.percentages[1] = 101;
+    require(CODY::observe_usage_alarms(fixture.state, fixture.options, fixture.weekly, fixture.clock, rejected) ==
+        ESP_ERR_INVALID_ARG, "percentages above 100 must be rejected");
+}
+
+// No parameters: editing an already-crossed threshold stays quiet, while a future crossing still alerts.
+// Exception: Terminates the fixture if editing itself rings or a subsequent crossing is lost.
+void check_threshold_editing()
+{
+    Fixture past;
+    (void)past.observe();
+    past.weekly.remaining_basis_points = 4000;
+    auto original = past.observe();
+    require(original.sequence != 0 && original.threshold_percent == 50, "baseline crossing must notify");
+    CODY::acknowledge_usage_alarm(past.state, original);
+    past.options.percentages[2] = 45;
+    require(past.observe().sequence == 0, "editing to an already-crossed threshold must stay quiet");
+    past.weekly.remaining_basis_points = 4600;
+    require(past.observe().sequence == 0, "recovery after editing must stay quiet");
+    past.weekly.remaining_basis_points = 4500;
+    require(past.observe().sequence == 0, "an already-crossed edited threshold must not replay this week");
+
+    Fixture future;
+    (void)future.observe();
+    future.weekly.remaining_basis_points = 4000;
+    original = future.observe();
+    CODY::acknowledge_usage_alarm(future.state, original);
+    future.options.percentages[2] = 35;
+    require(future.observe().sequence == 0, "editing a future threshold must stay quiet");
+    future.weekly.remaining_basis_points = 3500;
+    require(future.observe().threshold_percent == 35, "a later genuine crossing must notify");
+}
+
+// No parameters: checks that a deferred notice carries the latest valid observed allowance.
+// Exception: Terminates the fixture if the actual displayed percentage would become stale.
+void check_pending_actual_allowance()
+{
+    Fixture fixture;
+    (void)fixture.observe();
+    fixture.weekly.remaining_basis_points = 500;
+    const auto pending = fixture.observe();
+    require(pending.sequence != 0 && pending.remaining_basis_points == 500, "5 percent must be observed");
+    fixture.weekly.remaining_basis_points = 0;
+    const auto updated = fixture.observe();
+    require(updated.sequence == pending.sequence && updated.threshold_percent == 5 &&
+        updated.remaining_basis_points == 0, "deferred notice must report current zero, not its threshold");
+    CODY::acknowledge_usage_alarm(fixture.state, updated);
+    require(fixture.observe().sequence == 0, "displayed zero must be acknowledged once");
 }
 
 // No parameters: rejects unsupported settings and checks explicit disable behavior.
@@ -158,7 +244,7 @@ void check_policy_and_limits()
     require(fixture.observe().sequence == 0, "disabled alarms must remain silent");
     fixture.options.enabled = true;
     const auto zero = fixture.observe();
-    require(zero.sequence != 0 && zero.threshold_percent == 5,
+    require(zero.sequence != 0 && zero.threshold_percent == 5 && zero.remaining_basis_points == 0,
         "a real zero balance must select the most urgent threshold");
     fixture.options.thresholds = 0x80;
     CODY::UsageAlarmNotice notice{};
@@ -182,6 +268,9 @@ int main()
     check_thresholds();
     check_freshness_and_pending();
     check_rearm_and_weekly_reset();
+    check_custom_thresholds_and_zero();
+    check_threshold_editing();
+    check_pending_actual_allowance();
     check_policy_and_limits();
     std::puts("Weekly usage alarm host contract passed; hardware and audio are not exercised.");
     return EXIT_SUCCESS;

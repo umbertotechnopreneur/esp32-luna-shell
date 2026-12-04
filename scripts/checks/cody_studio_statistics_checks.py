@@ -333,6 +333,27 @@ def run_worker(directory):
                 raise AssertionError(f"Semantic {name} edit captured a different target, scenario or renderer")
         if before.metadata["pixel_sha256"] == after.metadata["pixel_sha256"]:
             raise AssertionError(f"The real {name} renderer ignored its changed visible observation")
+        if name == "context":
+            # Increasing free space must fill the bar from left to right on the production widget.
+            sample = deepcopy(original)
+            window = sample["services"]["statistics"]
+            window["context_capacity_tokens"] = 400
+            window["context_cumulative_tokens"] = 5000
+            for used in (400, 300, 0):
+                window["context_used_tokens"] = used
+                runner.prepare(sample)
+                pixels = list(runner.image.crop((93, 282, 373, 283)).getdata())
+                if used == 400:
+                    track = pixels[0]
+                fill = (400 - used) * 280 // 400
+                if any(pixel == track for pixel in pixels[:fill]) or any(pixel != track for pixel in pixels[fill:]):
+                    raise AssertionError(f"Context bar does not represent the {400 - used} remaining tokens")
+            body = (73, 159, 393, 375)
+            measured = runner.image.crop(body).tobytes()
+            window["context_cumulative_tokens"] += 5000
+            runner.prepare(sample)
+            if runner.image.crop(body).tobytes() != measured:
+                raise AssertionError("Changing lifetime tokens altered a fully measured Context window")
         if name == "credits":
             gauge = (141, 220, 324, 235)
             with_reference = deepcopy(original)

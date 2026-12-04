@@ -28,6 +28,8 @@ enum class PreferenceId : uint8_t {
     QuietEnabled = 14, QuietStart = 17, QuietEnd = 18,
     Sofia = 19, CounterMode = 20, WeeklyAlarm = 21, IdleMode = 22, IdleDelay = 23, EventCody = 24, Parallax = 25, CharacterTheme = 26,
     CounterPin = 27,
+    WeeklyThreshold1 = 28, WeeklyThreshold2 = 29, WeeklyThreshold3 = 30,
+    WeeklyThreshold4 = 31, WeeklyThreshold5 = 32, CreditBudget = 33,
 };
 
 // No parameters: loads exact persisted values, creating only genuinely absent keys.

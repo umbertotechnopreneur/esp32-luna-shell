@@ -97,6 +97,7 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 
 ## Notifications and Activity acceptance
 
+- On the round display, interrupt a scrolled menu and a noninitial counter. Check the question mark, both taps, confirmed delivery, and the original page and scroll position before a second pending event opens.
 - Verify that questions keep their existing reply, acknowledgement and terminal
   lifecycle, while every informational kind remains recoverable until explicit
   authenticated read dismissal. Check newer notices, source changes, queue
@@ -267,6 +268,14 @@ Confirm Dot's supported surface and stable chat/reply IDs. Persist unread state 
 - On the physical speaker, compare the three battery motifs and Wi-Fi versus PC edges. Listen for intelligible speech and smooth changes of level when a notice arrives over four effects. Verify that recording starts cleanly and that the queue acknowledgement sounds only after receipt.
 - Check the optional 15-second globe, brightness pulse and pause at minimum, first-touch consumption, interruptions and dim/standby deadlines. Check Options during held touches and settings writes against idle display work and CPU.
 - Reload the plugin and verify context across tool working directories and consecutive 15-minute account counters. Verify the Ready-gated floppy cycle and boot audio on cold boot and software restart, including quiet hours and ordinary standby wake.
+
+## Counter credits acceptance
+
+- On a paired board with the updated plugin, check separate receipts for account, allowance and voucher data after Wi-Fi loss. Verify that a duplicate leaves the displayed observation age intact and reconnect restores the latest available balance.
+- Verify the Remaining credits pages with a current finite, zero, unlimited,
+  stale and unavailable balance. Exercise the persisted Credit budget with zero,
+  5 credits against a budget of 10, and a balance above budget. Check the dots,
+  arrows, swipe, pin restoration and Settings save behavior on the physical display.
 
 ## Codex reset countdown
 

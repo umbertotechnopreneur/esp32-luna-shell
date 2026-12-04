@@ -20,7 +20,7 @@ struct StateSummary {
 };
 
 enum class StateQueryKind : uint8_t {
-    Summary, Chat, Chats, Turns, Calls, ActiveCalls, PendingQuestions, Turn,
+    Summary, Chat, Chats, Turns, Calls, ActiveCalls, PendingQuestions, Turn, ActiveChats, ChatActivity,
 };
 enum class StateViewHealth : uint8_t { Unavailable, Historical, Live, Stale };
 
@@ -42,6 +42,8 @@ struct StateQuery {
     ChatId chat{};
     TurnId turn{};
     StateCursor cursor{};
+    // For a fresh ChatActivity read, include this stable event as the first visible row.
+    uint64_t activity_anchor = 0;
 };
 
 // Scalar metadata is copied; the renderer never retains a live-bank pointer.
@@ -80,6 +82,8 @@ static_assert(sizeof(AssistantStatus) <= 512, "Keep each source projection bound
 
 struct StateChatRow {
     ChatId id{};
+    std::array<char, 65> project{};
+    bool pending_question = false;
     StateValueView<std::array<char, 256>> title{};
     StateValueView<ChatLifecycle> lifecycle{};
     StateValueView<TurnId> current_turn{};
@@ -93,8 +97,13 @@ struct StateTurnRow {
     StateValueView<ReplyState> reply{};
 };
 
+enum class StateActivityKind : uint8_t { Tool, Compaction };
+
 struct StateCallRow {
     ToolCallId id{};
+    StateActivityKind activity_kind = StateActivityKind::Tool;
+    uint64_t activity_key = 0;
+    uint16_t command_count = 0;
     TurnId turn{};
     ToolDefinitionId definition{};
     std::array<char, 129> original_name{};
@@ -114,6 +123,7 @@ struct StateQuestionRow {
 };
 
 inline constexpr uint8_t kStateQueryPageSize = 3;
+inline constexpr uint8_t kActiveChatLimit = 5;
 
 template<class T>
 struct StatePage {

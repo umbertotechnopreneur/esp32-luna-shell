@@ -284,9 +284,35 @@ esp_err_t query(const StateQuery &request, StateQueryResult &result)
         cursor.epoch.value != 1 || cursor.revision != input.domain_generation || cursor.kind != request.kind ||
         cursor.chat != request.chat || cursor.turn != request.turn)) return ESP_ERR_INVALID_STATE;
     if (cursor.after != 0 && cursor.generation == 0) return ESP_ERR_INVALID_STATE;
-    if (static_cast<uint8_t>(request.kind) > static_cast<uint8_t>(StateQueryKind::Turn)) return ESP_ERR_NOT_SUPPORTED;
+    const bool timeline = request.kind == StateQueryKind::ChatActivity;
+    if (static_cast<uint8_t>(request.kind) > static_cast<uint8_t>(StateQueryKind::ChatActivity)) return ESP_ERR_NOT_SUPPORTED;
+    if (timeline && request.chat != chat) return ESP_ERR_NOT_FOUND;
+    if (request.activity_anchor && (!timeline || cursor.after)) return ESP_ERR_INVALID_ARG;
+    // Studio's synthetic sequence is explicit. Collapse only invocations of the same
+    // definition in this turn and use the first known invocation as its fixed fixture key.
+    const auto group_key = [&](uint32_t index) {
+        for (uint32_t first = 0; first < index; ++first)
+            if (std::strcmp(input.domain_calls[first].tool_name, input.domain_calls[index].tool_name) == 0)
+                return input.domain_calls[first].id;
+        return input.domain_calls[index].id;
+    };
+    const auto visible = [&](uint32_t index) {
+        if (request.kind == StateQueryKind::ActiveCalls) return active(input.domain_calls[index]);
+        if (!timeline) return true;
+        for (uint32_t later = index + 1; later < input.domain_call_count; ++later)
+            if (group_key(later) == group_key(index)) return false;
+        return true;
+    };
     uint32_t begin = 0;
-    if (cursor.after != 0) {
+    if (timeline && (cursor.after || request.activity_anchor)) {
+        const auto wanted = request.activity_anchor ? request.activity_anchor : cursor.after;
+        for (; begin < input.domain_call_count; ++begin) {
+            const auto index = input.domain_call_count - 1 - begin;
+            if (visible(index) && group_key(index) == wanted) break;
+        }
+        if (begin == input.domain_call_count) return ESP_ERR_NOT_FOUND;
+        if (cursor.after) ++begin;
+    } else if (cursor.after != 0) {
         if (request.kind != StateQueryKind::Calls && request.kind != StateQueryKind::ActiveCalls) return ESP_ERR_INVALID_STATE;
         bool found = false;
         for (uint32_t index = 0; index < input.domain_call_count; ++index) {
@@ -301,11 +327,14 @@ esp_err_t query(const StateQuery &request, StateQueryResult &result)
     }
     result.reset();
     qualify(result);
-    if (request.kind == StateQueryKind::Chat || request.kind == StateQueryKind::Chats) {
+    if (request.kind == StateQueryKind::Chat || request.kind == StateQueryKind::Chats ||
+        request.kind == StateQueryKind::ActiveChats) {
         auto &page = result.page.emplace<StateChatPage>();
         page.count = 1;
         auto &row = page.rows[0];
         row.id = chat;
+        row.pending_question = std::any_of(input.domain_questions, input.domain_questions + input.domain_question_count,
+            [&](const auto &question) { return question.chat_id == chat.value; });
         std::copy_n(input.domain_chat_title, std::strlen(input.domain_chat_title) + 1, row.title.value.begin());
         row.title.fact = row.lifecycle.fact = row.current_turn.fact = fact();
         row.lifecycle.value = ChatLifecycle::Open;
@@ -335,19 +364,23 @@ esp_err_t query(const StateQuery &request, StateQueryResult &result)
             std::copy_n(input.domain_chat_title, title_size, row.chat_title.begin());
             row.chat_title[title_size] = '\0';
         }
-    } else if (request.kind == StateQueryKind::Calls || request.kind == StateQueryKind::ActiveCalls) {
+    } else if (request.kind == StateQueryKind::Calls || request.kind == StateQueryKind::ActiveCalls || timeline) {
         auto &page = result.page.emplace<StateCallPage>();
         uint32_t index = begin;
         while (index < input.domain_call_count && page.count < kStateQueryPageSize) {
-            const auto &call = input.domain_calls[index++];
-            if (request.kind == StateQueryKind::ActiveCalls && !active(call)) continue;
+            const uint32_t slot = timeline ? input.domain_call_count - 1 - index : index;
+            ++index;
+            const auto &call = input.domain_calls[slot];
+            if (!visible(slot)) continue;
             auto &row = page.rows[page.count++];
             row.id = {{input.domain_source_id}, call.id};
             row.turn = turn;
-            uint64_t definition_id = call.id;
-            for (uint32_t first = 0; first + 1 < index; ++first)
-                if (std::strcmp(input.domain_calls[first].tool_name, call.tool_name) == 0) { definition_id = input.domain_calls[first].id; break; }
-            row.definition = {{input.domain_source_id}, definition_id};
+            row.definition = {{input.domain_source_id}, group_key(slot)};
+            if (timeline) {
+                row.activity_key = row.definition.value;
+                for (uint32_t i = 0; i < input.domain_call_count; ++i)
+                    if (group_key(i) == row.activity_key) ++row.command_count;
+            }
             std::copy_n(call.tool_name, std::strlen(call.tool_name) + 1, row.original_name.begin());
             std::copy_n(call.label, std::strlen(call.label) + 1, row.label.value.begin());
             category(call.category, row.category.value);
@@ -358,10 +391,11 @@ esp_err_t query(const StateQuery &request, StateQueryResult &result)
             row.state.fact = fact(row.state.value != CallState::Unknown);
             row.outcome.fact = fact(row.outcome.value != Outcome::Unknown);
         }
-        while (index < input.domain_call_count && request.kind == StateQueryKind::ActiveCalls && !active(input.domain_calls[index])) ++index;
+        while (index < input.domain_call_count && !visible(timeline ? input.domain_call_count - 1 - index : index)) ++index;
         if (index < input.domain_call_count && page.count != 0) {
             result.next = {{input.domain_source_id}, {1}, input.domain_generation, s_owner->generation,
-                           page.rows[page.count - 1].id.value, request.kind, request.chat, request.turn};
+                           timeline ? page.rows[page.count - 1].activity_key : page.rows[page.count - 1].id.value,
+                           request.kind, request.chat, request.turn};
         }
     }
     return ESP_OK;

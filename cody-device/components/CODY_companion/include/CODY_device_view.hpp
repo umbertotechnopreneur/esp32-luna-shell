@@ -130,6 +130,14 @@ esp_err_t prepare_device_dashboard(DeviceView &view, DeviceFrameContent &frame,
     WidgetScreen screen, TokenHistoryInterval interval, const DeviceDashboardData &data, int64_t now_us,
     const VoucherList &vouchers = {});
 
+// view: Retained account presentation used by the Counter pages.
+// frame: Receives the prepared content and its draw callback.
+// data: Current device clock and the live and last-known balance for this device.
+// credit_budget: Zero selects the balance page. A positive value selects the percentage page.
+// Exception: Returns the original native preparation error.
+esp_err_t prepare_device_credit_counter(DeviceView &view, DeviceFrameContent &frame,
+    const DeviceDashboardData &data, uint32_t credit_budget);
+
 // view: Persistent glyph and geometry owner for System, Memory and Firmware.
 // frame: Receives the native central content without controls or the shared perimeter.
 // model: Read-only canonical diagnostics and immutable build identity.

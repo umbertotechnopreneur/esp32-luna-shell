@@ -24,8 +24,9 @@ using SourceState = AccountDashboardPresentation::SourceState;
 using Page = AccountDashboardPage;
 
 constexpr char kTag[] = "CODY_account_dashboard";
-constexpr DamageRect kContentBounds{73, 73, 393, 393};
+constexpr DamageRect kContentBounds{73, 73, 393, 409};
 constexpr CODY2D::Rect kHeadline{73, 79, 320, 46};
+constexpr CODY2D::Rect kContextTitleBounds{53, 132, 360, 25};
 constexpr CODY2D::Rect kPlanIconBounds{205, 134, 56, 56};
 constexpr int kPlanMaskEdge = 16;
 constexpr int kPlanMaskScale = 3;
@@ -55,7 +56,7 @@ struct QuotaWindow {
     uint16_t remaining;
     uint16_t top;
     uint16_t color;
-    int64_t saved_epoch;
+    CounterReading reading;
     int64_t reset_epoch;
 };
 
@@ -73,6 +74,16 @@ SourceState source_state(const LUNASHELL::ComponentSnapshot &observation)
     if (observation.data_stale) { return SourceState::Stale; }
     return observation.data_valid && observation.health == LUNASHELL::DeviceHealth::Ready &&
         observation.last_error == ESP_OK ? SourceState::Current : SourceState::Unavailable;
+}
+
+// reading: Source chosen independently for this metric from the live or retained account.
+SourceState reading_state(const CounterReading &reading)
+{
+    switch (reading.origin) {
+    case CounterReading::Origin::Live: return SourceState::Current;
+    case CounterReading::Origin::History: return SourceState::Saved;
+    default: return SourceState::Unavailable;
+    }
 }
 
 // state: Independently admitted live or historical numeric data.
@@ -140,6 +151,17 @@ esp_err_t add_detail(AccountDashboardPresentation &presentation, const char *tex
     uint16_t color = kMuted)
 {
     return add_caption(presentation, *presentation.body_font, text, {73, top, 320, 25}, color);
+}
+
+// presentation: Owns the caption through frame retirement.
+// reading: Source and age for the exact value on this line.
+// top: First raster row in the safe central chord.
+esp_err_t add_reading_age(AccountDashboardPresentation &presentation, const CounterReading &reading, uint16_t top)
+{
+    if (reading.origin == CounterReading::Origin::Waiting) return ESP_OK;
+    char text[32]{};
+    format_counter_age(reading, text);
+    return add_detail(presentation, text, top, reading.origin == CounterReading::Origin::History ? kGold : kMuted);
 }
 
 // presentation: Retained page receiving a general label.
@@ -297,23 +319,21 @@ esp_err_t add_quota(AccountDashboardPresentation &presentation, const QuotaWindo
     format_percent(window.remaining, text);
     esp_err_t error = add_system_detail(presentation, window.label, window.top, kGold);
     if (error != ESP_OK) { return error; }
-    const auto value_top = static_cast<uint16_t>(window.top + 25U);
-    constexpr uint16_t value_height = 50;
+    const auto value_top = static_cast<uint16_t>(window.top + 22U);
+    constexpr uint16_t value_height = 42;
     error = add_hero(presentation, text, {73, value_top, 320, value_height}, 2, kWhite);
-    if (error == ESP_OK && window.saved_epoch > 0) {
-        std::tm calendar{};
-        if (!utc_calendar(window.saved_epoch, calendar) ||
-            std::strftime(text, sizeof(text), "Saved %Y-%m-%d %H:%MZ", &calendar) == 0) {
-            return ESP_ERR_INVALID_RESPONSE;
-        }
-        return add_detail(presentation, text, static_cast<uint16_t>(value_top + value_height + 1U));
-    }
     if (error != ESP_OK) { return error; }
-    format_quota_reset(window.reset_epoch, clock, text);
+
+    if (source_state(clock) == SourceState::Current && clock.utc_epoch_seconds >= window.reset_epoch)
+        std::strcpy(text, "Reset passed");
+    else
+        format_quota_reset(window.reset_epoch, clock, text);
     error = add_system_detail(presentation, text, static_cast<uint16_t>(value_top + value_height), kMuted);
     if (error != ESP_OK) { return error; }
 
-    const uint16_t y = static_cast<uint16_t>(window.top + 105U);
+    error = add_reading_age(presentation, window.reading, static_cast<uint16_t>(window.top + 86U));
+    if (error != ESP_OK) return error;
+    const uint16_t y = static_cast<uint16_t>(window.top + 111U);
     constexpr uint16_t width = 280;
     error = add_bar(presentation, {93, y, width, 7}, kDarkTrack, kDarkTrack);
     if (error != ESP_OK) { return error; }
@@ -325,12 +345,10 @@ esp_err_t add_quota(AccountDashboardPresentation &presentation, const QuotaWindo
 // account: Canonical short-window fields and transport state.
 // weekly: Canonical weekly-window fields and transport state.
 // clock: Configured calendar for the renewal timestamps.
-// account_epoch: Last update of the saved short window, or zero for live or absent data.
-// weekly_epoch: Last update of the saved weekly window, or zero for live or absent data.
 // Exception: Preserves native rendering or formatting errors.
 esp_err_t prepare_quota(AccountDashboardPresentation &presentation,
     const LUNASHELL::CodexAccountSnapshot &account, const LUNASHELL::CodexWeeklyLimitSnapshot &weekly,
-    const LUNASHELL::ClockSnapshot &clock, int64_t account_epoch, int64_t weekly_epoch)
+    const LUNASHELL::ClockSnapshot &clock)
 {
     const bool short_available = displayable(presentation.short_state);
     const bool weekly_available = displayable(presentation.weekly_state);
@@ -340,7 +358,7 @@ esp_err_t prepare_quota(AccountDashboardPresentation &presentation,
         const bool stale = presentation.short_state == SourceState::Stale ||
             presentation.weekly_state == SourceState::Stale;
         const char *message = elapsed ? "Waiting for new limits" : stale ? "Limits need an update" :
-            displayable(presentation.account_state) ? "No limits reported" : "Limits unavailable";
+            "Waiting for first limits";
         return add_value(presentation, message, 212, kMuted);
     }
 
@@ -355,15 +373,15 @@ esp_err_t prepare_quota(AccountDashboardPresentation &presentation,
     constexpr uint16_t single_top = 176;
     esp_err_t error = add_rule(presentation, 125);
     if (error == ESP_OK && short_available) {
-        const uint16_t top = both ? 129 : single_top;
+        const uint16_t top = both ? 126 : single_top;
         error = add_quota(presentation, {label, account.short_remaining_basis_points, top, kCyan,
-            account_epoch, account.short_reset_unix_seconds}, clock);
+            presentation.account_reading, account.short_reset_unix_seconds}, clock);
     }
     if (error == ESP_OK && both) { error = add_rule(presentation, 245); }
     if (error == ESP_OK && weekly_available) {
         const uint16_t top = both ? 249 : single_top;
         error = add_quota(presentation,
-            {"Weekly limit", weekly.remaining_basis_points, top, kIndigo, weekly_epoch, weekly.reset_unix_seconds}, clock);
+            {"Weekly limit", weekly.remaining_basis_points, top, kIndigo, presentation.weekly_reading, weekly.reset_unix_seconds}, clock);
     }
     if (error == ESP_OK && !both &&
         (presentation.short_state == SourceState::Elapsed || presentation.weekly_state == SourceState::Elapsed)) {
@@ -610,6 +628,57 @@ esp_err_t add_credit_tiles(AccountDashboardPresentation &presentation, const cha
     return ESP_OK;
 }
 
+// presentation: Owns the balance or percentage Counter and its copied captions.
+// account: Canonical account data used only when its balance is current.
+// Exception: Returns the original text preparation failure.
+esp_err_t prepare_credit_counter(AccountDashboardPresentation &presentation,
+    const LUNASHELL::CodexAccountSnapshot &account)
+{
+    const auto state = presentation.account_state;
+    const auto kind = account.credits_kind;
+    if (!displayable(state) || kind == LUNASHELL::CodexCreditKind::Unavailable)
+        return add_value(presentation, "Waiting for first balance", 212, kMuted);
+    if (kind == LUNASHELL::CodexCreditKind::Unlimited) {
+        return add_hero(presentation, "Unlimited", {73, 186, 320, 62}, 1, kCyan);
+    }
+
+    constexpr uint16_t kTilesTop = 186;
+    char label[32]{};
+    if (presentation.page == Page::RemainingCredits) {
+        format_grouped_count(account.credit_milliunits / 1000U, label);
+        auto fraction = static_cast<unsigned>(account.credit_milliunits % 1000U);
+        if (fraction != 0) {
+            const size_t end = std::strlen(label);
+            int decimals = 3;
+            while (fraction % 10U == 0) {
+                fraction /= 10U;
+                --decimals;
+            }
+            std::snprintf(label + end, sizeof(label) - end, ".%0*u", decimals, fraction);
+        }
+        auto error = add_credit_tiles(presentation, label, kTilesTop);
+        if (error != ESP_OK) return error;
+        return add_detail(presentation, "Codex credit balance", 254);
+    }
+
+    // Bound the numerator before multiplication, even for a maximum-width balance.
+    const uint64_t budget = uint64_t{presentation.credit_budget} * 1000U;
+    const uint64_t balance = std::min(account.credit_milliunits, budget);
+    const auto tenths = static_cast<unsigned>((balance * 1000U + budget / 2U) / budget);
+    if (tenths % 10U == 0) {
+        std::snprintf(label, sizeof(label), "%u%%", tenths / 10U);
+    } else {
+        std::snprintf(label, sizeof(label), "%u.%u%%", tenths / 10U, tenths % 10U);
+    }
+    auto error = add_credit_tiles(presentation, label, kTilesTop);
+    if (error != ESP_OK) return error;
+    presentation.credit_percent_tenths = static_cast<uint16_t>(tenths);
+    char grouped_budget[32]{};
+    format_grouped_count(presentation.credit_budget, grouped_budget);
+    std::snprintf(label, sizeof(label), "Budget: %.15s credits", grouped_budget);
+    return add_detail(presentation, label, 286);
+}
+
 // presentation: Fixed owner of the section label and right-aligned ticket artwork.
 // top: Upper edge of the voucher heading slot.
 // Exception: Preserves original native glyph, geometry or bounded-capacity errors.
@@ -695,34 +764,33 @@ esp_err_t add_voucher_rows(AccountDashboardPresentation &presentation,
 }
 
 // presentation: Fixed credits page owner.
-// account: Independent reported credit kind, amount and reset vouchers.
+// account: Selected live or historical balance.
+// voucher_count: Count selected independently from the balance.
 // clock: Canonical timezone preference used for date projection.
 // Exception: Preserves original native label or formatting errors.
 esp_err_t prepare_credits(AccountDashboardPresentation &presentation, const LUNASHELL::CodexAccountSnapshot &account,
-    const LUNASHELL::ClockSnapshot &clock)
+    const LUNASHELL::ClockSnapshot &clock, uint32_t voucher_count)
 {
     const bool observed = displayable(presentation.account_state);
     const bool finite = observed && account.credits_kind == LUNASHELL::CodexCreditKind::Finite;
     const bool unlimited = observed && account.credits_kind == LUNASHELL::CodexCreditKind::Unlimited;
     const bool balance = finite || unlimited;
     const auto &list = presentation.voucher_list;
-    const bool count_valid = observed && account.reset_vouchers_valid;
+    const bool count_valid = presentation.voucher_reading.origin != CounterReading::Origin::Waiting;
     const bool vouchers = count_valid || list.current;
     esp_err_t error = add_bar(presentation, {99, 102, 44, 2}, kCyan, kCyan);
     if (error != ESP_OK) { return error; }
     error = add_bar(presentation, {323, 102, 44, 2}, kCyan, kCyan);
     if (error != ESP_OK) { return error; }
     if (!balance && !vouchers) {
-        const char *message = presentation.account_state == SourceState::Stale ? "Credit data is stale" :
-            observed ? "No credit data reported" : "Credit data unavailable";
-        return add_value(presentation, message, 212, kMuted);
+        return add_value(presentation, "Waiting for first balance", 212, kMuted);
     }
 
     if (balance) {
         char credits[32]{};
         if (finite) { format_credits(account.credit_milliunits, credits); }
         const uint16_t top = vouchers ? 127 : 158;
-        error = add_system_detail(presentation, "Remaining credits", top, kWhite);
+        error = add_reading_age(presentation, presentation.account_reading, top);
         if (error != ESP_OK) { return error; }
         const auto value_top = static_cast<uint16_t>(top + 26);
         error = finite ? add_credit_tiles(presentation, credits, value_top) :
@@ -747,15 +815,20 @@ esp_err_t prepare_credits(AccountDashboardPresentation &presentation, const LUNA
     if (error != ESP_OK) { return error; }
     if (count_valid) {
         char count[32]{};
-        format_count(account.reset_vouchers, count);
+        format_count(voucher_count, count);
         error = add_caption(presentation, *presentation.body_font, count, {261, top, 68, 32}, kMuted);
         if (error != ESP_OK) return error;
     }
     const auto row_top = static_cast<uint16_t>(top + 40U);
-    if (list.current && list.count != 0) return add_voucher_rows(presentation, clock, row_top);
-    const char *status = count_valid && account.reset_vouchers == 0 ? "No reset vouchers" :
-        list.current ? "No expiry dates reported" : list.stale ? "Expiry dates are stale" : "Expiry dates unavailable";
-    return add_detail(presentation, status, row_top);
+    if (list.current && list.count != 0) {
+        error = add_voucher_rows(presentation, clock, row_top);
+    } else {
+        const char *status = count_valid && voucher_count == 0 ? "No reset vouchers" :
+            list.current ? "No expiry dates reported" : list.stale ? "Expiry dates are stale" : "Expiry dates unavailable";
+        error = add_detail(presentation, status, row_top);
+    }
+    return error == ESP_OK ? add_reading_age(presentation, presentation.voucher_reading,
+        static_cast<uint16_t>(row_top + (list.current && list.count != 0 ? 80U : 31U))) : error;
 }
 
 struct PlanAppearance {
@@ -1005,16 +1078,23 @@ esp_err_t draw_credit_tiles(const AccountDashboardPresentation &presentation,
     }
     if (presentation.credit_percent_tenths == UINT16_MAX) return ESP_OK;
     const auto tenths = presentation.credit_percent_tenths;
-    constexpr uint16_t gauge_left = (466U - ((kCreditDotCount - 1U) * kCreditDotStep + kCreditDotSize)) / 2U;
-    const auto lit = (tenths * kCreditDotCount + 500U) / 1000U;
+    const bool counter = presentation.page == Page::RemainingCreditsPercentage;
+    const unsigned dot_count = counter ? 16U : kCreditDotCount;
+    const auto left_dot = (466U - ((dot_count - 1U) * kCreditDotStep + kCreditDotSize)) / 2U;
+    const auto lit = (tenths * dot_count + 500U) / 1000U;
     const auto active = tenths <= 150U ? Theme::dashboard_attention : tenths <= 500U ? kGold : kGreen;
-    for (uint8_t i = 0; i < kCreditDotCount; ++i) {
+    for (unsigned i = 0; i < dot_count; ++i) {
         CODY2D::CapsuleControl dot{};
-        dot.bounds = {static_cast<uint16_t>(gauge_left + i * kCreditDotStep),
+        dot.bounds = {static_cast<uint16_t>(left_dot + i * kCreditDotStep),
             static_cast<uint16_t>(top + 70U), kCreditDotSize, kCreditDotSize};
         dot.corner_radius = kCreditDotSize / 2U;
         dot.enabled = true;
-        dot.top_color = dot.bottom_color = i < lit ? active : kDarkTrack;
+        const unsigned position = counter ? dot_count - i - 1U : i;
+        auto color = active;
+        if (counter && tenths <= 200U) {
+            color = position < 2U ? Theme::dashboard_attention : kGold;
+        }
+        dot.top_color = dot.bottom_color = position < lit ? color : kDarkTrack;
         const auto error = CODY2D::draw_capsule_rows(dot, strip, first_row, first_column);
         if (error != ESP_OK) return error;
     }
@@ -1036,7 +1116,8 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     for (uint8_t index = 0; index < presentation.bar_count; ++index) {
         draw_bar(presentation.bars[index], strip, first_row, first_column);
     }
-    if (!presentation.context_page && presentation.page == Page::Credits) {
+    if (!presentation.context_page && (presentation.page == Page::Credits ||
+        presentation.page == Page::RemainingCredits || presentation.page == Page::RemainingCreditsPercentage)) {
         error = draw_credit_tiles(presentation, strip, first_row, first_column);
     }
     if (error == ESP_OK && presentation.plan_mask_valid) {
@@ -1054,7 +1135,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
             CODY2D::draw_text_rows(caption.line, caption.line.text.length, strip, first_row, first_column);
     }
     if (error == ESP_OK && presentation.context_page) {
-        error = draw_chat_title(presentation.chat_title, strip, first_row, first_column);
+        error = draw_chat_caption(presentation.chat_title.line, kContextTitleBounds, strip, first_row, first_column);
     }
     return result("draw rows", error);
 }
@@ -1065,6 +1146,10 @@ esp_err_t attach_content(const AccountDashboardPresentation &presentation, Scene
 {
     content = {};
     content.bounds = kContentBounds;
+    if (presentation.context_page) {
+        content.bounds.left = kContextTitleBounds.x;
+        content.bounds.right = kContextTitleBounds.x + kContextTitleBounds.width;
+    }
     content.state = &presentation;
     content.revision = presentation.revision;
     content.draw_rows = draw_rows;
@@ -1076,7 +1161,7 @@ esp_err_t attach_content(const AccountDashboardPresentation &presentation, Scene
 // now: Current canonical clock seconds or zero when unavailable.
 SourceState quota_state(SourceState source, int64_t reset, int64_t now)
 {
-    return displayable(source) && reset > 0 && now >= reset ? SourceState::Elapsed : source;
+    return source == SourceState::Current && reset > 0 && now >= reset ? SourceState::Elapsed : source;
 }
 
 // metric: Independently projected native counter and original freshness state.
@@ -1145,53 +1230,72 @@ bool context_dashboard_has_data(const LUNASHELL::CodexTechnicalObservation &obse
 // content: Receives the central draw callback without lateral navigation.
 // saved: Dated historical data for the retained pairing, selected only while disconnected.
 // vouchers: Current expiry viewport, independent of the observed balance.
+// credit_budget: User reference in whole credits, required for Remaining credits percentage.
 // Exception: Returns the original native preparation failure.
 esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     const LUNASHELL::CodexAccountSnapshot &live_account, const LUNASHELL::CodexWeeklyLimitSnapshot &live_weekly,
     const LUNASHELL::ClockSnapshot &clock, const CODY2D::MonoFont &title_font,
     const CODY2D::MonoFont &body_font, AccountDashboardPresentation &presentation, SceneContent &content,
-    const LUNASHELL::CodexSavedSnapshot *saved, const VoucherList &vouchers)
+    const LUNASHELL::CodexSavedSnapshot *saved, const VoucherList &vouchers, uint32_t credit_budget)
 {
-    if (page > Page::Account) { return result("page identity", ESP_ERR_INVALID_ARG); }
-    const auto &account = saved != nullptr ? saved->account : live_account;
-    const auto &weekly = saved != nullptr ? saved->weekly : live_weekly;
-    const int64_t saved_account_at = saved != nullptr ? saved->account_observed_utc : 0;
-    const int64_t saved_weekly_at = saved != nullptr ? saved->weekly_observed_utc : 0;
-    const SourceState account_state = saved == nullptr ? source_state(account) :
-        (saved_account_at > 0 ? SourceState::Saved : SourceState::Unavailable);
-    const int64_t now = source_state(clock) == SourceState::Current && clock.utc_epoch_seconds > 0
-        ? clock.utc_epoch_seconds : 0;
+    if (page > Page::RemainingCreditsPercentage ||
+        (page == Page::RemainingCreditsPercentage && credit_budget == 0)) {
+        return result("page identity or credit budget", ESP_ERR_INVALID_ARG);
+    }
+    static constexpr LUNASHELL::CodexSavedSnapshot empty_history{};
+    const auto &history = saved ? *saved : empty_history;
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t now = source_state(clock) == SourceState::Current ? clock.utc_epoch_seconds : 0;
     const bool dated_page = page == Page::Today || page == Page::LastSevenDays;
-    const int64_t day_reference = saved != nullptr ? saved_account_at : now;
+    const bool quota = page == Page::QuotaWindows;
+    const bool balance = page == Page::Credits || page == Page::RemainingCredits || page == Page::RemainingCreditsPercentage;
+    CounterReading account_reading{}, weekly_reading{}, voucher_reading{};
+    if (quota) {
+        account_reading = counter_reading(live_account, live_account.source_age_at_receive_ms,
+            live_account.short_window_minutes != 0, history.short_stamp, now_us, now);
+        weekly_reading = counter_reading(live_weekly, live_weekly.source_age_at_receive_ms,
+            live_weekly.reset_unix_seconds > 0, history.weekly_stamp, now_us, now);
+    } else if (dated_page) {
+        account_reading = counter_reading(live_account, live_account.source_age_at_receive_ms,
+            live_account.daily_valid_mask != 0, history.daily_stamp, now_us, now);
+    } else if (balance) {
+        account_reading = counter_reading(live_account, live_account.source_age_at_receive_ms,
+            live_account.credits_kind != LUNASHELL::CodexCreditKind::Unavailable, history.credits_stamp, now_us, now);
+        if (page == Page::Credits) {
+            voucher_reading = counter_reading(live_account, live_account.source_age_at_receive_ms,
+                live_account.reset_vouchers_valid, history.vouchers_stamp, now_us, now);
+        }
+    }
+    const bool saved_account = account_reading.origin == CounterReading::Origin::History;
+    const auto &account = saved_account ? history.account : live_account;
+    const auto &weekly = weekly_reading.origin == CounterReading::Origin::History ? history.weekly : live_weekly;
+    const SourceState account_state = page == Page::Account ? source_state(live_account) : reading_state(account_reading);
+    const int64_t day_reference = saved_account && history.daily_stamp.observed_utc > 0 ? history.daily_stamp.observed_utc : now;
     const int64_t utc_day = dated_page && day_reference > 0 ? day_reference / kDaySeconds : -1;
     SourceState weekly_state = SourceState::Unavailable;
     SourceState short_state = SourceState::Unavailable;
-    if (page == Page::QuotaWindows) {
-        const auto weekly_source = saved == nullptr ? source_state(weekly) :
-            (saved_weekly_at > 0 ? SourceState::Saved : SourceState::Unavailable);
-        weekly_state = quota_state(weekly_source, weekly.reset_unix_seconds, now);
+    if (quota) {
+        weekly_state = quota_state(reading_state(weekly_reading), weekly.reset_unix_seconds, now);
         short_state = quota_state(account_state, account.short_reset_unix_seconds, now);
-        if (displayable(weekly_state) && weekly.remaining_basis_points > 10000U) {
-            weekly_state = SourceState::Unavailable;
-        }
-        if (displayable(short_state) &&
-            (account.short_window_minutes == 0 || account.short_remaining_basis_points > 10000U)) {
+        if (weekly.remaining_basis_points > 10000U) weekly_state = SourceState::Unavailable;
+        if (account.short_window_minutes == 0 || account.short_remaining_basis_points > 10000U)
             short_state = SourceState::Unavailable;
-        }
     }
-    const int64_t account_at_us = saved != nullptr ? saved_account_at : account.last_success_at_us;
-    const int64_t weekly_at_us = page == Page::QuotaWindows
-        ? (saved != nullptr ? saved_weekly_at : weekly.last_success_at_us) : 0;
+    const int64_t account_at_us = page == Page::Account ? account.last_success_at_us : account_reading.revision;
+    const int64_t weekly_at_us = weekly_reading.revision;
     const bool local_dates = page == Page::Credits || page == Page::QuotaWindows;
     const int8_t voucher_timezone = local_dates && clock.preferences_valid
         ? static_cast<int8_t>(clock.timezone) : -1;
     const bool voucher_offset_valid = local_dates && clock.preferences_valid && clock.utc_offset_valid;
     const int16_t voucher_offset_minutes = voucher_offset_valid ? clock.utc_offset_minutes : 0;
     if (presentation.valid && !presentation.context_page && presentation.page == page && presentation.account_state == account_state &&
+        presentation.account_reading == account_reading && presentation.weekly_reading == weekly_reading &&
+        presentation.voucher_reading == voucher_reading &&
         presentation.weekly_state == weekly_state && presentation.short_state == short_state &&
         presentation.account_at_us == account_at_us && presentation.weekly_at_us == weekly_at_us &&
         presentation.utc_day == utc_day && presentation.title_font == &title_font && presentation.body_font == &body_font &&
-        presentation.voucher_list == vouchers && presentation.voucher_timezone == voucher_timezone &&
+        presentation.credit_budget == credit_budget && presentation.voucher_list == vouchers &&
+        presentation.voucher_timezone == voucher_timezone &&
         presentation.voucher_offset_valid == voucher_offset_valid &&
         presentation.voucher_offset_minutes == voucher_offset_minutes) {
         return attach_content(presentation, content);
@@ -1206,6 +1310,7 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     presentation.account_status_dot = {};
     presentation.credit_tile_count = 0;
     presentation.credit_percent_tenths = UINT16_MAX;
+    presentation.credit_budget = credit_budget;
     presentation.voucher_bounds = {};
     presentation.voucher_list = vouchers;
     presentation.voucher_timezone = voucher_timezone;
@@ -1214,6 +1319,9 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     presentation.plan_icon = CODY2D::ActionIcon::None;
     presentation.plan_mask_valid = false;
     presentation.page = page;
+    presentation.account_reading = account_reading;
+    presentation.weekly_reading = weekly_reading;
+    presentation.voucher_reading = voucher_reading;
     presentation.account_state = account_state;
     presentation.weekly_state = weekly_state;
     presentation.short_state = short_state;
@@ -1227,23 +1335,31 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     uint16_t headline_color = kWhite;
     switch (page) {
     case Page::QuotaWindows: headline = "Codex limits"; break;
-    case Page::Today: headline = saved != nullptr ? "Saved day" : "Today"; headline_color = kCyan; break;
-    case Page::LastSevenDays: headline = saved != nullptr ? "Saved 7 days" : "Last 7 days"; break;
+    case Page::Today: headline = saved_account ? "Saved day" : "Today"; headline_color = kCyan; break;
+    case Page::LastSevenDays: headline = saved_account ? "Saved 7 days" : "Last 7 days"; break;
     case Page::Credits: headline = "Credits"; headline_color = kCyan; break;
     case Page::Account: headline = "Codex account"; headline_color = kWhite; break;
+    case Page::RemainingCredits: headline = "Remaining credits"; break;
+    case Page::RemainingCreditsPercentage: headline = "Remaining credits percentage"; break;
     }
     esp_err_t error = add_caption(presentation, title_font, headline, kHeadline, headline_color);
     if (error != ESP_OK) { return result("page headline", error); }
     switch (page) {
     case Page::QuotaWindows:
-        error = prepare_quota(presentation, account, weekly, clock,
-            account.short_window_minutes != 0 ? saved_account_at : 0, saved_weekly_at);
+        error = prepare_quota(presentation, account, weekly, clock);
         break;
     case Page::Today: error = prepare_today(presentation, account); break;
     case Page::LastSevenDays: error = prepare_history(presentation, account); break;
-    case Page::Credits: error = prepare_credits(presentation, account, clock); break;
+    case Page::Credits:
+        error = prepare_credits(presentation, account, clock, voucher_reading.origin == CounterReading::Origin::History ?
+            history.account.reset_vouchers : live_account.reset_vouchers);
+        break;
     case Page::Account: error = prepare_account(presentation, account); break;
+    case Page::RemainingCredits:
+    case Page::RemainingCreditsPercentage: error = prepare_credit_counter(presentation, account); break;
     }
+    if (error == ESP_OK && (dated_page || page == Page::RemainingCredits || page == Page::RemainingCreditsPercentage))
+        error = add_reading_age(presentation, account_reading, page == Page::LastSevenDays ? 382 : dated_page ? 350 : 327);
     if (error != ESP_OK) { return result("prepare page", error); }
     ++presentation.revision;
     presentation.valid = true;
@@ -1297,7 +1413,8 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
     // invalid projection cannot reuse the previous chart's numeric fields.
     const bool last_measured = inputs.context_coherent && capacity_state == SourceState::Stale && used_state == SourceState::Stale &&
         inputs.used.value <= inputs.capacity.value && !inputs.counters_pending;
-    const bool current_pair = inputs.context_coherent && capacity_state == SourceState::Current && used_state == SourceState::Current;
+    const bool current_pair = inputs.context_coherent && !inputs.counters_pending &&
+        capacity_state == SourceState::Current && used_state == SourceState::Current;
     if (current_pair) {
         remaining_state = inputs.used.value > inputs.capacity.value ? SourceState::OverLimit : SourceState::Current;
     }
@@ -1316,15 +1433,15 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
     if (show_window) { remaining = inputs.capacity.value - inputs.used.value; }
     const bool show_capacity = capacity_state == SourceState::Current || last_measured;
     const uint64_t capacity = show_capacity ? inputs.capacity.value : 0;
-    const bool chat_total_valid = inputs.cumulative.state == PanelValueState::Current ||
-        (last_measured && inputs.cumulative.state == PanelValueState::Stale);
+    const bool chat_total_valid = !show_window && !show_capacity && used_state != SourceState::Current &&
+        inputs.cumulative.state == PanelValueState::Current && !inputs.counters_pending;
     const uint64_t chat_total = chat_total_valid ? inputs.cumulative.value : 0;
     const char *compaction = compaction_text(observation, inputs);
     const auto &activity = observation.link.activity;
     const char *title = inputs.activity == PanelValueState::Current ? codex_chat_title_caption(activity, now_us) : "Chat unavailable";
     bool title_changed = false;
-    error = prepare_chat_title(presentation.chat_title, title, inputs.chat_id, body_font, now_us,
-        !presentation.valid || !presentation.context_page, title_changed);
+    error = prepare_chat_caption(presentation.chat_title, title, inputs.chat_id, body_font, kContextTitleBounds,
+        kCyan, now_us, !presentation.valid || !presentation.context_page, title_changed);
     if (error != ESP_OK) return result("context title", error);
     if (!title_changed && presentation.valid && presentation.context_page && presentation.account_state == remaining_state &&
         presentation.weekly_state == capacity_state && presentation.context_remaining == remaining &&
@@ -1359,16 +1476,24 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
     error = add_caption(presentation, title_font, "Context", kHeadline, kCyan);
     if (error == ESP_OK) { error = add_rule(presentation, 125); }
     if (show_window) {
-        if (error == ESP_OK) { error = add_system_detail(presentation,
-            last_measured ? "Tokens left at last update" : "Tokens left in this chat", 154, last_measured ? kGold : kWhite); }
-        if (error == ESP_OK) { error = add_hero(presentation, count, {73, 177, 320, 64}, 2, last_measured ? kMuted : kCyan); }
-        if (error == ESP_OK) { error = add_caption(presentation, Typography::secondary(), "Window used", {73, 225, 320, 19}, kMuted); }
-        if (error == ESP_OK) { error = add_bar(presentation, {93, 247, 280, 7}, kDarkTrack, kDarkTrack); }
-        const auto used_ratio = static_cast<double>(inputs.used.value) / static_cast<double>(capacity);
-        const auto width = static_cast<uint16_t>(used_ratio * 280.0);
-        const uint16_t fill = last_measured ? kMuted : used_ratio >= 0.85 ? Theme::status_error :
-            used_ratio >= 0.65 ? kGold : kCyan;
-        if (error == ESP_OK && width != 0) { error = add_bar(presentation, {93, 247, width, 7}, fill, fill); }
+        if (error == ESP_OK) error = add_system_detail(presentation,
+            last_measured ? "Tokens left at last update" : "Tokens left", 177, last_measured ? kGold : kWhite);
+        if (error == ESP_OK) error = add_hero(presentation, count, {73, 204, 320, 64}, 2, last_measured ? kMuted : kCyan);
+        constexpr uint16_t track_width = 280;
+        const auto fill_width = scale_context_count(remaining, capacity, track_width);
+        const auto percent = scale_context_count(remaining, capacity, 100);
+        const uint16_t fill = last_measured ? kMuted : percent <= 15 ? Theme::status_error : percent <= 35 ? kGold : kCyan;
+        if (error == ESP_OK) error = add_bar(presentation, {93, 279, track_width, 8}, kDarkTrack, kDarkTrack);
+        if (error == ESP_OK && fill_width != 0) error = add_bar(presentation, {93, 279, fill_width, 8}, fill, fill);
+
+        // Prefer the exact capacity. Very large counts share the same short units as the other dashboards.
+        char window[32]{}, percentage[8]{}, summary[32]{};
+        format_grouped_count(capacity, window);
+        if (remaining != 0 && percent == 0) std::strcpy(percentage, "<1%");
+        else std::snprintf(percentage, sizeof(percentage), "%u%%", static_cast<unsigned>(percent));
+        if (std::strlen(window) > 18) format_count(capacity, window);
+        std::snprintf(summary, sizeof(summary), "%.4s left of %.18s", percentage, window);
+        if (error == ESP_OK) error = add_system_detail(presentation, summary, 300, last_measured ? kMuted : kWhite);
     } else {
         // Missing metrics do not create empty counters. Compaction below has
         // its own hook provenance and remains visible when independently known.
@@ -1380,23 +1505,14 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
         const uint16_t top = capacity_state == SourceState::Current || compaction != nullptr ? 178 : 207;
         if (error == ESP_OK) { error = add_detail(presentation, message, top, kWhite); }
     }
-    if (show_capacity) {
-        if (error == ESP_OK) { error = add_rule(presentation, 259); }
-        if (error == ESP_OK && show_window) {
-            error = add_context_count(presentation, "Used", inputs.used.value, 271);
-        }
-        if (error == ESP_OK) {
-            error = add_context_count(presentation, "Capacity", capacity,
-                show_window ? 302 : 282);
-        }
+    if (error == ESP_OK && show_capacity && !show_window) {
+        error = add_context_count(presentation, "Capacity", capacity, 246);
     }
     if (error == ESP_OK && chat_total_valid) {
-        error = add_context_count(presentation, "Chat total", chat_total,
-            show_capacity ? 332 : 276);
+        error = add_context_count(presentation, "Chat total", chat_total, 257);
     }
     if (error == ESP_OK && compaction != nullptr) {
-        const uint16_t top = chat_total_valid && show_capacity ? 359 :
-            show_capacity ? 335 : chat_total_valid ? 309 : 259;
+        const uint16_t top = show_window ? 342 : show_capacity || chat_total_valid ? 303 : 259;
         error = add_rule(presentation, top);
         if (error == ESP_OK) {
             error = add_system_detail(presentation, compaction, static_cast<uint16_t>(top + 5U),

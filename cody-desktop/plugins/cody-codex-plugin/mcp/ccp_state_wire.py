@@ -51,12 +51,12 @@ OFFER_TRANSPORT = {"document_bytes": 1024 * 1024, "window_chunks": 16}
 HEX64 = re.compile(r"[0-9a-f]{16}")
 FIND = re.compile(
     rb"CCP2\|FIND\|device=([0-9a-f]{12})\|pc=([0-9a-f]{32})\|nonce=([0-9a-f]{32})"
-    rb"\|state=([12])\|proof=([0-9a-f]{64})"
+    rb"\|state=([123])\|proof=([0-9a-f]{64})"
 )
 COMMITTED = re.compile(
     rb"CCP2\|COMMITTED\|device=([0-9a-f]{12})\|pc=([0-9a-f]{32})\|nonce=([0-9a-f]{32})"
     rb"\|challenge=([0-9a-f]{32})\|address=([0-9.]{7,15})\|port=(42117)"
-    rb"\|state=([12])\|proof=([0-9a-f]{64})"
+    rb"\|state=([123])\|proof=([0-9a-f]{64})"
 )
 RESYNC_REASONS = frozenset({
     "initial", "gap", "epoch_changed", "reboot", "capacity", "journal_overflow",
@@ -74,8 +74,9 @@ class Registry(Protocol):
     # request: Authenticated and admitted request.
     # limits: Exact capacities selected for this peer.
     # recipient: Exact authenticated audience on a question-enabled link.
+    # chat_activity: Whether the signed bootstrap negotiated grouped timeline fields.
     def respond(self, pc_id: str, request: dict[str, Any], limits: dict[str, int],
-                *, recipient: Recipient | None = None) -> dict[str, Any]: ...
+                *, recipient: Recipient | None = None, chat_activity: bool = False) -> dict[str, Any]: ...
 
 
 class PacketKind(IntEnum):
@@ -435,6 +436,7 @@ class Peer:
     committed_revision: int = 0
     request_ids: deque[str] = field(default_factory=lambda: deque(maxlen=64))
     recipient: Recipient | None = None
+    chat_activity: bool = False
 
 
 class StateResponder:
@@ -571,13 +573,14 @@ class StateResponder:
         if len(self._peers) >= MAX_PEERS and device not in self._peers:
             raise Rejected(RejectCode.CAPACITY_EXCEEDED, "State peer registry is full")
         recipient = None
-        if challenge.profile == "2":
+        if challenge.profile in {"2", "3"}:
             binding = self._registry.binding(self._pc_id, questions=True)
             recipient = (device_id, hashlib.sha256(challenge.key).hexdigest())
         else:
             binding = self._registry.binding(self._pc_id)
         peer = Peer(device, challenge.identity, challenge.endpoint, challenge.key, challenge.key_stamp, binding,
-                    now + LEASE_SECONDS, now + PROBE_SECONDS, _nonzero_random(8).hex(), recipient=recipient)
+                    now + LEASE_SECONDS, now + PROBE_SECONDS, _nonzero_random(8).hex(), recipient=recipient,
+                    chat_activity=challenge.profile == "3")
         offer = {"schema": SCHEMA, "kind": "offer", "request_id": peer.offer_id,
                  "bindings": [binding], "limits": SOURCE_LIMITS if recipient is not None else CORE_LIMITS,
                  "transport": OFFER_TRANSPORT}
@@ -750,7 +753,10 @@ class StateResponder:
             # supplied by the receiver, even if an earlier commit ACK was lost.
             if kind == "resync":
                 peer.committed_revision = int(request["revision"], 16)
-            if peer.recipient is None:
+            if peer.chat_activity:
+                document = self._registry.respond(self._pc_id, request, peer.selection["limits"],
+                                                  recipient=peer.recipient, chat_activity=True)
+            elif peer.recipient is None:
                 document = self._registry.respond(self._pc_id, request, peer.selection["limits"])
             else:
                 document = self._registry.respond(self._pc_id, request, peer.selection["limits"],

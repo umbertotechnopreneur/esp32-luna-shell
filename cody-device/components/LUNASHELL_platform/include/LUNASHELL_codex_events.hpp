@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include "esp_err.h"
 
 namespace LUNASHELL {
@@ -85,13 +86,28 @@ struct CodexPendingQuestion {
 
 inline constexpr size_t kCodexReplySpeechBytes = 400;
 
-// Network scratch for the confidential ReplyReady trailer; never a UI projection.
-struct CodexEncryptedReply {
-    uint16_t segment_index = 0;
-    uint16_t segment_count = 0;
+inline constexpr size_t kCodexPreviewBytes = 128;
+inline constexpr size_t kCodexPreviewWireBytes = 3 + 2 * kCodexPreviewBytes;
+
+struct CodexReplyPreview {
+    char prompt_preview[kCodexPreviewBytes + 1];
+    char reply_preview[kCodexPreviewBytes + 1];
+    bool prompt_truncated;
+    bool reply_truncated;
+};
+
+// Worker-owned encrypted scratch, excluded from event snapshots.
+template <size_t Limit>
+struct CodexSealedText {
     uint16_t length = 0;
     uint8_t nonce[12]{};
-    uint8_t ciphertext[kCodexReplySpeechBytes + 16]{};
+    uint8_t ciphertext[Limit + 16]{};
+};
+
+using CodexEncryptedPreview = CodexSealedText<kCodexPreviewWireBytes>;
+struct CodexEncryptedReply : CodexSealedText<kCodexReplySpeechBytes> {
+    uint16_t segment_index = 0;
+    uint16_t segment_count = 0;
 };
 
 // Payloads are bounded UI data. Context is a declared label, never a chat identity.
@@ -107,13 +123,35 @@ struct CodexEventPayload {
     char status[64]{};
     // Decrypted only after authenticated EVENT admission; never used as display text.
     char reply_speech[kCodexReplySpeechBytes + 1]{};
+    bool has_reply_preview = false; // Occupies the original segment alignment byte.
     uint16_t reply_segment_index = 0;
     uint16_t reply_segment_count = 0;
     uint8_t choice_count = 0;
     CodexEventChoice choices[3]{};
     char selected_id[13]{};
     uint8_t failure_count = 0;
-    char failed_checks[6][49]{};
+    // The protocol admits failure rows and reply excerpts on mutually exclusive event kinds.
+    union {
+        char failed_checks[6][49]{};
+        CodexReplyPreview private_preview;
+    };
+    static_assert(sizeof(private_preview) <= sizeof(failed_checks));
+
+    // No parameters. A legacy or unrelated event exposes an empty projection.
+    // Exception: None.
+    const CodexReplyPreview &replyPreview() const
+    {
+        static constexpr CodexReplyPreview empty{};
+        return kind == CodexEventKind::ReplyReady && has_reply_preview ? private_preview : empty;
+    }
+
+    // preview: Validated display excerpts belonging to this ReplyReady ticket.
+    // Exception: None. Construction activates the preview member of the union.
+    void setReplyPreview(const CodexReplyPreview &preview)
+    {
+        new (&private_preview) CodexReplyPreview(preview);
+        has_reply_preview = true;
+    }
     bool progress_valid = false;
     uint16_t passed = 0;
     uint16_t total = 0;
@@ -149,9 +187,17 @@ esp_err_t decodeCodexInboxPage(const char *hex, size_t length, CodexInboxPage &p
 // hex: Complete lowercase hexadecimal payload, without the EVENT envelope.
 // length: Exact character count, bounded before any decoding or writes.
 // candidate: Untrusted scratch; publish only after this function succeeds.
+// encrypted_reply: Optional owner storage for the independent speech trailer.
+// encrypted_preview: Optional owner storage supplied only for negotiated v7.
 // Exception: Returns INVALID_SIZE for bounds, INVALID_ARG for schema/identity failures.
 esp_err_t decodeCodexEventPayload(const char *hex, size_t length, CodexEventPayload &candidate,
-    CodexEncryptedReply *encrypted_reply = nullptr);
+    CodexEncryptedReply *encrypted_reply = nullptr, CodexEncryptedPreview *encrypted_preview = nullptr);
+
+// bytes: Authenticated plaintext of one display trailer.
+// length: Exact plaintext length before any terminator.
+// candidate: Validated ReplyReady scratch receiving both excerpts together.
+// Exception: Returns a schema or bounds error before publishing either excerpt.
+esp_err_t decodeCodexReplyPreview(const uint8_t *bytes, size_t length, CodexEventPayload &candidate);
 
 // text: Authenticated plaintext held by the network owner.
 // length: Exact UTF-8 byte length, excluding the terminator.

@@ -12,13 +12,13 @@ namespace CODY {
 // Stable catalog identities in the next-v1 namespace, distinct from SceneId.
 enum class CodexBrowserRoute : uint8_t {
     Closed = 0, Hub = 101, Chats = 102, Turns = 103, Calls = 104, ActiveCalls = 105, PendingQuestions = 106,
-    CodyNow = 107,
+    CodyNow = 107, ChatActivity = 108, ActivityDetail = 109,
 };
 enum class CodexBrowserAction : uint8_t {
-    None, Chats, ActiveCalls, Events, Statistics, Resume, PreviousPage, NextPage, Chat, Turn, PendingQuestions, CurrentTurn,
-    CodyNow,
+    None, Chats, ActiveCalls, Events, Resume, PreviousPage, NextPage, Chat, Turn, PendingQuestions, CurrentTurn,
+    CodyNow, Follow, ActivityDetail,
 };
-enum class CodexBrowserDestination : uint8_t { None, Statistics, Events, CurrentTurn };
+enum class CodexBrowserDestination : uint8_t { None, Events, CurrentTurn };
 
 struct CodexBrowserControl {
     CodexBrowserAction action = CodexBrowserAction::None;
@@ -31,15 +31,22 @@ struct CodexBrowserControl {
 struct CodexBrowserRow {
     std::array<char, 129> label{};
     std::array<char, 64> detail{};
+    std::array<char, 97> operation{}; // Latest display-safe activity label for the event detail.
     CodexBrowserControl control{};
     CODY2D::ActionIcon icon = CODY2D::ActionIcon::None;
     uint16_t color = 0;
 };
 
+inline constexpr uint8_t kActiveChatLimit = 5;
+
 struct CodexBrowserPage {
-    // The hub has four shortcuts. Queried pages retain their three-row limit.
-    std::array<CodexBrowserRow, 4> rows{};
+    // The active picker assembles at most five rows from one immutable generation.
+    std::array<CodexBrowserRow, kActiveChatLimit> rows{};
+    std::array<char, 256> heading{};
+    std::array<char, 65> project{};
     std::array<char, 72> note{};
+    Domain::ChatId followed{};
+    bool follow_available = false;
     Domain::SourceId source{};
     Domain::ChatId resume{};
     Domain::StateCursor next{};
@@ -74,6 +81,11 @@ struct CodexBrowser {
     CodexBrowserRoute turns_parent = CodexBrowserRoute::Chats;
     Domain::ChatId chat{};
     Domain::ChatId saving_bookmark{};
+    bool saving_follow = false;
+    bool from_notifications = false;
+    bool resume_activity_frame = false;
+    uint64_t first_activity_key = 0;
+    CodexBrowserRow detail{};
     Domain::TurnId turn{};
     CodexBrowserTrail chats{};
     CodexBrowserTrail turns{};
@@ -81,24 +93,32 @@ struct CodexBrowser {
     Domain::StateQueryResult observation{};
     CodexBrowserPage page{};
     CodexBrowserPage draft{};
-    std::array<CodexBrowserLine, 10> lines{};
+    std::array<CodexBrowserLine, 2 + kActiveChatLimit * 2> lines{};
+    int chat_scroll = 0;
+    int chat_scroll_start = 0;
+    uint64_t chat_scroll_anchor = 0;
+    CODY2D::Point chat_press{};
+    CodexBrowserControl chat_pressed_row{};
+    bool chat_touch = false;
+    bool chat_drag = false;
     CODY2D::TextLine paging_hint{};
     std::array<CODY2D::CapsuleControl, 6> controls{};
     std::array<CodexBrowserControl, 6> actions{};
     esp_err_t selection_error = ESP_OK;
     int64_t refresh_at_us = 0;
-    int64_t bookmark_saved_until_us = 0;
     int64_t navigation_animation_until_us = 0;
     uint32_t revision = 0;
     uint8_t line_count = 0;
     CodexBrowserRoute drawn_route = CodexBrowserRoute::Closed;
     bool bookmark_sound_pending = false; // Consumed only after a confirmed saved frame retires.
-    bool bookmark_pulse = false;
     bool navigation_pulse = false;
 };
 
 // browser: Display-owned route and projection.
 void open_codex_browser(CodexBrowser &browser);
+
+// browser: Enters the followed chat, or the active picker if no bookmark is available.
+void open_chat_notifications(CodexBrowser &browser);
 
 // browser: Display-owned route and cursor state. Only the current child closes.
 void back_codex_browser(CodexBrowser &browser);
@@ -112,6 +132,20 @@ esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneCont
 // browser: Projection belonging to the last fully retired frame.
 // point: Logical touch location.
 CodexBrowserControl codex_browser_control_at(const CodexBrowser &browser, CODY2D::Point point);
+
+// browser: Display-owned picker and its retired row identities.
+// point: Logical touch coordinates, including the last valid point on release.
+// pressed: Whether the finger is still down.
+// began: Whether this is the first sample of this contact.
+// selected: Receives a row only after a stationary release over the original identity.
+// back: Receives an intentional horizontal swipe back.
+// Returns true for any contact originating in the scrolling viewport.
+bool touch_codex_chat_list(CodexBrowser &browser, CODY2D::Point point, bool pressed, bool began,
+    CodexBrowserControl &selected, bool &back);
+
+// browser: Retired picker frame.
+// index: Index within the bounded active projection.
+bool codex_chat_row_visible(const CodexBrowser &browser, size_t index);
 
 // browser: Display-owned route and pinned identities.
 // control: Matched retired control, checked against the live query before navigation.

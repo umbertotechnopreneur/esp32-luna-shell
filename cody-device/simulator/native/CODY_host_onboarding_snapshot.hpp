@@ -21,6 +21,14 @@ esp_err_t publish_notice();
 // Exception: Rejects another ID or inactive source; the notice remains unread on success.
 esp_err_t select_studio_notice(const char *request_id);
 
+// request_id: Stable selected notice; a release preserves inbox membership.
+// Exception: Returns the exact inactive source, selection or identity error.
+esp_err_t release_studio_notice(const char *request_id);
+
+// request_id: The unread notice to acknowledge in the isolated synthetic PC inbox.
+// Exception: Rejects unknown IDs and an inactive or disconnected source.
+esp_err_t dismiss_studio_notice(const char *request_id);
+
 // snapshot: Explicit host-only scenario, never an observation of attached hardware.
 // now_us: Monotonic scenario time in the same domain as the original samples.
 // Exception: Rejects invalid time before replacing any onboarding projection.

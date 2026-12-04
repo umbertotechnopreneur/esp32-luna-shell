@@ -1066,12 +1066,15 @@ class SimulatorProtocolTests(unittest.TestCase):
         self.assertEqual(self.link.snapshot().request_id, first["request_id"])
         self.assertEqual(self.link.snapshot().event_state, "delivered")
         # Drop this EVENTACK; the next FIND must still publish the first closure.
-        self.now += interactions.TERMINAL_DISPLAY_SECONDS + 1
+        self.now += 9
         self.deliver_events()
         self.assertEqual(self.link.snapshot().request_id, first["request_id"])
         kind, fields = protocol.parse_datagram(self.send.call_args.args[0])
         self.assertEqual((kind, fields["state"]), ("EVENTACK", "delivered"))
         self.host._handle_datagram(self.send.call_args.args[0], (simulated.LOOPBACK, protocol.DEVICE_PORT))
+        self.deliver_events()
+        self.assertEqual(self.link.snapshot().request_id, first["request_id"])
+        self.link.dismiss_event(first["request_id"], self.send)
         self.deliver_events()
         self.assertEqual(self.link.snapshot().request_id, second["request_id"])
         self.assertEqual(self.link.snapshot().event_state, "pending")

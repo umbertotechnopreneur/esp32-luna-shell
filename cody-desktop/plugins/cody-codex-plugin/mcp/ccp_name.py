@@ -55,14 +55,22 @@ class NameRequests:
                 or not 0 <= time.monotonic() - peer.observed_at <= self._protocol.LIVENESS_TIMEOUT_SECONDS
                 or not hmac.compare_digest(self._protocol.make_proof(peer.key, "name-cap", *(fields[name] for name in names)), fields["proof"])):
             raise ValueError("NAMECAP authentication failed")
+        self.register_confirmed(fields["device"], peer)
+
+    # device: Device identity whose capability was authenticated by the caller.
+    # peer: Confirmed event peer for that heartbeat, passed without the event lock held.
+    def register_confirmed(self, device: str, peer: Any) -> None:
         with self._lock:
+            with self._owner._event_lock:
+                if self._owner._event_peers.get(device) is not peer:
+                    return
             now = time.monotonic()
             self._peers = {identity: value for identity, value in self._peers.items()
                            if 0 <= now - value.observed_at <= self._protocol.LIVENESS_TIMEOUT_SECONDS}
-            if self._used_nonce.get(fields["device"]) != fields["nonce"]:
-                if len(self._peers) >= 128 and fields["device"] not in self._peers:
+            if self._used_nonce.get(device) != peer.nonce:
+                if len(self._peers) >= 128 and device not in self._peers:
                     raise ValueError("Preferred-name capability registry is full")
-                self._peers[fields["device"]] = peer
+                self._peers[device] = peer
 
     # arguments: Explicit selected target and user-provided preferred_name for a write.
     # configure: False reads; true writes exactly the supplied name or empty explicit clear.

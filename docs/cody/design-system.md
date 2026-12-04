@@ -51,10 +51,10 @@ areas. When an additional icon would improve an action, ask the owner before
 adding it. Unavailable and selected actions remain visually distinguishable.
 
 Settings and Wi-Fi use the same flat row control with an icon, a primary
-label, an optional value beneath it, and a thin separator. The whole row is the
+label and an optional value beneath it. The whole row is the
 touch target. Selected and unavailable states remain distinguishable without
 changing the row's meaning. Settings actions, retries and confirmation choices
-also use icon-and-separator rows in the content area. Destructive actions retain
+also use icon-and-label rows in the content area. Destructive actions retain
 a separate confirmation screen and require an explicit released touch.
 
 Swipe horizontally to navigate pages. Multipage views show the shared position

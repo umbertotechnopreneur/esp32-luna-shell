@@ -28,7 +28,9 @@ public:
 
     // node: Object whose exact keys are listed in names.
     // names: Required names. Every key must occur once, with no unknown keys.
-    bool fields(uint16_t node, std::initializer_list<std::string_view> names) const;
+    // optional: Allowlisted names that may be absent from this profile.
+    bool fields(uint16_t node, std::initializer_list<std::string_view> names,
+                std::initializer_list<std::string_view> optional = {}) const;
 
     // object: Object node containing alternating name/value children.
     // name: Decoded field name; returns zero if absent.

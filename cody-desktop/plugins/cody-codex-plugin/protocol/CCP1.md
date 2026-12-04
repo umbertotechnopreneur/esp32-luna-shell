@@ -47,8 +47,9 @@ HMAC input: find-events-activity-speech-v1|<device>|<pc>|<nonce>|<current>|<stat
 Selection is allowed from `state=none` or an unanswered `state=pending`; it neither changes the followed
 chat nor answers a question. A sending/received reply and an unacknowledged
 terminal result retain ownership. Multiple independently owned questions may
-queue, with at most two pending summaries displayed at once. Questions take
-priority over informational notices; different native chats keep separate notices.
+queue, with up to two pending summaries visible at once. An eligible question or notice opens
+in arrival order. Closing an item from history can send a signed `state=parked` for its exact
+ID. Different native chats retain separate notices.
 An authenticated `EVENTACK state=dismissed` retires only the published
 informational notice, never a question or an answer.
 
@@ -101,8 +102,7 @@ they remain in the authenticated notification checkpoint.
 When a typed PC alert may be selected, the broker waits up to 1.6 seconds for
 capability before publishing the nonce's single EVENT. Authenticated capability
 permits schema 6; at timeout, the EVENT uses only legacy-compatible tickets.
-Higher-priority questions and explicit selections of ordinary events are sent
-without waiting. Capability after fallback never creates a second EVENT.
+An active question or a selected ordinary event can be sent immediately. Capability after fallback never creates a second EVENT.
 
 After valid capability the broker sends signed `PCALERTACK` with fields `device`, `pc`,
 `nonce`, `status`, `proof`; its HMAC input is
@@ -122,6 +122,23 @@ title owner performs one exact read-only index lookup for an eligible physical
 recipient, with session/turn/checkout revalidation and no focus change. This
 event carries no choices or check progress and never implies task
 success. Native approvals continue on the PC.
+
+A physical receiver negotiating compact profile 2 can display the user's message
+and the final answer from that same completed native turn. The originating chat
+remains in the ordinary reply metadata. Preview text is held in memory for at
+most an hour. A restart or absent hook field can leave one or both excerpts
+unavailable. Each field contains at most 128 printable ASCII display bytes.
+
+A ReplyReady with a preview uses binary schema 7. Its schema-4 fields are
+followed by the preview plaintext length (big-endian u16), a random 12-byte
+IV, the ciphertext, and a 16-byte AES-256-GCM tag. The plaintext contains
+a flags byte (bit 0 for truncated prompt and bit 1 for truncated answer),
+two one-byte lengths, then the prompt and answer. At least one excerpt is
+present. The key is HMAC-SHA256 of the active link key over ASCII
+`cody-reply-preview-v1|<device>`. GCM associated data appends `|<event-id>`
+to that domain. The enclosing authenticated EVENT binds the whole packet
+to the current heartbeat. When speech is enabled, its independent encrypted
+schema-5 trailer can follow the preview.
 
 For a physical paired recipient whose authenticated FIND advertises `speech=1`
 (sounds and Synth Voice enabled), the broker asks its existing configured
@@ -519,8 +536,12 @@ Neither side logs them.
 
 ## Authenticated rediscovery (CCP 0.6.4)
 
-After commissioning, a retained boot or reconnection, Cody broadcasts a new
-128-bit client nonce every two seconds. The authenticated FIND capabilities
+After commissioning, a retained boot or loss of the current peer, Cody broadcasts
+FIND. While connected it sends FIND directly to the authenticated broker. The
+interval remains two seconds and each new probe uses a fresh 128-bit client nonce.
+If READY is still missing after 700 ms, Cody can repeat that same signed FIND once
+within the original challenge window. A duplicate READY does not renew presence.
+The authenticated FIND capabilities
 below retain their existing HMAC domains. FIND alone establishes neither
 current presence nor permission to return activity, questions or technical data.
 
@@ -551,6 +572,47 @@ active device key is durably written and read back does Cody acknowledge it:
 CCP1|COMMITTED|device=<12 hex>|pc=<32 hex>|nonce=<32 hex>|challenge=<32 hex>|address=<IPv4>|port=42117|proof=<64 hex>
 HMAC input: committed-v2|<device>|<pc>|<nonce>|<challenge>|<address>|<port>
 ```
+
+### Compact heartbeat for physical devices (0.7.10)
+
+A physical Cody can append `profile=1` or `profile=2` to the speech-capable
+FIND. Profile 2 also enables encrypted reply previews. The HMAC domains are
+`find-profile-v1` and `find-profile-v2` respectively, and the values are device, pc, nonce,
+current, state, event_select, speech, speech_ack and profile. READY keeps the
+same endpoint checks. COMMITTED then appends profile, companion, clock, name,
+offset and dismiss to the six original fields, before proof. The HMAC domain
+is `committed-profile-v1` or `committed-profile-v2` for the corresponding
+profile, and covers all twelve values in that order. Each
+challenge accepts exactly the format its FIND negotiated.
+
+The profile requests app presence, the current inbox page, allowance, ACCOUNT2
+and vouchers, with receipts enabled for the activity, technical and counter
+packets. The companion bit advertises PC alerts, animations and the diagnostic
+screen. A clock value of 1 advertises the clock command handler. A value of
+0 disables it, and 2 also indicates support. A signed CLOCK read returns the
+actual initialization state and preferences on demand. The name bit reports the presence of the settings executor.
+Offset and dismiss carry the ordinary bounded inbox cursor and dismissal ID.
+Each capability lasts only for the confirmed peer and nonce. Losing a receipt
+retries just that projection, up to three total sends for this poll.
+
+```mermaid
+sequenceDiagram
+    participant Cody
+    participant PC as Paired PC
+    Cody->>PC: FIND with profile 1
+    PC->>Cody: READY with endpoint challenge
+    Cody->>PC: COMMITTED with capabilities and inbox cursor
+    PC->>Cody: Event, app state, inbox and signed data
+    Cody->>PC: Receipt for each applied projection
+    opt A projection receipt is missing
+        PC->>Cody: Retry that projection
+        Cody->>PC: Receipt
+    end
+```
+
+The separate capability packets remain available to peers using the original
+FIND format. The broker reserves part of its existing ingress budget for
+FIND and COMMITTED from a recently authenticated endpoint.
 
 The broker retains at most 128 endpoint-scoped challenges for two monotonic
 seconds. A duplicate FIND for the same endpoint and nonce does not renew that
@@ -709,24 +771,35 @@ Transport freshness expires after eight seconds.
 
 ### Optional snapshot delivery receipts
 
-After COMMITTED, Cody sends `part=ready` to advertise support. It sends a receipt
-for each snapshot after the corresponding DeviceSnapshotService publication succeeds.
+After COMMITTED, Cody sends `part=ready2` to request receipts for activity,
+technical counters and the account data requested in this exchange. A device
+advertising `ready` supports activity and technical receipts. Cody
+acknowledges each part after its snapshot service accepts the data.
 
 ```text
-CCP1|PROJACK|device=<12hex>|pc=<32hex>|nonce=<32hex>|part=<ready|activity|tech>|proof=<64hex>
+CCP1|PROJACK|device=<12hex>|pc=<32hex>|nonce=<32hex>|part=<ready|ready2|activity|tech|allowance|account|account2|vouchers>|proof=<64hex>
 HMAC input: projection-ack-v1|<device>|<pc>|<nonce>|<part>|<original packet proof or ->
 ```
 
-The ready receipt uses `-` as the last HMAC field. The activity and tech receipts
-bind the exact original packet proof, including the signed measurement ages and
-the followed chat. The broker verifies the current peer, port, nonce and active
+Both readiness receipts use `-` as the last HMAC field. Each data receipt
+binds the original packet proof, including its signed fields and measurement
+ages. The four account parts refer to ALLOWANCE, ACCOUNT, ACCOUNT2 and VOUCHERS.
+A receipt confirms that specific publication, including any unavailable fields. The broker verifies the current peer, port, nonce and active
 association. A ready receipt reordered before COMMITTED can mark the matching
-challenge as capable. Only COMMITTED authorizes snapshot transmission.
+challenge as capable. A verified allowance request and voucher request may
+also arrive before COMMITTED. The broker holds up to one of each on the
+matching challenge and reads the requested data after confirming the peer.
 
 For a capable peer, the broker retries each outstanding packet after 350 ms,
 up to three sends in total for that heartbeat. The bytes and proof stay identical.
-A new authenticated heartbeat replaces the pending pair and begins a fresh
-measurement of ages. A peer without receipt support still receives its usual
+Each part has an independent deadline. If an initial socket send fails, the
+broker records the attempt and continues with the other parts. While a requested
+counter is missing, Cody repeats readiness and the outstanding capability at
+350 ms intervals, up to two retries within the same heartbeat. A duplicate
+request uses the existing delivery budget and keeps the original packet.
+On first publication, Cody adds elapsed request time to the signed source age.
+An identical duplicate repeats the receipt and preserves the measurement time. A new authenticated heartbeat
+supersedes outstanding packets and recomputes age from the source observation. A peer without receipt support still receives its usual
 single publication. The ready capability and snapshot receipts are optional
 standalone datagrams that an older broker can ignore.
 
@@ -821,13 +894,15 @@ sequenceDiagram
   Recipient->>Broker: Acknowledge the exact answer ID
   Broker->>Broker: Mark recipient delivery
   Broker-->>Cody: Publish delivered state
-  Cody->>Broker: EVENTACK after local closure
-  Broker->>Broker: Release next eligible question
+  Cody->>Broker: EVENTACK after publishing terminal state
+  Cody->>Broker: Subsequent FIND reports departure from this result
+  Broker->>Broker: Release next eligible event
 ```
 
 Cody presents a recorded answer as received while the recipient's exact
-acknowledgement is outstanding. Cody's terminal acknowledgement separately
-releases the next question.
+acknowledgement is outstanding. Cody separately acknowledges canonical publication
+of the terminal state. The broker retains the result while the authenticated
+FIND still names that question, so its successor cannot skip the visible receipt.
 
 Automatic chat metadata and explicit MCP requests have separate ownership.
 An MCP request creates a random 128-bit ticket and 256-bit capability, disclosed
@@ -930,13 +1005,12 @@ without inventing Reply sent or rewriting the MCP answer.
 | pending -> sending | Cody after explicit Send | Locally confirmed choice; delivery unknown |
 | pending -> received | Broker after authenticated REPLY | Recorded answer awaiting recipient confirmation |
 | received -> delivered | Agent poll with exact answer_id | Recipient confirmed; device closure still pending |
-| terminal -> EVENTACK | Cody after canonical publication | Broker may publish the next question |
+| terminal -> EVENTACK | Cody after canonical publication | Confirm terminal transport state |
+| terminal result closed -> FIND | Cody after leaving its result | Release the next eligible event after the terminal ACK |
 
-Repeat terminal snapshots beyond the ordinary eight-second presentation until ACK.
-Lost ACK is repeated by the next FIND, and Cody confirms it even after Done.
-Unpublished questions need no device closure. Deadlines begin at enqueue;
-waiting for earlier closure never extends TTL. Update coordinated firmware/plugin
-versions together; a presentation timeout never releases the next question.
+The broker repeats the terminal snapshot until the matching ACK arrives. Cody
+can repeat an ACK after leaving the result. Unpublished questions need no device
+closure. Deadlines start at enqueue and continue while earlier events are open.
 
 Only one question is presented at a time; activity, battery and notices cannot
 displace it. Screen 27 selection stays reversible before Send; Back to 26 preserves it.
@@ -948,8 +1022,15 @@ or answers. Cody Studio uses the same wire with explicit SIMULATED opt-in.
 Informational notifications remain unread and recoverable until an explicit
 read dismissal. New notices, display timeouts, resumed activity and native chat
 closure do not delete them. The bounded queue rejects new admissions when full
-instead of evicting unread records. Questions keep priority unless the user
-explicitly opens another retained notification. Advisory approval context becomes
+instead of evicting unread records. Automatic delivery follows admission order
+across eligible questions and notifications. The active notification retains its
+place until a signed read acknowledgement or an explicit selection. Back from a
+manually opened history detail sends the exact ticket in the authenticated FIND
+with `state=parked` and a zero selection. Cody repeats the request until it
+receives that heartbeat's EVENT. The broker keeps the item unread and available
+in history while subsequent arrivals can reach the display. A submitted answer
+cannot be parked. An in-flight reply retains its question through recipient confirmation and display
+closure. Advisory approval context becomes
 `No longer pending on PC` and its list label becomes `Earlier approval` after
 native work resumes; it never grants a PC permission.
 Each ticket is bound to the active-key digest; pairing changes retire it even if

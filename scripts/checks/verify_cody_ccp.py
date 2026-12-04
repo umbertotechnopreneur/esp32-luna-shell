@@ -542,6 +542,354 @@ class ProjectionDeliveryTests(unittest.TestCase):
         self.responder._retry_projections(self.now)
         return [call.args[0] for call in self.listener.sendto.call_args_list]
 
+    # nonce: New authenticated device poll.
+    # ready: Signed capability sent before COMMITTED or omitted to model an older device.
+    # Raises original protocol errors if handshake, source, or proofs are invalid.
+    # before_commit: Optional injection of reordered capability datagrams or a first-send failure.
+    # missing: Packets the peer failed to receive and therefore cannot acknowledge.
+    def begin_counter_poll(self, nonce, ready="ready2", before_commit=None, missing=()):
+        self.nonce = nonce
+        empty_id = "0" * 32
+        identity = [self.device, self.pc, nonce]
+        fields = list(zip(("device", "pc", "nonce"), identity))
+        fields += [("activity", "5"), ("events", "3"), ("current", empty_id),
+                   ("state", "none"), ("event_select", empty_id)]
+        tag = ccp.make_proof(self.key, "find-events-activity-v6", *identity, empty_id, "none", empty_id)
+        self.responder._handle_datagram(ccp.encode_datagram("FIND", fields + [("proof", tag)]), self.source)
+        committed = committed_for_ready(self.key, self.listener.sendto.call_args.args[0])
+        if ready:
+            self.receipt(ready, "-")
+        if before_commit is not None:
+            before_commit()
+        self.responder._handle_datagram(committed, self.source)
+        for call in self.listener.sendto.call_args_list:
+            kind, data = ccp.parse_datagram(call.args[0])
+            if kind in {"TECH", "ACTIVITY"} and data["nonce"] == nonce and kind not in missing:
+                self.receipt(kind.lower(), data["proof"])
+        self.listener.reset_mock()
+
+    # version: Authenticated allowance or voucher request for the current poll.
+    # Returns only datagrams sent in direct response to this request.
+    def request_counters(self, version):
+        self.listener.reset_mock()
+        identity = [self.device, self.pc, self.nonce, version]
+        kind = {"1": "ALLOWANCECAP", "3": "ALLOWANCECAP3", "4": "VOUCHERCAP"}[version]
+        packet = ccp.encode_datagram(kind, list(zip(("device", "pc", "nonce", "allowance"), identity))
+                                     + [("proof", ccp.make_proof(self.key, "allowance-cap-v1", *identity))])
+        self.responder._handle_datagram(packet, self.source)
+        return [call.args[0] for call in self.listener.sendto.call_args_list]
+
+    # nonce: Correlation ID to sign with the complete LAN profile FIND contract.
+    # source: Optional alternate socket endpoint for a profile request.
+    # Returns the unmodified READY challenge from the real responder.
+    def profile_ready(self, nonce, source=None, version="1", speech="0"):
+        self.nonce = nonce
+        empty = "0" * 32
+        identity = [self.device, self.pc, nonce]
+        fields = list(zip(("device", "pc", "nonce"), identity))
+        fields += [("activity", "5"), ("events", "3"), ("current", empty), ("state", "none"),
+                   ("event_select", empty), ("speech", speech), ("speech_ack", "-"), ("profile", version)]
+        proof = ccp.make_proof(self.key, "find-profile-v" + version, *identity, empty, "none", empty, speech, "-", version)
+        self.responder._handle_datagram(ccp.encode_datagram("FIND", fields + [("proof", proof)]), source or self.source)
+        ready = self.listener.sendto.call_args.args[0]
+        kind, fields = ccp.parse_datagram(ready)
+        self.assertEqual(kind, "READY")
+        self.assertEqual(set(fields), {"device", "pc", "nonce", "challenge", "address", "port", "proof"})
+        return ready
+
+    # ready: Unchanged canonical challenge captured from the broker's socket.
+    # settings: Optional profile fields to sign, overriding the physical defaults used by this fixture.
+    # Returns the COMMITTED packet signed in the distinct compact profile domain.
+    def profile_commit(self, ready, **settings):
+        fields = ccp.parse_datagram(ready)[1]
+        names = ("device", "pc", "nonce", "challenge", "address", "port")
+        envelope = [(name, fields[name]) for name in names]
+        profile = {"profile": "1", "companion": "1", "clock": "2", "name": "1", "offset": "0", "dismiss": "0" * 32}
+        profile.update(settings)
+        envelope.extend(profile.items())
+        proof = ccp.make_proof(self.key, "committed-profile-v" + profile["profile"], *(value for _, value in envelope))
+        return ccp.encode_datagram("COMMITTED", envelope + [("proof", proof)])
+
+    # self: Two negotiated receiver versions, including a real authenticated preview with audio off.
+    # Raises AssertionError for a privacy, provenance, fallback or AEAD interoperability regression.
+    def test_only_profile_two_receives_a_ticket_bound_encrypted_preview(self):
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            from cryptography.exceptions import InvalidTag
+        except ImportError:
+            self.skipTest("AES-GCM provider is unavailable in this interpreter")
+        preview = interactions.ReplyPreview("Which counter?", "Weekly credits.", False, True)
+        message = interactions.EventPayload(interactions.EventKind.REPLY_READY, "Cody", "Chat waiting",
+                                            "Device review", origin_title="Device review")
+        association = hashlib.sha256(self.key).hexdigest()
+        ticket = self.responder._requests.enqueue(self.device, message, "LAN", association_id=association,
+                                                  native_session="source-chat", reply_preview=preview)
+        base = bytes.fromhex(interactions.encode_payload(message))
+        for version, nonce in (("1", "8" * 32), ("2", "9" * 32)):
+            ready = self.profile_ready(nonce, version=version)
+            self.listener.reset_mock()
+            if version == "2":
+                with self.assertRaises(ValueError):
+                    self.responder._handle_datagram(self.profile_commit(ready, profile="1"), self.source)
+            self.responder._handle_datagram(self.profile_commit(ready, profile=version), self.source)
+            event, = [ccp.parse_datagram(call.args[0])[1] for call in self.listener.sendto.call_args_list
+                      if call.args[0].startswith(b"CCP1|EVENT|")]
+            self.assertEqual(event["id"], ticket["request_id"])
+            binary = bytes.fromhex(event["data"])
+            if version == "1":
+                self.assertEqual(binary, base)
+                continue
+            self.assertEqual(binary[:len(base)], b"\x07" + base[1:])
+            length = int.from_bytes(binary[len(base):len(base) + 2], "big")
+            iv = binary[len(base) + 2:len(base) + 14]
+            sealed = binary[len(base) + 14:]
+            self.assertEqual(len(sealed), length + 16)
+            self.assertNotIn(preview.prompt.encode(), binary)
+            self.assertNotIn(preview.answer.encode(), binary)
+            domain = b"cody-reply-preview-v1|" + self.device.encode()
+            cipher = AESGCM(ccp.hmac.digest(self.key, domain, "sha256"))
+            aad = domain + b"|" + ticket["request_id"].encode()
+            self.assertEqual(cipher.decrypt(iv, sealed, aad),
+                             bytes((2, 14, 15)) + b"Which counter?Weekly credits.")
+            with self.assertRaises(InvalidTag):
+                cipher.decrypt(iv, sealed, aad + b"x")
+            with self.assertRaises(InvalidTag):
+                cipher.decrypt(iv, sealed[:-1] + bytes((sealed[-1] ^ 1,)), aad)
+            # Sound can append its own encrypted segment without replacing the screen preview.
+            voiced = bytes.fromhex(ccp.seal_reply_event(event["data"], "Spoken", self.key,
+                                                         self.device, ticket["request_id"], 0, 1))
+            self.assertEqual(voiced[:len(binary)], binary)
+            self.assertEqual(voiced[len(binary):len(binary) + 6], bytes((0, 0, 0, 1, 0, 6)))
+
+    # self: The physical profile is negotiated solely by FIND, READY and COMMITTED.
+    # Raises AssertionError if counters, settings, applied receipts or an individual retry require separate CAP packets.
+    def test_profile_delivers_and_retries_unacknowledged_counters(self):
+        self.responder.app_presence.lease("profile-test", self.now)
+        reader = self.responder._account_usage = Mock()
+        reader.request.return_value = account_limits.AccountObservation(
+            details=account_limits.AccountDetails(self.now - 5, credits=8_293_000))
+        reader.voucher_details.return_value = None
+        ready = self.profile_ready("a" * 32)
+        self.assertEqual(self.listener.sendto.call_count, 1)
+        self.state.mark_seen.assert_not_called()
+        reader.request.assert_not_called()
+        self.listener.reset_mock()
+        self.responder._handle_datagram(self.profile_commit(ready, offset="1"), self.source)
+        self.state.mark_seen.assert_called_once_with(self.device, self.source[0])
+        self.assertEqual(self.responder._event_peers[self.device].source, self.source)
+        self.assertEqual(self.responder._app_peers[self.device].nonce, self.nonce)
+        self.assertEqual(self.responder.clock._peers[self.device].nonce, self.nonce)
+        self.assertEqual(self.responder.names._peers[self.device].nonce, self.nonce)
+        self.assertEqual(self.responder.pc_alert_capability(self.device), "confirmed")
+        self.assertEqual(self.responder._debug_peers[self.device].nonce, self.nonce)
+        self.assertEqual(self.responder.animations._peers[self.device].nonce, self.nonce)
+        outgoing = {}
+        for call in self.listener.sendto.call_args_list:
+            packet, endpoint = call.args
+            self.assertEqual(endpoint, self.source)
+            kind, fields = ccp.parse_datagram(packet)
+            outgoing[kind] = (packet, fields)
+        self.assertEqual(outgoing["INBOX"][1]["requested"], "1")
+        amounts = outgoing["ACCOUNT2"][1]
+        self.assertEqual((amounts["credits"], amounts["age"]), ("8293000", "5000"))
+        self.assertEqual(set(self.responder.projection_delivery(self.device)["parts"]),
+                         {"activity", "tech", "allowance", "account2", "vouchers"})
+        for part in ("activity", "tech", "allowance", "vouchers"):
+            self.receipt(part, outgoing[part.upper()][1]["proof"])
+        self.assertEqual(self.tick(), [outgoing["ACCOUNT2"][0]])
+        self.receipt("account2", amounts["proof"])
+        self.assertEqual(self.tick(), [])
+        statuses = self.responder.projection_delivery(self.device)["parts"]
+        self.assertTrue(all(part["applied"] for part in statuses.values()))
+        self.assertEqual(statuses["account2"]["attempts"], 2)
+        reader.request.assert_called_once()
+        reader.voucher_details.assert_called_once()
+
+    # self: Independent socket failures for the optional publications preceding the counter snapshots.
+    # Raises AssertionError if an optional send failure aborts the confirmed heartbeat or its remaining publications.
+    def test_profile_send_errors_preserve_confirmation_and_counters(self):
+        self.assertTrue(self.responder._admission.admit(self.source[0]))
+        ready = self.profile_ready("9" * 32)
+        seen = []
+
+        def send(packet, endpoint):
+            kind, _ = ccp.parse_datagram(packet)
+            seen.append(kind)
+            if kind in {"EVENT", "APPSTATE", "INBOX"}:
+                raise OSError("synthetic optional publication failure")
+            return len(packet)
+
+        self.listener.sendto.side_effect = send
+        self.responder._report_rejection = Mock()
+        self.responder._handle_datagram(self.profile_commit(ready), self.source)
+        self.state.mark_seen.assert_called_once_with(self.device, self.source[0])
+        self.assertEqual(self.responder._admission._sources[self.source[0]].confirmed_port, self.source[1])
+        self.assertEqual([kind for kind in seen if kind not in {"ACTIVITY", "TECH"}],
+                         ["EVENT", "APPSTATE", "INBOX", "ALLOWANCE", "ACCOUNT2", "VOUCHERS"])
+        operations = [call.args[0] for call in self.responder._report_rejection.call_args_list]
+        self.assertEqual(operations, ["profile event", "profile app", "profile inbox"])
+        self.assertEqual(set(self.responder.projection_delivery(self.device)["parts"]),
+                         {"activity", "tech", "allowance", "account2", "vouchers"})
+
+    # self: Endpoint, signed profile options, domain selection and one-use challenge are independently checked.
+    # Raises AssertionError if an unconfirmed or replayed profile publishes any fresh data.
+    def test_profile_binds_settings_endpoint_domain_and_challenge(self):
+        ready = self.profile_ready("b" * 32)
+        self.listener.reset_mock()
+        committed = self.profile_commit(ready, companion="0", clock="0", name="0")
+        altered = committed.replace(b"|offset=0|", b"|offset=1|")
+        self.assertNotEqual(altered, committed)
+        wrong_port = (self.source[0], self.source[1] + 1)
+        for message, source in ((altered, self.source), (committed, wrong_port),
+                                (committed_for_ready(self.key, ready), self.source)):
+            with self.subTest(message=message.split(b"|")[1], source=source), self.assertRaises(ValueError):
+                self.responder._handle_datagram(message, source)
+            self.listener.sendto.assert_not_called()
+            self.state.mark_seen.assert_not_called()
+        self.responder._handle_datagram(committed, self.source)
+        self.state.mark_seen.assert_called_once()
+        self.assertNotIn(self.device, self.responder.clock._peers)
+        self.assertNotIn(self.device, self.responder.names._peers)
+        self.assertNotIn(self.device, self.responder.animations._peers)
+        self.assertNotIn(self.device, self.responder._debug_peers)
+        self.assertEqual(self.responder.pc_alert_capability(self.device), "unknown")
+        self.listener.reset_mock()
+        with self.assertRaises(ValueError):
+            self.responder._handle_datagram(committed, self.source)
+        self.listener.sendto.assert_not_called()
+        self.state.mark_seen.assert_called_once()
+
+    # self: The old presence wire contract and compact LAN negotiation have distinct proof domains.
+    # Raises AssertionError if a legacy challenge is upgraded or a compact profile is negotiated on loopback.
+    def test_legacy_find_excludes_profile_upgrade_and_loopback(self):
+        with self.assertRaises(ValueError):
+            self.profile_ready("c" * 32, ("127.0.0.1", self.source[1]))
+        self.listener.sendto.assert_not_called()
+        self.nonce = "d" * 32
+        values = [self.device, self.pc, self.nonce]
+        fields = list(zip(("device", "pc", "nonce"), values))
+        find = ccp.encode_datagram("FIND", fields + [("proof", ccp.make_proof(self.key, "find", *values))])
+        self.responder._handle_datagram(find, self.source)
+        ready = self.listener.sendto.call_args.args[0]
+        self.listener.reset_mock()
+        with self.assertRaises(ValueError):
+            self.responder._handle_datagram(self.profile_commit(ready), self.source)
+        self.state.mark_seen.assert_not_called()
+        self.responder._handle_datagram(committed_for_ready(self.key, ready), self.source)
+        self.state.mark_seen.assert_called_once()
+
+    # self: The serialized receive loop gets two authenticated presence polls around a burst of ordinary packets.
+    # Raises AssertionError if normal traffic spends control tokens or a successfully committed endpoint is forgotten.
+    def test_ingress_preserves_authenticated_heartbeat_after_ordinary_traffic(self):
+        def incoming():
+            for cycle, nonce in enumerate(("e" * 32, "f" * 32)):
+                if cycle:
+                    for _ in range(int(security.SOURCE_PACKET_BURST) + 4):
+                        yield b"CCP1|NOOP", self.source
+                values = [self.device, self.pc, nonce]
+                fields = list(zip(("device", "pc", "nonce"), values))
+                yield ccp.encode_datagram("FIND", fields + [("proof", ccp.make_proof(self.key, "find", *values))]), self.source
+                ready = self.listener.sendto.call_args.args[0]
+                yield committed_for_ready(self.key, ready), self.source
+            self.responder._stop.set()
+            raise ccp.socket.timeout()
+
+        self.listener.recvfrom.side_effect = incoming()
+        self.responder._report_rejection = Mock()
+        self.responder._run()
+        self.assertEqual(self.state.mark_seen.call_count, 2)
+        self.assertEqual(self.responder._admission.liveness_reserved, 2)
+        self.assertEqual(self.responder._admission.liveness_drops, 0)
+        self.assertGreater(self.responder._admission.other_drops, 0)
+
+    # self: Loss of data and of one ACK are independent of newer source observations.
+    # Raises AssertionError if mutation, duplicate capabilities, or stale receipts change a delivery.
+    def test_counter_loss_independent_receipts_and_supersession(self):
+        self.responder.app_presence.snapshot = Mock(return_value=Mock(state=ccp.AppState.OPEN))
+        details = account_limits.AccountDetails(self.now - 5, credits=8_293_000)
+        reader = Mock()
+        reader.request.return_value = account_limits.AccountObservation(details=details)
+        reader.voucher_details.return_value = None
+        self.responder._account_usage = reader
+        self.begin_counter_poll("d" * 32)
+        allowance, account = self.request_counters("3")
+        voucher, = self.request_counters("4")
+        old = ccp.parse_datagram(account)[1]
+        self.assertEqual((old["credits"], old["age"]), ("8293000", "5000"))
+        self.receipt("allowance", ccp.parse_datagram(allowance)[1]["proof"])
+        reader.request.return_value = account_limits.AccountObservation(details=replace(details, credits=7000))
+        self.assertEqual(self.request_counters("3"), [])
+        with self.assertRaises(ValueError):
+            self.receipt("account2", ccp.parse_datagram(voucher)[1]["proof"])
+        self.assertEqual(self.tick(), [account, voucher])
+        self.receipt("vouchers", ccp.parse_datagram(voucher)[1]["proof"])
+        self.assertEqual(self.tick(), [account])
+        self.assertEqual(self.tick(), [])
+        self.begin_counter_poll("e" * 32)
+        _, newer = self.request_counters("3")
+        self.assertEqual(ccp.parse_datagram(newer)[1]["credits"], "7000")
+        with self.assertRaises(ValueError):
+            self.receipt("account2", old["proof"], nonce="d" * 32)
+        self.receipt("account2", ccp.parse_datagram(newer)[1]["proof"])
+        self.assertTrue(self.responder.projection_delivery(self.device)["parts"]["account2"]["applied"])
+
+    # self: The peer sends a valid capability twice before COMMITTED and neither arrives afterwards.
+    # Raises AssertionError on pre-confirmation disclosure, duplicate upstream reads, or lost capability.
+    def test_counter_capabilities_reordered_before_committed(self):
+        self.responder.app_presence.snapshot = Mock(return_value=Mock(state=ccp.AppState.OPEN))
+        reader = self.responder._account_usage = Mock()
+        reader.request.return_value = account_limits.AccountObservation()
+        reader.voucher_details.return_value = None
+
+        def reorder():
+            for version in ("4", "3", "4", "3"):
+                self.assertEqual(self.request_counters(version), [])
+            reader.request.assert_not_called()
+            reader.voucher_details.assert_not_called()
+
+        self.begin_counter_poll("c" * 32, before_commit=reorder)
+        self.assertEqual(set(self.responder.projection_delivery(self.device)["parts"]),
+                         {"activity", "tech", "allowance", "account2", "vouchers"})
+        self.assertEqual(self.request_counters("3") + self.request_counters("4"), [])
+        reader.request.assert_called_once()
+        reader.voucher_details.assert_called_once()
+
+    # self: Independent initial sends for ACTIVITY and ALLOWANCE fail at the local socket.
+    # Raises AssertionError if another part or the event peer cannot be published after a failed send.
+    def test_initial_projection_send_errors_keep_peers_and_other_parts(self):
+        self.responder._report_rejection = Mock()
+        failed = set()
+
+        def send(packet, endpoint):
+            kind, _ = ccp.parse_datagram(packet)
+            if kind in {"ACTIVITY", "ALLOWANCE"} and kind not in failed:
+                failed.add(kind)
+                raise OSError("synthetic initial send failure")
+            return len(packet)
+
+        def lose_first_sends():
+            self.listener.sendto.side_effect = send
+
+        self.begin_counter_poll("e" * 32, before_commit=lose_first_sends, missing=("ACTIVITY",))
+        self.request_counters("3")
+        self.assertEqual(failed, {"ACTIVITY", "ALLOWANCE"})
+        self.assertEqual(self.responder._report_rejection.call_count, 2)
+        statuses = self.responder.projection_delivery(self.device)["parts"]
+        self.assertEqual(statuses["account2"], {"applied": False, "attempts": 1})
+        self.assertEqual({ccp.parse_datagram(packet)[0] for packet in self.tick()}, {"ACTIVITY", "ALLOWANCE", "ACCOUNT2"})
+
+    # self: An older peer can read its original summary without negotiating counter retries.
+    # Raises AssertionError if activity-only receipts opt into counter retries or close a legacy account.
+    def test_counter_capability_and_old_summary(self):
+        self.begin_counter_poll("f" * 32, ready="ready")
+        first = self.request_counters("1")
+        self.assertEqual([ccp.parse_datagram(packet)[0] for packet in first], ["ALLOWANCE", "ACCOUNT"])
+        self.assertEqual(self.tick(), [])
+        self.receipt("ready2", "-")
+        self.assertEqual(self.tick(), first)
+        self.receipt("account", ccp.parse_datagram(first[1])[1]["proof"])
+        self.assertEqual(self.tick(), [first[0]])
+
     # self: TECH delivered before ACTIVITY cannot be applied; then the ACTIVITY receipt is lost.
     # Raises AssertionError if retries mutate the original payload or exceed three attempts.
     def test_loss_reordering_and_lost_receipt(self):
@@ -590,37 +938,82 @@ class ProjectionDeliveryTests(unittest.TestCase):
         observations[1].update(chat=chat, turn="3" * 64, used="12000", capacity="258400", usageage="17")
         with patch.object(self.responder._activity, "snapshot_bundle", return_value=observations):
             parts = self.begin("b" * 32)
+        self.responder.app_presence.snapshot = Mock(return_value=Mock(state=ccp.AppState.OPEN))
+        observed = self.now - 5
+        details = account_limits.AccountDetails(observed, credits=8293000, vouchers=2,
+            voucher_expiries=(0, 1800000000), voucher_observed_at=observed, voucher_series="0000000000000001")
+        self.responder._account_usage = Mock()
+        self.responder._account_usage.request.return_value = account_limits.AccountObservation(
+            account_limits.AllowanceWindow(1800000000, 7200, observed), details)
+        self.responder._account_usage.voucher_details.return_value = details
+        self.begin_counter_poll("c" * 32)
+        counter_packets = self.request_counters("3") + self.request_counters("4")
+        self.begin_counter_poll("d" * 32)
+        counter_packets.append(self.request_counters("1")[1])
+        for packet in counter_packets:
+            kind, fields = ccp.parse_datagram(packet)
+            parts[kind.lower()] = fields
         output = ROOT / "artifacts/checks/cody-ccp-projection"
         output.mkdir(parents=True, exist_ok=True)
         declarations = []
         vectors = []
         for part, fields in parts.items():
             packet = ccp.encode_datagram(part.upper(), list(fields.items())).decode("ascii")
-            domain = "activity-v3" if part == "activity" else "technical-v2"
+            domain = {"activity": "activity-v3", "tech": "technical-v2", "allowance": "allowance-v1",
+                      "account": "account-v1", "account2": "account-v2", "vouchers": "vouchers-v1"}[part]
             canonical = ccp.canonical_text(domain, *(v for k, v in fields.items() if k != "proof")).decode("ascii")
             vectors.append((canonical, fields["proof"]))
-            values = [self.device, self.pc, self.nonce, part]
+            values = [self.device, self.pc, fields["nonce"], part]
             ack_input = ccp.canonical_text("projection-ack-v1", *values, fields["proof"]).decode("ascii")
             tag = ccp.make_proof(self.key, "projection-ack-v1", *values, fields["proof"])
             receipt = ccp.encode_datagram("PROJACK", list(zip(("device", "pc", "nonce", "part"), values))
                                           + [("proof", tag)]).decode("ascii")
             declarations.extend((f"constexpr char {part}_packet[] = {json.dumps(packet)};",
                                  f"constexpr char {part}_receipt[] = {json.dumps(receipt)};"))
+            if part in {"account", "account2"}:
+                declarations.append(f"constexpr char {part}_nonce[] = {json.dumps(fields['nonce'])};")
             vectors.append((ack_input, tag))
+        for domain, fields in (("projection-ack-v1", ["ready2", "-"]), ("allowance-cap-v1", ["3"]),
+                               ("allowance-cap-v1", ["4"])):
+            values = [self.device, self.pc, "c" * 32, *fields]
+            vectors.append((ccp.canonical_text(domain, *values).decode("ascii"), ccp.make_proof(self.key, domain, *values)))
+        base = [self.device, self.pc, "b" * 32, "e" * 32, "192.0.2.10", "42117"]
+        base_names = ["device", "pc", "nonce", "challenge", "address", "port"]
+        for label, domain, profile in (("legacy", "committed-v2", []),
+                                       ("profile2", "committed-profile-v2", ["2", "1", "1", "1", "2", "1" * 32])):
+            values = base + profile
+            names = base_names + (["profile", "companion", "clock", "name", "offset", "dismiss"] if profile else [])
+            tag = ccp.make_proof(self.key, domain, *values)
+            vectors.append((ccp.canonical_text(domain, *values).decode("ascii"), tag))
+            packet = ccp.encode_datagram("COMMITTED", list(zip(names, values)) + [("proof", tag)]).decode("ascii")
+            declarations.append(f"constexpr char {label}_commit[] = {json.dumps(packet)};")
         declarations.append("constexpr struct { const char *input; const char *tag; } authentic_vectors[] = {")
         declarations.extend(f"    {{{json.dumps(canonical)}, {json.dumps(tag)}}}," for canonical, tag in vectors)
         declarations.append("};")
         (output / "projection_vectors.inc").write_text("\n".join(declarations), encoding="ascii")
         path = ROOT / "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_link.cpp"
         source = path.read_text(encoding="utf-8")
-        signatures = ("void wipe(", "bool allZero(", "bool constantTimeEqual(", "esp_err_t decodeHex(const char *value",
+        signatures = ("in_addr findDestinationLocked()", "void wipe(", "bool wifiOnline(", "void retireFind()", "void retryFind(",
+                      "bool allZero(", "bool constantTimeEqual(", "esp_err_t decodeHex(const char *value",
                       "esp_err_t encodeHex(", "bool parseActivity(", "esp_err_t decodeActivityState(",
                       "esp_err_t decodeActivityTitle(", "bool parseEventFields(", "esp_err_t verifyEventProofLocked(",
                       "bool parseTechnicalSequence(", "bool parseTechnicalDuration(", "bool parseTechnicalCount(",
                       "esp_err_t decodeTechnicalText(", "esp_err_t sendProjectionReceiptLocked(",
-                      "esp_err_t acceptActivity(", "esp_err_t acceptTechnical(")
-        extracted = [function_text(source, "struct ActivityResponse", str(path)) + ";"]
+                      "esp_err_t acceptActivity(", "esp_err_t acceptTechnical(",
+                      "esp_err_t admitAccountPacketLocked(", "uint32_t accountSourceAgeMs(", "void traceCounterReceipt(",
+                      "bool parseAccountShortWindow(", "bool parseAccountDaily(", "bool parseAccountCount(",
+                      "bool parseVoucherExpiries(", "bool parseAccountCredits(", "bool parseAccountPlan(",
+                      "bool parsePlanCaption(", "bool parseAccountSubscription(", "bool parseAccountTokenInterval(",
+                      "esp_err_t acceptWeeklyLimit(", "esp_err_t acceptAccount(", "esp_err_t acceptVouchers(",
+                      "esp_err_t sendObservationCapabilityLocked(", "void maintainCounterCapabilities(",
+                      "esp_err_t sendCommittedLocked(")
+        extracted = [function_text(source, name, str(path)) + ";"
+                     for name in ("struct ReadyResponse", "struct ActivityResponse", "struct CounterTrace", "struct FindRetryPacket")]
+        extracted.append("FindRetryPacket s_find_retry{};")
         extracted.extend(function_text(source, signature, str(path)) for signature in signatures)
+        aging_path = ROOT / "cody-device/components/LUNASHELL_platform/src/snapshot/LUNASHELL_snapshot_aging.cpp"
+        aging = function_text(aging_path.read_text(encoding="utf-8"), "void age_codex_account_sample(", str(aging_path))
+        extracted.append("} // namespace\nnamespace LUNASHELL {\n" + aging + "\n}\nnamespace {")
         (output / "projection_receivers.inc").write_text("\n\n".join(extracted), encoding="utf-8")
         executable = output / "projection-receiver.exe"
         includes = (str(output), "scripts/tests/cody_native", "cody-device/components/LUNASHELL_platform/include")
@@ -649,7 +1042,8 @@ class CcpAdmissionTests(unittest.TestCase):
     def test_source_burst_is_bounded_and_other_sources_still_admit(self):
         with patch.object(security.time, "monotonic", return_value=100.0):
             budget = security.DatagramAdmission()
-            self.assertTrue(all(budget.admit("192.0.2.10") for _ in range(int(security.SOURCE_PACKET_BURST))))
+            ordinary_burst = int(security.SOURCE_PACKET_BURST - security.SOURCE_LIVENESS_RESERVE)
+            self.assertTrue(all(budget.admit("192.0.2.10") for _ in range(ordinary_burst)))
             self.assertFalse(budget.admit("192.0.2.10"))
             self.assertTrue(budget.admit("192.0.2.20"))
 
@@ -658,7 +1052,8 @@ class CcpAdmissionTests(unittest.TestCase):
     def test_global_packet_budget_and_source_table_stay_bounded(self):
         with patch.object(security.time, "monotonic", return_value=100.0):
             budget = security.DatagramAdmission()
-            for index in range(int(security.GLOBAL_PACKET_BURST)):
+            ordinary_burst = int(security.GLOBAL_PACKET_BURST - security.GLOBAL_LIVENESS_RESERVE)
+            for index in range(ordinary_burst):
                 self.assertTrue(budget.admit(f"192.0.2.{index}"))
             self.assertEqual(len(budget._sources), security.MAX_SOURCE_BUCKETS)
             self.assertFalse(budget.admit("198.51.100.1"))
@@ -669,11 +1064,58 @@ class CcpAdmissionTests(unittest.TestCase):
     def test_source_refill_matches_its_sustained_rate(self):
         with patch.object(security.time, "monotonic", return_value=100.0):
             budget = security.DatagramAdmission()
-            for _ in range(int(security.SOURCE_PACKET_BURST)):
+            for _ in range(int(security.SOURCE_PACKET_BURST - security.SOURCE_LIVENESS_RESERVE)):
                 self.assertTrue(budget.admit("192.0.2.10"))
         with patch.object(security.time, "monotonic", return_value=101.0):
             self.assertTrue(all(budget.admit("192.0.2.10") for _ in range(int(security.SOURCE_PACKET_RATE))))
             self.assertFalse(budget.admit("192.0.2.10"))
+
+    # self: A confirmed endpoint shares a source budget with ordinary state packets and other ports.
+    # Raises AssertionError if normal traffic exhausts the handshake reserve or a wrong port can spend it.
+    def test_confirmed_handshake_survives_repeated_source_pressure(self):
+        address, port = "192.0.2.10", 4210
+        with patch.object(security.time, "monotonic") as clock:
+            clock.return_value = 100.0
+            budget = security.DatagramAdmission()
+            self.assertTrue(budget.admit(address, liveness_port=port))
+            for _ in range(int(security.SOURCE_PACKET_BURST - security.SOURCE_LIVENESS_RESERVE) - 1):
+                self.assertTrue(budget.admit(address))
+            self.assertFalse(budget.admit(address, liveness_port=port))
+            budget.confirm_endpoint((address, port))
+            for step in range(3):
+                clock.return_value = 100.0 + step * 2.0
+                if step:
+                    ordinary_burst = int(security.SOURCE_PACKET_BURST - security.SOURCE_LIVENESS_RESERVE)
+                    self.assertTrue(all(budget.admit(address) for _ in range(ordinary_burst)))
+                self.assertFalse(budget.admit(address))
+                self.assertFalse(budget.admit(address, liveness_port=port + 1))
+                self.assertTrue(budget.admit(address, liveness_port=port))  # FIND
+                self.assertTrue(budget.admit(address, liveness_port=port))  # COMMITTED
+                self.assertFalse(budget.admit(address, liveness_port=port))
+            self.assertEqual(budget.liveness_reserved, 6)
+            self.assertEqual(budget.liveness_drops, 7)
+            self.assertEqual(budget.other_drops, 3)
+
+    # self: Several confirmed peers and one unconfirmed peer on a shared aggregate budget.
+    # Raises AssertionError if ordinary traffic can take the reserve or confirmed traffic exceeds the hard cap.
+    def test_confirmed_endpoints_share_the_original_global_cap(self):
+        with patch.object(security.time, "monotonic", return_value=100.0):
+            budget = security.DatagramAdmission()
+            peers = [(f"192.0.2.{index}", 4210) for index in range(4)]
+            for address, port in peers:
+                self.assertTrue(budget.admit(address))
+                budget.confirm_endpoint((address, port))
+            ordinary_burst = int(security.GLOBAL_PACKET_BURST - security.GLOBAL_LIVENESS_RESERVE)
+            for index in range(ordinary_burst - len(peers)):
+                self.assertTrue(budget.admit(f"198.51.100.{index % 8}"))
+            self.assertFalse(budget.admit("203.0.113.9", liveness_port=4210))
+            self.assertFalse(budget.admit(peers[0][0]))
+            for address, port in peers:
+                self.assertTrue(budget.admit(address, liveness_port=port))
+                self.assertTrue(budget.admit(address, liveness_port=port))
+            self.assertFalse(budget.admit(peers[0][0], liveness_port=4210))
+            self.assertEqual(budget.liveness_reserved, security.GLOBAL_LIVENESS_RESERVE)
+            self.assertEqual(budget._global.tokens, 0.0)
 
     # self: Repeated diagnostic rejection reasons confined to an in-memory stream.
     # Raises AssertionError if repeated rejections create per-packet output or lose the suppressed count.
@@ -1424,9 +1866,9 @@ class ChatActivityTests(unittest.TestCase):
                 ensure.assert_not_called()
                 exchange.assert_not_called()
 
-    # self: Hook ingestion fixture containing private text that must never reach the broker.
-    # Raises AssertionError if ingestion forwards contents rather than the native metadata locator.
-    def test_hook_ingestion_discards_private_contents(self) -> None:
+    # self: Only the user prompt is admitted as a bounded display excerpt on this hook.
+    # Raises AssertionError if tool inputs or an unrelated assistant message reach the broker.
+    def test_hook_ingestion_only_includes_the_event_specific_display_excerpt(self) -> None:
         original = {"hook_event_name": "UserPromptSubmit", "session_id": "chat-a",
                     "turn_id": "turn-a", "cwd": "E:/synthetic-project", "prompt": "private prompt",
                     "transcript_path": "E:/synthetic-home/sessions/fixture.jsonl", "tool_input": {"secret": "private"},
@@ -1437,7 +1879,9 @@ class ChatActivityTests(unittest.TestCase):
                     patch.object(runtime, "read_branch", return_value="synthetic-branch"):
                 runtime.run_hook()
         submitted = exchange.call_args.args[1]
-        self.assertEqual(set(submitted), {"hook_event_name", "session_id", "turn_id", "cwd", "emitted_ns", "branch", "model", "transcript_path"})
+        self.assertEqual(set(submitted), {"hook_event_name", "session_id", "turn_id", "cwd", "emitted_ns", "branch",
+                                          "model", "transcript_path", "preview_text", "preview_truncated"})
+        self.assertEqual((submitted["preview_text"], submitted["preview_truncated"]), ("private prompt", False))
         self.assertEqual(submitted["transcript_path"], original["transcript_path"])
         self.assertEqual(submitted["model"], "reported-model")
         self.assertNotIn("trigger", submitted)
@@ -1485,6 +1929,57 @@ class HookRoutingTests(unittest.TestCase):
                  "cwd": "E:/same-long-project-name", "emitted_ns": self.event_ns, **fields}
         with patch.object(activity.time, "monotonic_ns", return_value=self.event_ns + 1):
             return self.service.observe_hook(event)
+
+    # self: Native display text with paired Markdown, literal punctuation and bounded long words.
+    # Raises AssertionError if the preview invents content, removes literal markers or ends mid-word unnecessarily.
+    def test_reply_excerpt_preserves_words_and_only_unwraps_paired_markdown(self):
+        excerpt = ccp.display_excerpt
+        self.assertEqual(excerpt("Il **plugin 0.7.9** usa `x-y`; fine."), ("Il plugin 0.7.9 usa x-y; fine.", False))
+        self.assertEqual(excerpt("`**literal**` e **test con `comando`!**"), ("**literal** e test con comando!", False))
+        self.assertEqual(excerpt("2 * 3, **senza chiusura e `anche qui"), ("2 * 3, **senza chiusura e `anche qui", False))
+        prefix = "A" * 119 + " sul"
+        self.assertEqual(excerpt(prefix + " display di Cody"), (prefix, True))
+        self.assertEqual(excerpt("x" * 129), ("x" * 128, True))
+
+    # self: Two genuine concurrent chats, followed by new turns whose hook fields are independently absent.
+    # Raises AssertionError if excerpts cross turns, sources, recipients, associations or notice identities.
+    def test_reply_previews_follow_exact_turn_and_association(self):
+        def observe_native(name, session, turn, **fields):
+            metadata = runtime.hook_metadata({"hook_event_name": name, **fields})
+            metadata.pop("hook_event_name")
+            self.observe(name, session, turn, **metadata)
+
+        def preview(session):
+            store = self.service.interactions
+            association = hashlib.sha256(self.key).hexdigest()
+            ticket = next(item for item in reversed(tuple(store._tickets.values())) if item.native_session == session)
+            identity = ticket.request_id
+            store.snapshot(self.device, association, selection_request_id=identity)
+            self.assertIsNone(store.reply_preview("123456abcdef", association, identity))
+            self.assertIsNone(store.reply_preview(self.device, "0" * 64, identity))
+            self.assertNotIn("reply_preview", store.poll(identity, ticket.capability))
+            return store.reply_preview(self.device, association, identity)
+
+        observe_native("UserPromptSubmit", "chat-a", "turn-a", prompt="Qual è la domanda?")
+        observe_native("UserPromptSubmit", "chat-b", "turn-b", prompt="B" * 200)
+        try:
+            observe_native("Stop", "chat-a", "turn-b", last_assistant_message="Different turn")
+        except ValueError:
+            pass  # Unknown historical turns may be rejected by the native registry.
+        self.enqueue.assert_not_called()
+        observe_native("Stop", "chat-a", "turn-a", last_assistant_message="Risposta A")
+        self.assertEqual(preview("chat-a"), interactions.ReplyPreview("Qual e la domanda?", "Risposta A"))
+        observe_native("Stop", "chat-b", "turn-b", last_assistant_message="C" * 129)
+        self.assertEqual(preview("chat-b"), interactions.ReplyPreview("B" * 128, "C" * 128, True, True))
+        observe_native("UserPromptSubmit", "chat-a", "turn-c", prompt="Nuova domanda")
+        observe_native("Stop", "chat-a", "turn-c", tool_response={"content": "No final answer"})
+        self.assertEqual(preview("chat-a"), interactions.ReplyPreview("Nuova domanda", ""))
+        observe_native("UserPromptSubmit", "chat-a", "turn-d", tool_input={"text": "No user prompt"})
+        observe_native("Stop", "chat-a", "turn-d", last_assistant_message="Only final")
+        self.assertEqual(preview("chat-a"), interactions.ReplyPreview("", "Only final"))
+        observe_native("UserPromptSubmit", "chat-a", "turn-e")
+        observe_native("Stop", "chat-a", "turn-e")
+        self.assertIsNone(preview("chat-a"))
 
     # self: Strict documented hook output, including unavailable and maliciously truthy broker values.
     # Raises AssertionError if any hook except an eligible prompt adds context or leaks private contents.
@@ -1739,12 +2234,14 @@ class HookRoutingTests(unittest.TestCase):
 
 
     # self: Genuine focus change with an already published approval and a background reply.
-    # Raises AssertionError if the old approval stays visible or the other chat loses its reply.
-    def test_new_followed_prompt_retires_previous_approval(self) -> None:
+    # Raises AssertionError if switching chats closes another chat's unresolved approval.
+    def test_new_followed_prompt_preserves_other_chat_approval(self) -> None:
         self.observe("UserPromptSubmit")
         self.observe("PermissionRequest")
         association = hashlib.sha256(self.key).hexdigest()
-        approval = self.service.interactions.snapshot(self.device, association)
+        identity = next(iter(self.service.interactions._tickets))
+        self.assertEqual(self.service.interactions.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
+        approval = self.service.interactions.snapshot(self.device, association, selection_request_id=identity)
         self.assertEqual(interactions.decode_payload(approval[3]).kind, interactions.EventKind.APPROVAL_ON_PC)
 
         reply_payload = interactions.EventPayload(interactions.EventKind.REPLY_READY, "Other project",
@@ -1754,7 +2251,12 @@ class HookRoutingTests(unittest.TestCase):
 
         self.observe("UserPromptSubmit", "chat-b", "turn-b")
         current = self.service.interactions.snapshot(self.device, association)
-        self.assertEqual(current[:2], (reply["request_id"], "pending"))
+        self.assertEqual(current[:2], (approval[0], "pending"))
+        self.assertEqual(interactions.decode_payload(current[3]).status, "")
+        self.service.interactions.acknowledge_notice(self.device, approval[0], association)
+        self.assertEqual(self.service.interactions.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
+        self.assertEqual(self.service.interactions.snapshot(self.device, association, selection_request_id=reply["request_id"])[0],
+                         reply["request_id"])
 
     # self: Genuine repeated permission events, a device dismissal and an expired registry record.
     # Raises AssertionError if one native turn reopens its informational notice or blocks the next turn.
@@ -1762,7 +2264,8 @@ class HookRoutingTests(unittest.TestCase):
         self.observe("UserPromptSubmit")
         self.observe("PermissionRequest")
         association = hashlib.sha256(self.key).hexdigest()
-        first = self.service.interactions.snapshot(self.device, association)
+        identity = next(iter(self.service.interactions._tickets))
+        first = self.service.interactions.snapshot(self.device, association, selection_request_id=identity)
         self.service.interactions.acknowledge_notice(self.device, first[0], association)
         self.observe("PermissionRequest")
         self.service.interactions._clock = lambda: 1000.0
@@ -2250,6 +2753,224 @@ class ResetTests(unittest.TestCase):
         self.assertTrue(definitions["ccp_factory_reset_device"]["annotations"]["destructiveHint"])
 
 
+class ArchivedChatHandoffTests(unittest.TestCase):
+    # self: A returning device whose live bank belongs to a previous epoch of the same PC source.
+    # Raises AssertionError if it misses the terminal observation or a new device receives old activity.
+    def test_previous_epoch_sees_archive_then_removal(self):
+        from ccp_codex_hooks import decode_hook
+        from ccp_state_registry import Fact, SOURCE_LIMITS, StateRegistry, ZERO, key_for
+
+        pc = "a" * 32
+        registry = StateRegistry()
+        binding = registry.binding(pc)
+        request = {"request_id": "b" * 16, "source_id": binding["source_id"], "epoch": binding["epoch"]}
+        now = time.monotonic_ns()
+        registry.observe(decode_hook({"hook_event_name": "SessionStart", "session_id": "old-chat",
+                                     "cwd": "D:/example", "emitted_ns": now}, now))
+        key = key_for("chat", ("old-chat",))
+        staged = registry._records.copy()
+        observed = registry._new_observation(now + 1, "native_read")
+        registry._replace(staged, key, staged[key], lifecycle=Fact("archived", observed))
+        registry._commit(staged)
+        staged = registry._records.copy()
+        del staged[key]
+        registry._commit(staged)
+
+        # Each request goes through the production projection and negotiates its documented baseline.
+        for reason in ("epoch_changed", "reconciliation"):
+            archived = registry.respond(pc, {**request, "kind": "resync", "revision": ZERO, "reason": reason},
+                                        SOURCE_LIMITS)
+            self.assertEqual(archived["kind"], "snapshot")
+            self.assertEqual([row["lifecycle"]["value"] for row in archived["upserts"] if row["type"] == "chat"],
+                             ["archived"])
+            removed = registry.respond(pc, {**request, "kind": "next", "base_revision": archived["revision"]},
+                                       SOURCE_LIMITS)
+            self.assertEqual(removed["kind"], "delta")
+            self.assertEqual([(row["type"], row["id"]) for row in removed["remove"]], [key])
+
+        fresh = registry.respond(pc, {**request, "kind": "resync", "revision": ZERO, "reason": "initial"},
+                                 SOURCE_LIMITS)
+        self.assertEqual(fresh["revision"], removed["revision"])
+        self.assertFalse(any(row["type"] == "chat" for row in fresh["upserts"]))
+
+
+class ChatFlowTests(unittest.TestCase):
+    # self: A source with one chat slot, an actual rejection and then a changed generation.
+    # Raises AssertionError if permanent partial history keeps a recovered receiver in an error loop.
+    def test_capacity_error_expires_with_its_generation_but_partial_coverage_survives(self):
+        from ccp_codex_hooks import decode_hook
+        from ccp_state_registry import RegistryRejection, SOURCE_LIMITS, StateRegistry, ZERO
+
+        pc = "a" * 32
+        registry = StateRegistry()
+        binding = registry.binding(pc)
+        common = dict(request_id="b" * 16, source_id=binding["source_id"], epoch=binding["epoch"])
+        clock = time.monotonic_ns()
+
+        def event(session, name):
+            nonlocal clock
+            clock += 1
+            payload = dict(session_id=session, turn_id="turn", hook_event_name=name,
+                           cwd="D:/example", emitted_ns=clock)
+            registry.observe(decode_hook(payload, clock))
+
+        def request(kind, **params):
+            return registry.respond(pc, dict(common, kind=kind, **params), SOURCE_LIMITS)
+
+        with patch.dict(SOURCE_LIMITS, chats=1):
+            event("held", "UserPromptSubmit")
+            revision = request("resync", revision=ZERO)["revision"]
+            with self.assertRaises(RegistryRejection):
+                event("other", "UserPromptSubmit")
+            self.assertEqual(request("next", base_revision=revision)["code"], "capacity_exceeded")
+            event("held", "Stop")
+            update = request("next", base_revision=revision)
+            self.assertEqual(update["kind"], "delta")
+            chats = next(row for row in update["coverage"] if row["kind"] == "chat")
+            self.assertEqual((chats["state"], chats["admitted"]), ("partial", 1))
+            revision = update["revision"]
+            self.assertEqual(request("next", base_revision=revision)["kind"], "no_change")
+            with self.assertRaises(RegistryRejection):
+                event("other", "UserPromptSubmit")
+            self.assertEqual(request("next", base_revision=revision)["code"], "capacity_exceeded")
+
+    # self: Real registry and hook decoder with deterministic synthetic native history for two chats.
+    # Raises AssertionError if grouping, durable IDs, source labels or profile separation are incorrect.
+    def test_grouped_feed_is_scoped_and_identity_survives_new_calls(self):
+        from ccp_codex_hooks import decode_hook
+        from ccp_state_registry import StateRegistry, SOURCE_LIMITS, ZERO, key_for
+
+        registry = StateRegistry()
+        pc = "e" * 32
+        binding = registry.binding(pc)
+        sequence = time.monotonic_ns()
+
+        def observe(chat, event, **fields):
+            nonlocal sequence
+            sequence += 1
+            payload = {"session_id": chat, "turn_id": "turn", "hook_event_name": event,
+                       "cwd": "D:/project-" + chat, "emitted_ns": sequence, **fields}
+            registry.observe(decode_hook(payload, sequence))
+
+        def snapshot(profile=True, since=None):
+            request = {"request_id": "c" * 16, "source_id": binding["source_id"], "epoch": binding["epoch"]}
+            if since is None:
+                request.update(kind="resync", revision=ZERO)
+            else:
+                request.update(kind="next", base_revision=since)
+            return registry.respond(pc, request, SOURCE_LIMITS, chat_activity=profile)
+
+        for chat in ("alpha", "beta"):
+            observe(chat, "UserPromptSubmit")
+            observe(chat, "PreToolUse", tool_name="Bash", tool_use_id="call-1")
+        first = snapshot()
+        alpha = key_for("turn", ("alpha", "turn"))[1]
+        beta = key_for("turn", ("beta", "turn"))[1]
+        groups = {row["turn"]: row for row in first["upserts"] if row["type"] == "tool_call" and "activity_key" in row}
+        self.assertEqual(set(groups), {alpha, beta})
+        anchor = groups[alpha]["activity_key"]
+        self.assertNotEqual(anchor, groups[beta]["activity_key"])
+        self.assertEqual({row["project"]["value"] for row in first["upserts"] if row["type"] == "chat"},
+                         {"project-alpha", "project-beta"})
+        observe("alpha", "PreToolUse", tool_name="Bash", tool_use_id="call-2")
+        delta = snapshot(since=first["revision"])
+        changes = [row for row in delta["upserts"] if row["type"] == "tool_call"]
+        self.assertEqual(len(changes), 2)
+        self.assertTrue(all(row["turn"] == alpha for row in changes))
+        self.assertEqual([(row["activity_key"], row["activity_count"]) for row in changes if "activity_key" in row],
+                         [(anchor, 2)])
+        observe("alpha", "PostCompact", trigger="auto")
+        reported = [row for row in snapshot()["upserts"] if row["type"] == "turn" and "compaction" in row]
+        self.assertEqual([(row["id"], row["compaction"]["value"]) for row in reported], [(alpha, "auto")])
+        self.assertNotEqual(reported[0]["activity_key"], anchor)
+        original_profile = snapshot(profile=False)
+        for row in original_profile["upserts"]:
+            self.assertTrue({"activity_key", "activity_count", "project", "activity_label", "compaction"}.isdisjoint(row))
+        refs = {value["evidence"] for row in original_profile["upserts"] for value in row.values()
+                if isinstance(value, dict) and value.get("evidence")}
+        self.assertEqual(refs, {evidence["id"] for evidence in original_profile["evidence"]})
+        tight = registry.respond(pc, {"kind": "resync", "request_id": "c" * 16, "revision": ZERO,
+            "source_id": binding["source_id"], "epoch": binding["epoch"]},
+            {**SOURCE_LIMITS, "evidence": len(refs)})
+        self.assertEqual(tight["kind"], "snapshot")
+
+
+class NativeArchiveAdmissionTests(unittest.TestCase):
+    # self: Real metadata reader, bounded source registry and a private temporary native index.
+    def test_only_confirmed_archives_release_quiescent_chats_and_can_reopen(self):
+        from ccp_chat_title import NativeChatTitleReader
+        from ccp_codex_hooks import decode_hook
+        from ccp_state_registry import RegistryRejection, SOURCE_LIMITS, StateRegistry, key_for
+
+        owner = "e" * 32
+        storage = Mock()
+        storage.load.return_value = None
+        storage.save.side_effect = lambda document: setattr(storage.load, "return_value", document)
+        pinned = Mock()
+        pinned.associated_question_turns.return_value = {("question", "turn-old")}
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(SOURCE_LIMITS, chats=5), contextlib.ExitStack() as resources:
+            reader = NativeChatTitleReader()
+            reader.home = Path(directory).resolve()
+            db = resources.enter_context(contextlib.closing(sqlite3.connect(reader.home / "state_5.sqlite")))
+            db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, archived INTEGER)")
+            db.executemany("INSERT INTO threads VALUES (?,?)",
+                           [("old-a", 1), ("old-b", 1), ("working", 1), ("question", 1), ("keep", 0)])
+            db.commit()
+            registry = StateRegistry(storage, owner, archive_reader=reader.read_archive_states)
+            registry.attach_questions(pinned)
+
+            def observe(chat, event, turn="turn-old", **fields):
+                now = time.monotonic_ns()
+                payload = dict(session_id=chat, turn_id=turn, hook_event_name=event,
+                               cwd="C:/Cody", emitted_ns=now, **fields)
+                registry.observe(decode_hook(payload, now))
+
+            def response(request_kind, revision):
+                binding = registry.binding(owner)
+                request = dict(kind=request_kind, epoch=binding["epoch"], source_id=binding["source_id"],
+                               request_id="c" * 16)
+                request["revision" if request_kind == "resync" else "base_revision"] = revision
+                return registry.respond(owner, request, SOURCE_LIMITS, chat_activity=True)
+
+            for name in ("old-a", "old-b", "working", "question", "keep"):
+                observe(name, "UserPromptSubmit")
+                if name == "working":
+                    observe(name, "PreToolUse", tool_name="Bash", tool_use_id="running-call")
+                observe(name, "Stop")
+            before = response("resync", "0000000000000000")
+            self.assertEqual(before["kind"], "snapshot")
+            observe("live-a", "UserPromptSubmit")
+            observe("live-b", "UserPromptSubmit")
+            closing = response("next", before["revision"])
+            archived = {row["id"] for row in closing["upserts"] if row["type"] == "chat"
+                        and row["lifecycle"]["value"] == "archived"}
+            self.assertEqual(archived, {key_for("chat", (name,))[1] for name in ("old-a", "old-b")})
+            self.assertTrue(any(e["provenance"] == "native_read" for e in closing["evidence"]))
+            latest = response("next", closing["revision"])
+            self.assertEqual({row["id"] for row in latest["remove"] if row["type"] == "chat"}, archived)
+
+            registry = StateRegistry(storage, owner, archive_reader=reader.read_archive_states)
+            registry.attach_questions(pinned)
+            with self.assertRaisesRegex(RegistryRejection, "retired"):
+                observe("old-a", "UserPromptSubmit", "turn-new")
+            with self.assertRaisesRegex(RegistryRejection, "No closed chat"):
+                observe("no-room", "UserPromptSubmit")
+            db.execute("UPDATE threads SET archived=0 WHERE id='old-a'")
+            db.execute("UPDATE threads SET archived=1 WHERE id='keep'")
+            db.commit()
+            with self.assertRaisesRegex(RegistryRejection, "retired"):
+                observe("old-a", "SessionStart", "turn-new")
+            with self.assertRaisesRegex(RegistryRejection, "retired"):
+                observe("old-a", "UserPromptSubmit")
+            observe("old-a", "UserPromptSubmit", "turn-new")
+            self.assertIn(key_for("chat", ("old-a",)), registry._records)
+            self.assertIn(key_for("turn", ("old-a", "turn-new")), registry._records)
+            self.assertNotIn(key_for("turn", ("old-a", "turn-old")), registry._records)
+            self.assertIn(key_for("chat", ("question",)), registry._records)
+            self.assertIn(key_for("tool_call", ("working", "turn-old", "running-call")), registry._records)
+
+
 class InteractionTests(unittest.TestCase):
     # self: Three independently owned questions with one explicit authenticated navigation request.
     # Raises AssertionError if navigation changes capabilities, selects answers or extends parked deadlines.
@@ -2293,6 +3014,50 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot(self.device, association, first["request_id"], "pending")[:2],
                          (first["request_id"], "cancelled"))
 
+    # self: A deliberate Back on a manually opened history row uses an authenticated FIND.
+    # Raises AssertionError if parking consumes a notice, chooses a reply or blocks a later arrival.
+    def test_history_back_keeps_unread_and_releases_next_event(self):
+        key = bytes(range(32))
+        association = hashlib.sha256(key).hexdigest()
+        pc = "a" * 32
+        source = ("192.0.2.10", ccp.DEVICE_PORT)
+        owner = Mock(pc_id=pc)
+        owner.retained_keys.return_value = ccp.RetainedKeys(key, None)
+        responder = ccp.CompanionResponder(owner, Mock(), activity.ActivityStore(), self.store)
+        notice = interactions.EventPayload(interactions.EventKind.NOTICE, "", "Update", "Update available")
+        first = self.store.enqueue(self.device, notice, "LAN", association_id=association)
+        later = self.store.enqueue(self.device, notice, "LAN", association_id=association)
+
+        def back(request_id, nonce):
+            values = [self.device, pc, nonce]
+            fields = list(zip(("device", "pc", "nonce"), values))
+            fields += [("activity", "5"), ("events", "3"), ("current", request_id),
+                       ("state", "parked"), ("event_select", interactions.ZERO_TICKET)]
+            signature = ccp.make_proof(key, "find-events-activity-v6", *values,
+                                       request_id, "parked", interactions.ZERO_TICKET)
+            responder._handle_datagram(ccp.encode_datagram("FIND", fields + [("proof", signature)]), source)
+            acknowledge_ready(responder, key, source)
+
+        self.store.snapshot(self.device, association, selection_request_id=first["request_id"])
+        self.store.park_presentation(self.device, "f" * 64, first["request_id"])
+        self.assertEqual(self.store.snapshot(self.device, association)[0], first["request_id"])
+        question = self.store.enqueue(self.device, self.payload, "LAN", association_id=association)
+        self.assertEqual(self.store.snapshot(self.device, association)[0], question["request_id"])
+        back(first["request_id"], "b" * 32)
+        back(first["request_id"], "c" * 32)
+        self.assertEqual(self.store.snapshot(self.device, association)[0], question["request_id"])
+        self.assertTrue(self.store.poll(first["request_id"], first["capability"])["retained_until_read"])
+        self.store.snapshot(self.device, association, selection_request_id=question["request_id"])
+        back(question["request_id"], "d" * 32)
+        self.assertEqual(self.store.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
+        self.assertEqual(self.store.snapshot(self.device, association, selection_request_id=later["request_id"])[0],
+                         later["request_id"])
+        self.assertNotIn("answer", self.store.poll(question["request_id"], question["capability"]))
+        self.assertEqual(self.store.snapshot(self.device, association, selection_request_id=first["request_id"])[0],
+                         first["request_id"])
+        self.assertEqual(self.store.snapshot(self.device, association, selection_request_id=question["request_id"])[0],
+                         question["request_id"])
+
     # self: Two native completion notices and an independent caller-owned question.
     # Raises AssertionError if explicit notice dismissal cannot release the selected item or retires a question.
     def test_informational_dismissal_advances_notices_and_cannot_answer_questions(self) -> None:
@@ -2305,7 +3070,9 @@ class InteractionTests(unittest.TestCase):
             self.store.acknowledge_notice(self.device, first["request_id"], "b" * 64)
         self.store.acknowledge_notice(self.device, first["request_id"], association)
         self.store.acknowledge_notice(self.device, first["request_id"], association)
-        self.assertEqual(self.store.snapshot(self.device, association)[0], second["request_id"])
+        self.assertEqual(self.store.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
+        self.assertEqual(self.store.snapshot(self.device, association, selection_request_id=second["request_id"])[0],
+                         second["request_id"])
         question = self.store.enqueue(self.device, self.payload, "LAN", association_id=association)
         self.store.snapshot(self.device, association)
         with self.assertRaises(ValueError):
@@ -2370,7 +3137,7 @@ class InteractionTests(unittest.TestCase):
         answer = self.store.poll(first["request_id"], first["capability"])
         self.store.poll(first["request_id"], first["capability"], acknowledge_answer_id=answer["answer_id"])
         second = self.store.enqueue(self.device, self.payload, "LAN", association_id=association)
-        self.now += interactions.TERMINAL_DISPLAY_SECONDS + 1
+        self.now += 9
         self.assertEqual(self.store.snapshot(self.device, association)[:2], (first["request_id"], "delivered"))
         for device, state, digest in ((self.device, "pending", association),
                                       (self.device, "delivered", "b" * 64),
@@ -2380,6 +3147,9 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot(self.device, association)[0], first["request_id"])
         self.store.acknowledge_terminal(self.device, first["request_id"], "delivered", association)
         self.store.acknowledge_terminal(self.device, first["request_id"], "delivered", association)
+        # The transport receipt precedes the visible result. Retain it until Cody leaves that question.
+        self.assertEqual(self.store.snapshot(self.device, association, first["request_id"], "delivered")[0],
+                         first["request_id"])
         self.assertEqual(self.store.snapshot(self.device, association)[:3],
                          (second["request_id"], "pending", str(180 - int(self.now - 100))))
 
@@ -2542,15 +3312,21 @@ class InteractionTests(unittest.TestCase):
     # Raises AssertionError if a newer event or TTL silently deletes an unread notification.
     def test_new_notification_preserves_unread_history_beyond_display_ttl(self) -> None:
         old = interactions.EventPayload(interactions.EventKind.CHECKS_FAILED, "", "Checks failed", "Old current result.", failures=("compile",))
-        first = self.store.enqueue(self.device, old, "LAN", 180)
+        association = "a" * 64
+        first = self.store.enqueue(self.device, old, "LAN", 180, association_id=association)
         current = interactions.EventPayload(interactions.EventKind.CHECKS_PASSED, "", "Checks passed", "New current result.",
                                             progress_valid=True, passed=1, total=1)
-        second = self.store.enqueue(self.device, current, "LAN", 15)
-        self.assertEqual(self.store.snapshot(self.device)[0], second["request_id"])
+        second = self.store.enqueue(self.device, current, "LAN", 15, association_id=association)
+        self.assertEqual(self.store.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
         self.assertEqual(self.store.poll(first["request_id"], first["capability"])["state"], "pending")
-        self.now = 115.0
-        self.assertEqual(self.store.snapshot(self.device)[0], second["request_id"])
-        self.assertEqual(self.store.snapshot(self.device, selection_request_id=first["request_id"])[0], first["request_id"])
+        self.now = 116.0
+        for item in (first, second):
+            self.assertEqual(self.store.snapshot(self.device, association, selection_request_id=item["request_id"])[0],
+                             item["request_id"])
+            self.store.acknowledge_notice(self.device, item["request_id"], association)
+            self.assertEqual(self.store.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
+        question = self.store.enqueue(self.device, self.payload, "LAN", association_id=association)
+        self.assertEqual(self.store.snapshot(self.device, association)[0], question["request_id"])
 
     # self: Synthetic informational metadata beside an unanswered question and its exact source identity.
     # Raises AssertionError if selecting a notice answers/discards the question or replaces its origin with context.
@@ -2594,17 +3370,23 @@ class InteractionTests(unittest.TestCase):
         payload = interactions.EventPayload(interactions.EventKind.REPLY_READY, "Project", "Chat waiting",
             "Open Codex to read the reply", origin_title="Full origin " + "T" * 150)
         notice = owner.enqueue(self.device, payload, "LAN", association_id=association,
-                               native_session="source-chat", reply_speech="Private final reply")
+                               native_session="source-chat", reply_speech="Private final reply",
+                               reply_preview=interactions.ReplyPreview("Private prompt excerpt", "Private answer excerpt"))
         questions.load.return_value = json.loads(json.dumps(questions.save.call_args.args[0]))
         notifications.load.return_value = json.loads(json.dumps(notifications.save.call_args.args[0]))
-        self.assertNotIn("Private final reply", json.dumps(notifications.load.return_value))
+        for text in ("Private final reply", "Private prompt excerpt", "Private answer excerpt"):
+            self.assertNotIn(text, json.dumps(notifications.load.return_value))
+            self.assertNotIn(text, json.dumps(questions.load.return_value))
         self.now = 10000.0
         restored = interactions.InteractionStore(lambda: self.now, storage=questions, notification_storage=notifications,
                                                  owner_id="b" * 32)
+        self.assertIsNone(restored._tickets[notice["request_id"]].reply_preview)
         self.assertEqual(restored._tickets[notice["request_id"]].payload.origin_title, payload.origin_title)
         self.assertEqual(restored._tickets[question["request_id"]].payload.origin_title, "Known question origin")
         self.assertEqual(restored._tickets[question["request_id"]].state, "unavailable")
-        self.assertEqual(restored.snapshot(self.device, association)[0], notice["request_id"])
+        self.assertEqual(restored.snapshot(self.device, association)[0], interactions.ZERO_TICKET)
+        self.assertEqual(restored.snapshot(self.device, association, selection_request_id=notice["request_id"])[0],
+                         notice["request_id"])
         self.assertIsNone(restored.reply_speech(self.device, association, notice["request_id"]))
         restored.acknowledge_notice(self.device, notice["request_id"], association)
         self.assertEqual(notifications.save.call_args.args[0]["notifications"], [])
@@ -2615,11 +3397,14 @@ class InteractionTests(unittest.TestCase):
         association = "a" * 64
         payload = interactions.EventPayload(interactions.EventKind.REPLY_READY, "", "Chat waiting", "Read the reply",
                                               origin_title="Original chat")
+        preview = interactions.ReplyPreview("Private question", "Private answer")
         notice = self.store.enqueue(self.device, payload, "LAN", association_id=association,
-                                    native_session="source-chat", reply_speech="Private final reply")
-        self.store.snapshot(self.device, association)
+                                    native_session="source-chat", reply_speech="Private final reply", reply_preview=preview)
+        self.store.snapshot(self.device, association, selection_request_id=notice["request_id"])
         self.assertIsNotNone(self.store.reply_speech(self.device, association, notice["request_id"]))
+        self.assertEqual(self.store.reply_preview(self.device, association, notice["request_id"]), preview)
         self.now += 3600.0
+        self.assertIsNone(self.store.reply_preview(self.device, association, notice["request_id"]))
         self.assertIsNone(self.store.reply_speech(self.device, association, notice["request_id"]))
         self.assertEqual(self.store.poll(notice["request_id"], notice["capability"])["state"], "pending")
         self.assertEqual(self.store._tickets[notice["request_id"]].payload.origin_title, "Original chat")

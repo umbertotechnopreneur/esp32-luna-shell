@@ -57,15 +57,37 @@ require the PC. A touch acquired before a row changes must never confirm the
 replacement row. Source unavailability must not hide the other source's
 retained history.
 
-The current merged list places retained local records first, newest first,
+An actionable question may interrupt a counter or the activity you are reading.
+The introduction identifies its originating project and chat before the choices appear.
+Other questions wait for the current exchange. Informational events remain in their
+chat or in **Other notices**. Opening a chat is independent of **Follow**, which
+retains that feed on this Cody across visits and disconnections.
+
+```mermaid
+flowchart LR
+  View["Current page"] -->|Question arrives| Intro["New question (?)"]
+  Intro -->|Automatically| Choices["Question and choices"]
+  Choices -->|Tap choice| Review["Review full reply"]
+  Review -->|Send reply| Wait["Sending reply"]
+  Wait -->|Recipient confirms| Delivered["Reply received"]
+  Delivered -->|Automatically| Resume["Same page and position"]
+  View -->|Open Notifications| Feed["Followed chat or active chats picker"]
+  Feed -->|Select a chat or notice| Detail["Chat activity or chosen event"]
+```
+
+Opening an unread item from history uses the same question or notification screen.
+**Got it** marks that exact message as read. **Back** returns to the original
+list position with its read state preserved. Reopening a read local item shows
+its **Read** status.
+
+The history list places retained local records first, newest first,
 followed by the broker's remote ordering. Read local records remain in that
 section until replaced or restarted. Remote requests retain the broker's own
 question priority within its section. A remote page being fetched is labelled
 as updating; rows from another page are not substituted into its positions.
 
-Banner display, sound playback and read state are separate. A producer may
-announce a new notification once through the existing audio owner. Reading,
-scrolling, reopening and marking history read do not replay that sound.
+Routine Codex events are silent. Questions have a separate attention cue, subject
+to sound preferences. Opening or scrolling the event history does not mark it read.
 
 WhatsApp currently publishes type `Message`, source `WhatsApp` and title
 `New message`. Its notification-only protocol API exposes neither sender nor

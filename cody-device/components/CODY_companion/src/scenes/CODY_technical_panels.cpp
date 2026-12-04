@@ -265,23 +265,6 @@ esp_err_t prepare_centered_line(const CODY2D::MonoFont &font, const char *text,
         static_cast<int16_t>(top)}, color, line);
 }
 
-// numerator: Original used context count; never replaced by a saturated count.
-// denominator: Positive coherent capacity.
-// scale: Small bounded display scale, at most the native bar width.
-uint16_t scaled_usage(uint64_t numerator, uint64_t denominator, uint16_t scale)
-{
-    if (numerator >= denominator) { return scale; }
-    uint16_t result = 0;
-    // Ceil(capacity*p/scale) avoids multiplying a 64-bit token count by the scale.
-    for (uint16_t pixel = 1; pixel <= scale; ++pixel) {
-        const uint64_t threshold = denominator / scale * pixel +
-            ((denominator % scale) * pixel + scale - 1U) / scale;
-        if (numerator < threshold) { break; }
-        result = pixel;
-    }
-    return result;
-}
-
 // inputs: Coherent lifecycle projection, with elapsed available only for a genuine start.
 // presentation: Stable captions and indeterminate accent owner.
 void format_compaction(const PanelInputs &inputs, PanelPresentation &presentation)
@@ -339,6 +322,23 @@ uint64_t age_with_receipt(uint64_t age, uint64_t local_age)
     return age + local_age;
 }
 } // namespace
+
+// numerator: Measured used or remaining tokens from this window.
+// denominator: Positive coherent capacity.
+// scale: Small bounded display scale, at most the native bar width.
+uint16_t scale_context_count(uint64_t numerator, uint64_t denominator, uint16_t scale)
+{
+    if (numerator >= denominator) { return scale; }
+    uint16_t result = 0;
+    // Ceil(capacity*p/scale) avoids multiplying a 64-bit token count by the scale.
+    for (uint16_t pixel = 1; pixel <= scale; ++pixel) {
+        const uint64_t threshold = denominator / scale * pixel +
+            ((denominator % scale) * pixel + scale - 1U) / scale;
+        if (numerator < threshold) { break; }
+        result = pixel;
+    }
+    return result;
+}
 
 // current: Stable typed companion view.
 // next: Receives the next page on success.
@@ -485,8 +485,8 @@ esp_err_t prepare_companion_panel(CompanionPanel panel, const PanelInputs &input
         // window headroom before optional reasoning and lifetime totals.
         append_metric(presentation, "Last call", inputs.used);
         if (measured) {
-            const uint16_t percent = scaled_usage(inputs.used.value, inputs.capacity.value, 100);
-            presentation.bar_pixels = scaled_usage(inputs.used.value, inputs.capacity.value, kBarWidth);
+            const uint16_t percent = scale_context_count(inputs.used.value, inputs.capacity.value, 100);
+            presentation.bar_pixels = scale_context_count(inputs.used.value, inputs.capacity.value, kBarWidth);
             presentation.bar_color = percent >= 90 ? kRed : percent >= 70 ? kAmber : kCyan;
             presentation.context_bar_visible = true;
             if (presentation.line_count >= detail_capacity(presentation)) {

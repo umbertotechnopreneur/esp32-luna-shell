@@ -49,12 +49,20 @@ class AnimationRequests:
                     or not 0 <= time.monotonic() - peer.observed_at <= self._protocol.LIVENESS_TIMEOUT_SECONDS
                     or not hmac.compare_digest(self._protocol.make_proof(peer.key, "anim-cap", *(fields[name] for name in names)), fields["proof"])):
                 raise ValueError("ANIMCAP authentication failed")
+        self.register_confirmed(fields["device"], peer)
+
+    # device: Device identity whose capability was authenticated by the caller.
+    # peer: Confirmed event peer for that heartbeat, passed without the event lock held.
+    def register_confirmed(self, device: str, peer: Any) -> None:
+        with self._condition:
+            if self._owner._event_peers.get(device) is not peer:
+                return
             self._used = {device: nonce for device, nonce in self._used.items()
                           if device in self._owner._event_peers}
             self._peers = {device: current for device, current in self._peers.items()
                            if device in self._owner._event_peers}
-            if self._used.get(fields["device"]) != fields["nonce"]:
-                self._peers[fields["device"]] = peer
+            if self._used.get(device) != peer.nonce:
+                self._peers[device] = peer
                 self._condition.notify_all()
 
     # scene: Stable identifier for an animation in the firmware catalog.

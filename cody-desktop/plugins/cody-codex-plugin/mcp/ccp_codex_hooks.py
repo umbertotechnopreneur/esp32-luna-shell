@@ -18,9 +18,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import re
+import unicodedata
 from typing import Any
 
 from ccp_studio_command import (COMMAND_LABELS, SHELL_TOOLS, is_public_command_line,
@@ -50,6 +51,62 @@ EVENTS = frozenset(event.value for event in HookEvent)
 OPAQUE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 QUESTION_REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 QUESTION_TOOL_NAME = "mcp__ccp__ccp_ask_question"
+PREVIEW_LIMIT = 128
+# The display uses printable ASCII. Preserve common punctuation and transliterate Latin accents.
+_PREVIEW_PUNCTUATION = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "..."})
+
+
+_INLINE_CODE = re.compile(r"(?<![\\\x60])\x60(?!\x60)([^\x60\r\n]+?)(?<!\\)\x60(?!\x60)")
+_BOLD = re.compile(r"(?<![\\*])\*\*(?![\s*])(.+?)(?<![\s\\*])\*\*(?!\*)", re.DOTALL)
+
+
+# text: Bounded original text. Keep unpaired delimiters, escaping and code-span contents literal.
+def _plain_display_text(text: str) -> str:
+    visible = list(text)
+    outside_code = list(text)
+    for span in _INLINE_CODE.finditer(text):
+        start, end = span.span()
+        visible[start] = visible[end - 1] = ""
+        outside_code[start:end] = "x" * (end - start)
+    for span in _BOLD.finditer("".join(outside_code)):
+        start, end = span.span()
+        visible[start] = visible[start + 1] = visible[end - 2] = visible[end - 1] = ""
+    return "".join(visible)
+
+
+# value: Plain public user prompt or final assistant text explicitly supplied by its native hook.
+# Returns a single printable display line and whether further original text was omitted.
+def display_excerpt(value: Any) -> tuple[str, bool]:
+    if not isinstance(value, str) or not value:
+        return "", False
+    sample = value[:2048]
+    display = []
+    plain = _plain_display_text(sample)
+    for character in unicodedata.normalize("NFKD", plain.translate(_PREVIEW_PUNCTUATION)):
+        if unicodedata.combining(character):
+            continue
+        if character.isspace():
+            if display and display[-1] != " ":
+                display.append(" ")
+        elif character.isprintable():
+            display.append(character if character.isascii() else "?")
+    text = "".join(display).strip()
+    end = PREVIEW_LIMIT
+    if len(text) > end and text[end] != " " and text[end - 1] != " ":
+        boundary = text.rfind(" ", 0, end)
+        if boundary > 0:
+            end = boundary
+    return text[:end].rstrip(), bool(text) and (len(text) > PREVIEW_LIMIT or len(sample) < len(value))
+
+
+@dataclass(frozen=True, repr=False)
+class ReplyPreview:
+    prompt: str
+    answer: str
+    prompt_truncated: bool = False
+    answer_truncated: bool = False
+
+
 COMMON_FIELDS = ("hook_event_name", "session_id", "cwd", "turn_id", "model", "transcript_path")
 EVENT_FIELDS = {
     HookEvent.SESSION_START: ("source",),
@@ -79,6 +136,8 @@ class CodexHook:
     stop_hook_active: bool | None
     question_request_id: str = ""
     command_label: str = ""
+    preview_text: str = field(default="", repr=False)
+    preview_truncated: bool = False
 
 
 # value: Caller-supplied stable identity, never a storage index or display name.
@@ -139,6 +198,11 @@ def hook_metadata(payload: Any) -> dict[str, Any]:
     if event in {HookEvent.SESSION_START, HookEvent.SESSION_END}:
         fields = tuple(field for field in fields if field != "turn_id")
     metadata = {field: payload[field] for field in fields if field in payload}
+    if event in {HookEvent.PROMPT, HookEvent.STOP} and payload.get("agent_id") is None:
+        name = "prompt" if event is HookEvent.PROMPT else "last_assistant_message"
+        text, truncated = display_excerpt(payload.get(name))
+        if text:
+            metadata.update(preview_text=text, preview_truncated=truncated)
     if event is HookEvent.TOOL_START:
         tool = payload.get("tool_name")
         tool_input = payload.get("tool_input")
@@ -242,6 +306,12 @@ def decode_hook(payload: dict[str, Any], now_ns: int) -> CodexHook:
         command_label = label
         kind = ToolKind.COMMAND
 
+    preview = payload.get("preview_text", "")
+    truncated = payload.get("preview_truncated", False)
+    if (not isinstance(preview, str) or len(preview) > PREVIEW_LIMIT or type(truncated) is not bool
+            or any(not 32 <= ord(c) <= 126 for c in preview) or (truncated and not preview)
+            or (preview and event not in {HookEvent.PROMPT, HookEvent.STOP})):
+        raise ValueError("Invalid native reply display excerpt")
     return CodexHook(event, session_id, cwd, branch, emitted_ns, turn_id, model,
                      locator, trigger, tool_id, tool_name, kind,
-                     session_source, stop_hook_active, question_request_id, command_label)
+                     session_source, stop_hook_active, question_request_id, command_label, preview, truncated)

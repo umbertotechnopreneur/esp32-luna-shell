@@ -10,11 +10,12 @@ import re
 import secrets
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from ccp_codex_hooks import CodexHook, HookEvent, ToolKind, require_id
 from ccp_state_storage import RegistryStorage, RegistryStorageError
 from ccp_tool_labels import tool_display_label
+from ccp_repository import checkout_leaf
 
 if TYPE_CHECKING:
     from ccp_interactions import InteractionStore, QuestionProjection
@@ -65,6 +66,8 @@ HISTORICAL_EVENTS = frozenset({
 })
 
 Key = tuple[str, str]
+# Only an explicitly archived chat may reopen after a fresh prompt and a native unarchive.
+Retired = dict[Key, tuple[str, int] | None]
 Recipient = tuple[str, str]
 
 
@@ -102,6 +105,9 @@ class Record:
     created_ns: int = 0
     created_epoch: str = ""
     audience: Recipient | None = None
+    # Derived on the PC. Only one retained call in each group owns a visible row.
+    activity_key: str = ""
+    activity_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,8 +175,10 @@ class StateRegistry:
 
     # storage: Optional exclusive broker checkpoint owner. In-memory clients omit it.
     # owner_id: Retained PC ID that must match any durable registry contents.
+    # archive_reader: Optional native index reader for a bounded list of exact observed chats.
     # Raises RegistryStorageError for invalid or inaccessible retained state.
-    def __init__(self, storage: RegistryStorage | None = None, owner_id: str | None = None) -> None:
+    def __init__(self, storage: RegistryStorage | None = None, owner_id: str | None = None, *,
+                 archive_reader: Callable[[tuple[str, ...]], dict[str, bool]] | None = None) -> None:
         self._lock = threading.Lock()
         self._epoch = hex64(secrets.randbits(64) or 1)
         self._started_ns = time.monotonic_ns()
@@ -178,13 +186,16 @@ class StateRegistry:
         self._storage = storage
         self._questions: InteractionStore | None = None
         self._owner_id = owner_id
+        self._archive_reader = archive_reader
         self._storage_failure: RegistryRejection | None = None
-        self._retired: dict[Key, None] = {}
+        self._retired: Retired = {}
         self._records: dict[Key, Record] = {}
         self._journal: deque[JournalEntry] = deque()
         self._journal_bytes = 0
         self._tombstones: dict[Key, int] = {}
         self._unobserved_capacity: dict[str, RegistryRejection] = {}
+        # Persist partial coverage, but only repeat an admission error for its affected generation.
+        self._capacity_failure: tuple[int, RegistryRejection] | None = None
         if storage is not None:
             if owner_id is None:
                 raise RegistryStorageError("Durable registry requires its retained PC identity")
@@ -226,7 +237,7 @@ class StateRegistry:
     # revision: Exact target revision this generation will publish.
     # retired: Bounded oldest-first native identity tombstones.
     # coverage: Latest omission diagnosis per affected entity kind.
-    def _checkpoint_document(self, records: dict[Key, Record], revision: int, retired: dict[Key, None],
+    def _checkpoint_document(self, records: dict[Key, Record], revision: int, retired: Retired,
                              coverage: dict[str, RegistryRejection]) -> dict[str, Any]:
         # The interaction ledger owns all question persistence, including the
         # recipient binding and exposure. Do not duplicate it in this checkpoint.
@@ -243,7 +254,7 @@ class StateRegistry:
                 [item.identity, item.origin_epoch, item.revision, item.observed_ns, item.provenance]
                 for item in self._referenced(rows).values()
             ],
-            "retired": [list(key) for key in retired],
+            "retired": [list(key) if marker is None else [*key, marker[0]] for key, marker in retired.items()],
             "coverage": [error.pool for error in coverage.values()],
         }
 
@@ -252,7 +263,7 @@ class StateRegistry:
     # retired: Retained terminal identity history for the candidate.
     # coverage: Coverage diagnostics persisted with the same generation.
     # Raises RegistryRejection and latches the storage fault on an ambiguous commit.
-    def _save(self, records: dict[Key, Record], revision: int, retired: dict[Key, None],
+    def _save(self, records: dict[Key, Record], revision: int, retired: Retired,
               coverage: dict[str, RegistryRejection]) -> None:
         if self._storage is None:
             return
@@ -315,16 +326,17 @@ class StateRegistry:
         if origin is None:
             raise ValueError("Checkpoint fact does not resolve to its evidence")
         value = field["value"]
-        if name in {"title", "display_label"}:
-            limit = 255 if name == "title" else 96
+        if name in {"title", "display_label", "activity_label", "project"}:
+            limit = {"title": 255, "project": 64}.get(name, 96)
             if len(value) > limit or any(not 32 <= ord(character) <= 126 for character in value):
                 raise ValueError("Invalid checkpoint display text")
         elif name == "current_turn":
             self._stored_id(value)
         else:
             allowed = {
-                "lifecycle": ("open", "closed"), "execution": ("running", "stopped", "interrupted"),
+                "lifecycle": ("open", "closed", "archived"), "execution": ("running", "stopped", "interrupted"),
                 "category": ("command", "file_edit"), "state": ("running", "returned"),
+                "compaction": ("auto", "manual"),
             }
             if value not in allowed.get(name, ()):
                 raise ValueError("Unsupported checkpoint fact value")
@@ -350,6 +362,9 @@ class StateRegistry:
             "tool_call": (3, ("turn", "definition"), ("executing_agent", "state", "outcome")),
         }
         native_count, attributes, facts = layout[kind]
+        optional = {"chat": "project", "turn": "compaction", "tool_call": "activity_label"}.get(kind)
+        if optional in row:
+            facts = (*facts, optional)
         if len(native) != native_count or set(row) != {"type", "id", *attributes, *facts}:
             raise ValueError("Invalid checkpoint record fields")
         if kind == "tool_definition":
@@ -431,15 +446,21 @@ class StateRegistry:
             retired_rows = document["retired"]
             if not isinstance(retired_rows, list) or len(retired_rows) > SOURCE_LIMITS["tombstones"]:
                 raise ValueError("Invalid checkpoint tombstone table")
-            retired: dict[Key, None] = {}
+            retired: Retired = {}
             for row in retired_rows:
-                if (not isinstance(row, list) or len(row) != 2
+                if (not isinstance(row, list) or len(row) not in (2, 3)
                         or row[0] not in ("chat", "turn", "tool_definition", "tool_call")):
                     raise ValueError("Invalid checkpoint tombstone")
                 key = (row[0], self._stored_id(row[1]))
                 if key in records or key in retired:
                     raise ValueError("Checkpoint tombstone conflicts with a retained identity")
-                retired[key] = None
+                marker = None
+                if len(row) == 3:
+                    native_chat = require_id(row[2], "Archived chat identity")
+                    if key != key_for("chat", (native_chat,)):
+                        raise ValueError("Archived chat identity does not match its tombstone")
+                    marker = (native_chat, self._started_ns)
+                retired[key] = marker
 
             pools = document["coverage"]
             if not isinstance(pools, list) or len(pools) > len(POOL_KIND):
@@ -462,6 +483,7 @@ class StateRegistry:
         while self._epoch in prior_clocks:
             self._epoch = hex64(secrets.randbits(64) or 1)
         self._revision = revision
+        self._group_chat_activity(records)
         self._records = records
         self._retired = retired
         self._unobserved_capacity = coverage
@@ -534,7 +556,7 @@ class StateRegistry:
         if len(chats) < SOURCE_LIMITS["chats"]:
             return
         candidates = sorted((fact_at(row, "lifecycle").observation.revision, key)
-                            for key, row in chats if fact_at(row, "lifecycle").value == "closed")
+                            for key, row in chats if fact_at(row, "lifecycle").value in {"closed", "archived"})
         for _, candidate in candidates:
             turns = [(key, row) for key, row in staged.items()
                      if key[0] == "turn" and row.body["chat"] == candidate[1]]
@@ -598,6 +620,8 @@ class StateRegistry:
                 "turn": turn_key[1], "definition": definition_key[1],
                 "executing_agent": Fact(), "outcome": Fact(),
             })
+        if native.command_label and not ended:
+            call = replace(call, body={**call.body, "activity_label": Fact(native.command_label[:96], observed)})
         self._replace(staged, call_key, call, state=Fact("returned" if ended else "running", observed))
         if ended:
             terminal = [(fact_at(row, "state").observation.revision, key)
@@ -605,10 +629,10 @@ class StateRegistry:
                         if key[0] == "tool_call" and fact_at(row, "state").value == "returned"]
             if len(terminal) > SOURCE_LIMITS["terminal_calls"]:
                 del staged[min(terminal)[1]]
-        else:
-            execution = fact_at(turn, "execution")
-            if newer(execution, observed):
-                self._replace(staged, turn_key, turn, execution=Fact("running", observed))
+        execution = fact_at(turn, "execution")
+        # A native completion qualifies ongoing work but must not reopen a stopped turn.
+        if (not ended or execution.value == "running") and newer(execution, observed):
+            self._replace(staged, turn_key, turn, execution=Fact("running", observed))
 
     # staged: Candidate generation.
     # native: Exact native hook envelope, used only for supported domain transitions.
@@ -617,8 +641,12 @@ class StateRegistry:
     def _apply(self, staged: dict[Key, Record], native: CodexHook, observed: Observation) -> None:
         chat_id = (native.session_id,)
         chat_key = key_for("chat", chat_id)
-        chat = self._lookup(staged, chat_key, chat_id)
         event = native.event
+        marker = self._retired.get(chat_key)
+        reopen = (marker is not None and event is HookEvent.PROMPT and native.session_id == marker[0]
+                  and native.emitted_ns > marker[1] and self._archive_reader is not None
+                  and self._archive_reader(chat_id).get(native.session_id) is False)
+        chat = None if reopen else self._lookup(staged, chat_key, chat_id)
         if chat is None:
             if event not in {HookEvent.SESSION_START, HookEvent.PROMPT}:
                 raise RegistryRejection("missing_reference", "Hook has no admitted native chat")
@@ -626,6 +654,13 @@ class StateRegistry:
             chat = Record(chat_id, {"title": Fact(), "lifecycle": Fact("open", observed),
                                     "current_turn": Fact()})
             staged[chat_key] = chat
+
+        project = checkout_leaf(native.cwd)
+        if (project and len(project) <= 64 and all(32 <= ord(char) <= 126 for char in project)
+                and (chat.body.get("project", Fact()).value != project)
+                and newer(chat.body.get("project", Fact()), observed)):
+            self._replace(staged, chat_key, chat, project=Fact(project, observed))
+            chat = staged[chat_key]
 
         if event in {HookEvent.SESSION_START, HookEvent.SESSION_END, HookEvent.PROMPT}:
             lifecycle = fact_at(chat, "lifecycle")
@@ -642,12 +677,16 @@ class StateRegistry:
             self._apply_tool(staged, native, observed)
             return
 
-        if event not in {HookEvent.PROMPT, HookEvent.STOP, HookEvent.INTERRUPT}:
+        if event not in {HookEvent.PROMPT, HookEvent.STOP, HookEvent.INTERRUPT, HookEvent.COMPACT_END}:
             return
         turn_id = (native.session_id, native.turn_id)
         turn_key = key_for("turn", turn_id)
         turn = self._lookup(staged, turn_key, turn_id)
         current = fact_at(chat, "current_turn")
+        if event is HookEvent.COMPACT_END:
+            if turn is not None and newer(turn.body.get("compaction", Fact()), observed):
+                self._replace(staged, turn_key, turn, compaction=Fact(native.compaction_trigger, observed))
+            return
         if event is HookEvent.PROMPT:
             if turn is None:
                 becomes_current = newer(current, observed)
@@ -681,6 +720,42 @@ class StateRegistry:
         identity = token("observation", (self._epoch, hex64(revision)))
         return Observation(identity, self._epoch, revision, observed_ns, provenance)
 
+    # native: Genuine hook for the live chat that could not acquire a source slot.
+    # Returns true only after durably publishing authoritative archive evidence for a reclaimable chat.
+    def _reconcile_archives(self, native: CodexHook) -> bool:
+        if self._archive_reader is None or native.event not in {HookEvent.PROMPT, HookEvent.SESSION_START}:
+            return False
+        candidates = {}
+        for key, row in self._records.items():
+            if key[0] != "chat" or row.native_id == (native.session_id,) or fact_at(row, "lifecycle").value != "open":
+                continue
+            turns = [(turn_key, turn) for turn_key, turn in self._records.items()
+                     if turn_key[0] == "turn" and turn.body["chat"] == key[1]]
+            if all(self._evictable_turn(self._records, turn_key, turn) for turn_key, turn in turns):
+                candidates[row.native_id[0]] = (key, row)
+        archived = self._archive_reader(tuple(candidates)) if candidates else {}
+        staged = self._records.copy()
+        observation = self._new_observation(time.monotonic_ns(), "native_read")
+        for session, (key, row) in candidates.items():
+            if archived.get(session) is True:
+                self._replace(staged, key, row, lifecycle=Fact("archived", observation))
+        # Publish closure in its own revision before removing it from the retained history.
+        return self._commit(staged)
+
+    # native: One validated hook. Retry allocation once after a positive archive reconciliation.
+    # Raises RegistryRejection when capacity still cannot be reclaimed or persistence fails.
+    def _stage_hook(self, native: CodexHook) -> dict[Key, Record]:
+        staged = self._records.copy()
+        try:
+            self._apply(staged, native, self._new_observation(native.emitted_ns, "native_event"))
+        except RegistryRejection as error:
+            if (error.code != "capacity_exceeded" or error.pool != "chats"
+                    or not self._reconcile_archives(native)):
+                raise
+            staged = self._records.copy()
+            self._apply(staged, native, self._new_observation(native.emitted_ns, "native_event"))
+        return staged
+
     # native: Allowlisted, validated metadata from one documented command hook.
     # Raises RegistryRejection when a source transition fails atomically.
     def observe(self, native: CodexHook) -> bool:
@@ -690,9 +765,8 @@ class StateRegistry:
             if (self._storage is not None and native.emitted_ns < self._started_ns
                     and native.event not in {HookEvent.SESSION_START, HookEvent.PROMPT}):
                 raise RegistryRejection("invalid_transition", "Hook predates this durable broker epoch")
-            staged = self._records.copy()
             try:
-                self._apply(staged, native, self._new_observation(native.emitted_ns, "native_event"))
+                staged = self._stage_hook(native)
             except RegistryRejection as error:
                 if error.code == "capacity_exceeded" and error.pool in POOL_KIND:
                     kind = POOL_KIND[error.pool]
@@ -701,6 +775,7 @@ class StateRegistry:
                         coverage = {**self._unobserved_capacity, kind: error}
                         self._save(self._records, self._revision, self._retired, coverage)
                         self._unobserved_capacity = coverage
+                    self._capacity_failure = (self._revision, error)
                 raise
             return self._commit(staged)
 
@@ -765,9 +840,30 @@ class StateRegistry:
             "provenance": observed.provenance, "error": None,
         }
 
+    # staged: One complete registry generation. Keep the newest observed call for each
+    # native turn/operation visible, with the exact count of distinct retained invocations.
+    def _group_chat_activity(self, staged: dict[Key, Record]) -> None:
+        groups: dict[tuple[str, str], list[tuple[Key, Record]]] = {}
+        for key, row in staged.items():
+            if key[0] == "tool_call":
+                groups.setdefault((row.body["turn"], row.body["definition"]), []).append((key, row))
+        for identity, calls in groups.items():
+            def order(item: tuple[Key, Record]) -> tuple[bool, int, Key]:
+                evidence = fact_at(item[1], "state").observation
+                return evidence.origin_epoch == self._epoch, evidence.observed_ns, item[0]
+
+            latest = max(calls, key=order)[0]
+            group_anchor = token("chat-activity-call", identity)
+            for key, row in calls:
+                anchor = group_anchor if key == latest else ""
+                count = len(calls) if anchor else 0
+                if (row.activity_key, row.activity_count) != (anchor, count):
+                    staged[key] = replace(row, activity_key=anchor, activity_count=count)
+
     # staged: Coherent candidate generation. Caller holds _lock.
     def _commit(self, staged: dict[Key, Record]) -> bool:
         previous = self._records
+        self._group_chat_activity(staged)
         upserts = [(key, row) for key, row in staged.items() if previous.get(key) != row]
         removed = tuple(key for key in previous if key not in staged)
         if not upserts and not removed:
@@ -788,7 +884,15 @@ class StateRegistry:
         }, ensure_ascii=True, separators=(",", ":")))
         entry = JournalEntry(revision, before, removed, charge)
         durable_removed = tuple(key for key in removed if previous[key].audience is None)
-        retired = {**self._retired, **dict.fromkeys(durable_removed)}
+        retired = {key: marker for key, marker in self._retired.items() if key not in staged}
+        for key in durable_removed:
+            row = previous[key]
+            marker = None
+            if key[0] == "chat" and fact_at(row, "lifecycle").value == "archived":
+                archived = fact_at(row, "lifecycle").observation
+                observed_ns = archived.observed_ns if archived.origin_epoch == self._epoch else self._started_ns
+                marker = (row.native_id[0], observed_ns)
+            retired[key] = marker
         while len(retired) > SOURCE_LIMITS["tombstones"]:
             del retired[next(iter(retired))]
         if self._storage is None:
@@ -912,7 +1016,9 @@ class StateRegistry:
             else:
                 sizes[POOL_KIND_BY_KIND[kind]] += 1
             if kind == "chat":
-                text_bytes += len(fact_at(row, "title").value or "")
+                text_bytes += len(fact_at(row, "title").value or "") + len(row.body.get("project", Fact()).value or "")
+            if kind == "tool_call":
+                text_bytes += len(row.body.get("activity_label", Fact()).value or "")
             if kind == "tool_definition":
                 text_bytes += len(row.body["original_name"]) + len(fact_at(row, "display_label").value or "")
         sizes["evidence"] = len(self._referenced(rows))
@@ -936,7 +1042,7 @@ class StateRegistry:
     # limits: Exact negotiated schema pool limits.
     # recipient: Authenticated device and active-key digest on a question-enabled session.
     def respond(self, pc_id: str, request: dict[str, Any], limits: dict[str, int],
-                *, recipient: Recipient | None = None) -> dict[str, Any]:
+                *, recipient: Recipient | None = None, chat_activity: bool = False) -> dict[str, Any]:
         request_id = request["request_id"]
         binding = self.binding(pc_id, questions=recipient is not None)
         source_id = binding["source_id"]
@@ -960,8 +1066,8 @@ class StateRegistry:
             if base > revision:
                 return self._error(request_id, RegistryRejection("revision_conflict", "Request revision is newer than the source"))
             if not snapshot and base == revision:
-                if self._unobserved_capacity:
-                    return self._error(request_id, next(reversed(self._unobserved_capacity.values())))
+                if self._capacity_failure is not None and self._capacity_failure[0] == revision:
+                    return self._error(request_id, self._capacity_failure[1])
                 return {**envelope, "kind": "no_change"}
             removed: list[Key] = []
             try:
@@ -972,10 +1078,21 @@ class StateRegistry:
                                and (before.audience is None or before.audience == recipient)
                                and key not in generation]
                 else:
-                    generation = self._records
+                    # A different broker epoch has revision zero on the receiver, even
+                    # when it retains rows from our source under the previous epoch.
+                    if snapshot and base == 0 and request.get("reason") in {"epoch_changed", "reconciliation"}:
+                        revision = self._archive_handoff_revision()
+                    generation = self._generation_at(revision)
                     changed = {}
                 visible = {key: row for key, row in generation.items()
                            if row.audience is None or row.audience == recipient}
+                # Capacity, wire fields and referenced evidence must all describe
+                # the same negotiated profile, including on a classic peer.
+                if not chat_activity:
+                    hidden = {"project", "compaction", "activity_label"}
+                    visible = {key: replace(row, body={name: field for name, field in row.body.items()
+                                                      if name not in hidden})
+                               for key, row in visible.items()}
                 rows = list(visible.items())
                 self._check_limits(rows, limits)
             except RegistryRejection as error:
@@ -1001,7 +1118,14 @@ class StateRegistry:
                 state = "partial" if partial else ("complete" if supported else "unsupported")
                 coverage.append({"kind": kind, "state": state, "admitted": counts[kind],
                                  "omitted": None if partial else 0})
-            records = [record_wire(key, row) for key, row in upserts]
+            records = []
+            for key, row in upserts:
+                wire = record_wire(key, row)
+                if chat_activity and row.activity_key:
+                    wire.update(activity_key=row.activity_key, activity_count=row.activity_count)
+                elif chat_activity and key[0] == "turn" and "compaction" in row.body:
+                    wire["activity_key"] = token("chat-activity-compaction", row.native_id)
+                records.append(wire)
             if snapshot:
                 records.insert(0, {
                     "type": "source", "id": source_id, "provider": PROVIDER,
@@ -1019,6 +1143,21 @@ class StateRegistry:
                 "cue_watermark": ZERO, "cues": [],
             }
 
+    # Caller holds _lock. A prior-epoch receiver must see a native archive
+    # observation before its previously open chat disappears from this source.
+    # Return the latest state directly when no such removal is in the bounded journal.
+    def _archive_handoff_revision(self) -> int:
+        for entry in self._journal:
+            for key in entry.removed:
+                if key[0] != "chat":
+                    continue
+                lifecycle = fact_at(entry.before[key], "lifecycle")
+                observed = lifecycle.observation
+                if (lifecycle.value == "archived" and observed is not None
+                        and observed.origin_epoch == self._epoch and observed.provenance == "native_read"):
+                    return entry.revision - 1
+        return self._revision
+
     # base: Receiver's exact committed revision. Caller holds _lock.
     def _can_replay(self, base: int) -> bool:
         return base == self._revision or bool(
@@ -1033,7 +1172,7 @@ class StateRegistry:
         if key[0] == "turn":
             return fact_at(row, "execution").value not in {"stopped", "interrupted"}
         if key[0] == "chat":
-            return fact_at(row, "lifecycle").value != "closed"
+            return fact_at(row, "lifecycle").value not in {"closed", "archived"}
         if key[0] == "question":
             return fact_at(row, "state").value == "open"
         if key[0] == "answer_attempt":

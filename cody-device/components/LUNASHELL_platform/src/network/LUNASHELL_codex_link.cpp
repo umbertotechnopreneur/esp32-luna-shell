@@ -144,11 +144,25 @@ char s_activation_pc_id[33]{};
 char s_activation_nonce[33]{};
 int64_t s_activation_replay_until_us = 0;
 uint8_t s_find_nonce[16]{};
+bool s_find_profile = true;
 char s_find_selected_request_id[33]{};
+char s_manual_event_id[33]{};
+char s_park_request_id[33]{};
+char s_find_park_request_id[33]{};
 int64_t s_next_find_at_us = 0;
 int64_t s_last_ready_at_us = 0;
 // Diagnostic count under s_mutex; a successful send only means the local socket accepted FIND.
 uint32_t s_finds_since_ready = 0;
+uint32_t s_find_retries_sent = 0, s_find_ready_after_retry = 0;
+LUNASHELL::codex_presence::FindExchange s_find_exchange{};
+struct FindRetryPacket {
+    char wire[kMaximumDatagramBytes + 1]{};
+    in_addr destination{};
+    char station_ip[16]{};
+    uint32_t attempt = 0;
+    bool candidate = false;
+};
+EXT_RAM_BSS_ATTR FindRetryPacket s_find_retry{};
 bool s_activity_received_for_nonce = false;
 bool s_technical_received_for_nonce = false;
 // A duplicate may be acknowledged only for the exact authenticated publication.
@@ -161,6 +175,11 @@ WeeklyLimitExchange s_weekly_limit_exchange = WeeklyLimitExchange::Idle;
 VoucherExchange s_voucher_exchange = VoucherExchange::Idle;
 AllowanceCapability s_allowance_capability = AllowanceCapability::Subscription;
 bool s_account_received_for_nonce = false;
+char s_published_allowance_proof[65]{};
+char s_published_account_proof[65]{};
+char s_published_voucher_proof[65]{};
+int64_t s_allowance_requested_at_us = 0;
+int64_t s_vouchers_requested_at_us = 0;
 LUNASHELL::CodexAccountSnapshot s_account_candidate{};
 LUNASHELL::CodexVoucherSnapshot s_voucher_candidate{};
 // Serialized network-owner projection; large metadata never enters nested task frames.
@@ -185,6 +204,7 @@ char s_ready_nonce[33]{};
 LUNASHELL::CodexEventSnapshot s_event_snapshot{};
 LUNASHELL::CodexEventPayload s_event_candidate{};
 EXT_RAM_BSS_ATTR LUNASHELL::CodexEncryptedReply s_event_encrypted_reply{};
+EXT_RAM_BSS_ATTR LUNASHELL::CodexEncryptedPreview s_event_encrypted_preview{};
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
 EXT_RAM_BSS_ATTR LUNASHELL::CodyOptionsObservation s_find_speech_options{};
 #endif
@@ -356,6 +376,19 @@ void wipe(void *bytes, size_t size)
     volatile uint8_t *cursor = static_cast<volatile uint8_t *>(bytes);
     while (size-- != 0) {
         *cursor++ = 0;
+    }
+}
+
+// event: Exclusive worker candidate, retired snapshot or rollback scratch.
+// Exception: None. The speaker opt-out path separately preserves current display excerpts.
+void wipePrivateReply(LUNASHELL::CodexEventPayload &event)
+{
+    wipe(event.reply_speech, sizeof(event.reply_speech));
+    event.reply_segment_index = 0;
+    event.reply_segment_count = 0;
+    if (event.has_reply_preview) {
+        wipe(&event.private_preview, sizeof(event.private_preview));
+        event.has_reply_preview = false;
     }
 }
 
@@ -849,6 +882,9 @@ esp_err_t invalidateInboxLocked(bool clear)
     if (clear) {
         s_inbox_observation = {};
         s_inbox_candidate = {};
+        s_manual_event_id[0] = '\0';
+        s_park_request_id[0] = '\0';
+        s_find_park_request_id[0] = '\0';
         s_inbox_offset = 0;
         std::memset(s_inbox_dismiss, '0', 32);
     } else {
@@ -860,6 +896,10 @@ esp_err_t invalidateInboxLocked(bool clear)
     s_inbox_requested = false;
     return LUNASHELL::DeviceSnapshotService::instance().reportCodexInbox(s_inbox_observation);
 }
+
+// No parameters: commits the event owner's current state to canonical consumers under s_mutex.
+// Exception: Returns the original publication error and retains pending publication for retry.
+esp_err_t publishEventLocked();
 
 // No parameters: caller holds s_mutex after an authenticated CONFIRM or candidate READY.
 // Exception: Partial persistence stays an error and keeps recovery state available.
@@ -874,13 +914,22 @@ esp_err_t commitCandidateLocked()
     esp_err_t error = ESP_OK;
     if (s_link_present) {
         // Retire the old pairing's saved telemetry before a replacement can be published.
-        error = eraseLinkRecord(LUNASHELL::codex_saved::kCheckpointKey);
+        error = eraseLinkRecord(LUNASHELL::codex_saved::kPreviousCheckpointKey);
+        if (error == ESP_OK) error = eraseLinkRecord(LUNASHELL::codex_saved::kCheckpointKey);
         if (error == ESP_OK) LUNASHELL::codex_saved::reset_after_erase();
     }
     if (error == ESP_OK) {
         error = LUNASHELL::codex_state_saved::erase();
         if (error == ESP_OK) error = LUNASHELL::codex_recovery::erase();
         if (error != ESP_OK) s_storage_error = error;
+    }
+    if (error == ESP_OK && s_event_snapshot.kind == LUNASHELL::CodexEventKind::ReplyReady) {
+        // Retire the previous peer's ticket before publishing a replacement pairing.
+        wipePrivateReply(s_event_snapshot);
+        s_event_snapshot.state = LUNASHELL::CodexEventState::Cancelled;
+        s_event_snapshot.last_error = ESP_ERR_INVALID_STATE;
+        ++s_event_snapshot.revision;
+        error = publishEventLocked();
     }
     if (error == ESP_OK) error = persistLink(kPairingSetting, s_candidate_link);
     if (error == ESP_OK) {
@@ -1672,9 +1721,49 @@ esp_err_t acceptConfirm(const PairRequest &request, const sockaddr_in &source)
     return error;
 }
 
-// No parameters: commits the event owner's current state to canonical consumers under s_mutex.
-// Exception: Returns the original publication error and retains pending publication for retry.
-esp_err_t publishEventLocked();
+// No parameters: s_mutex protects the peer established by the authenticated READY.
+in_addr findDestinationLocked()
+{
+    in_addr destination{};
+    if (!s_candidate_present && s_link_snapshot.state == State::Connected &&
+        inet_pton(AF_INET, s_link_snapshot.peer_ip_address, &destination) == 1) {
+        return destination;
+    }
+    destination.s_addr = htonl(INADDR_BROADCAST);
+    return destination;
+}
+
+// No parameters. Only the socket worker writes the signed retry packet and its lifetime.
+void retireFind()
+{
+    s_find_exchange = {};
+    wipe(&s_find_retry, sizeof(s_find_retry));
+}
+
+// now: Current monotonic worker time. Reading the radio is needed only once a retry is due.
+void retryFind(int64_t now)
+{
+    if (!s_find_exchange.retry_due(now)) return;
+    s_find_exchange.attempted = true;
+    auto &connectivity = s_ready_connectivity;
+    const auto observed = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(connectivity);
+    std::lock_guard<std::mutex> guard(s_mutex);
+    now = esp_timer_get_time();
+    if (observed != ESP_OK) return; // A busy snapshot alone cannot retire a still-valid READY.
+    if (!wifiOnline(connectivity) || !s_find_exchange.current(now) || now >= s_next_find_at_us ||
+        s_pending != Command::None || (!s_link_present && !s_candidate_present) ||
+        (s_link_snapshot.state != State::Connected && s_link_snapshot.state != State::Discovering) ||
+        s_link_snapshot.attempt_id != s_find_retry.attempt || s_find_retry.candidate != s_candidate_present ||
+        std::strcmp(connectivity.radios.wifi.ip_address, s_find_retry.station_ip) != 0 ||
+        findDestinationLocked().s_addr != s_find_retry.destination.s_addr) {
+        retireFind();
+        return;
+    }
+    if (sendDatagram(s_find_retry.wire, s_find_retry.destination, kPluginPort, "CCP FIND retry") == ESP_OK) {
+        s_find_exchange.retransmitted = true;
+        if (s_find_retries_sent != UINT32_MAX) ++s_find_retries_sent;
+    }
+}
 
 // wifi: Current canonical station identity admitted by the reconnect policy.
 // Exception: Returns missing/retired-state, canonical publication, HMAC, formatting or UDP send failures.
@@ -1702,6 +1791,8 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
     char selected_id[33] = "00000000000000000000000000000000";
     char speech_ack[40] = "-";
     const char *current_state = "none";
+    in_addr destination{};
+    bool profile = false;
     uint8_t link_key[32]{};
     uint8_t nonce[16]{};
     {
@@ -1712,6 +1803,9 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
                      esp_err_to_name(ESP_ERR_INVALID_STATE));
             return ESP_ERR_INVALID_STATE;
         }
+        destination = findDestinationLocked();
+        profile = LUNASHELL::codex_presence::find_profile(
+            s_link_snapshot.state == State::Connected, s_find_profile, s_finds_since_ready);
         std::memcpy(s_link_snapshot.device_id, device_id, sizeof(device_id));
         const auto &record = s_candidate_present ? s_candidate_link : s_persisted_link;
         error = encodeHex(record.pc_id, sizeof(record.pc_id), pc_id, sizeof(pc_id));
@@ -1729,7 +1823,10 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
                 return error;
             }
         }
-        if (s_event_snapshot.kind == LUNASHELL::CodexEventKind::Question &&
+        if (s_park_request_id[0] != '\0') {
+            std::memcpy(current_id, s_park_request_id, sizeof(current_id));
+            current_state = "parked";
+        } else if (s_event_snapshot.kind == LUNASHELL::CodexEventKind::Question &&
             s_event_snapshot.state != LUNASHELL::CodexEventState::None) {
             std::memcpy(current_id, s_event_snapshot.request_id, sizeof(current_id));
             current_state = LUNASHELL::codexEventStateToken(s_event_snapshot.state);
@@ -1762,7 +1859,8 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
         ? std::snprintf(
             proof_input,
             sizeof(proof_input),
-            "find-events-activity-speech-v1|%s|%s|%s|%s|%s|%s|%u|%s",
+            "%s|%s|%s|%s|%s|%s|%s|%u|%s%s",
+            profile ? "find-profile-v2" : "find-events-activity-speech-v1",
             device_id,
             pc_id,
             nonce_hex,
@@ -1770,7 +1868,8 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
             current_state,
             selected_id,
             static_cast<unsigned>(speech_requested),
-            speech_ack
+            speech_ack,
+            profile ? "|2" : ""
         )
         : -1;
     uint8_t proof[32]{};
@@ -1788,7 +1887,7 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
         ? std::snprintf(
             request,
             sizeof(request),
-            "%s|FIND|device=%s|pc=%s|nonce=%s|activity=5|events=3|current=%s|state=%s|event_select=%s|speech=%u|speech_ack=%s|proof=%s",
+            "%s|FIND|device=%s|pc=%s|nonce=%s|activity=5|events=3|current=%s|state=%s|event_select=%s|speech=%u|speech_ack=%s%s|proof=%s",
             kProtocol,
             device_id,
             pc_id,
@@ -1798,6 +1897,7 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
             selected_id,
             static_cast<unsigned>(speech_requested),
             speech_ack,
+            profile ? "|profile=2" : "",
             proof_hex
         )
         : -1;
@@ -1806,16 +1906,18 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
         error = ESP_ERR_INVALID_SIZE;
     }
     if (error == ESP_OK) {
-        in_addr broadcast{};
-        broadcast.s_addr = htonl(INADDR_BROADCAST);
-        error = sendDatagram(request, broadcast, kPluginPort, "CCP FIND");
+        error = sendDatagram(request, destination, kPluginPort, "CCP FIND");
     }
     if (error == ESP_OK) {
         std::lock_guard<std::mutex> guard(s_mutex);
         if (s_pending == Command::None &&
             (s_link_snapshot.state == State::Discovering || s_link_snapshot.state == State::Connected)) {
             std::memcpy(s_find_nonce, nonce, sizeof(nonce));
+            s_find_profile = profile;
             std::memcpy(s_find_selected_request_id, selected_id, sizeof(s_find_selected_request_id));
+            s_find_park_request_id[0] = '\0';
+            if (std::strcmp(current_state, "parked") == 0)
+                std::memcpy(s_find_park_request_id, current_id, sizeof(s_find_park_request_id));
             s_find_speech_requested = speech_requested;
             std::memcpy(s_find_speech_ack, speech_ack, sizeof(s_find_speech_ack));
             s_activity_received_for_nonce = false;
@@ -1843,7 +1945,14 @@ esp_err_t sendFind(const LUNASHELL::WifiSnapshot &wifi)
 #endif
             s_inbox_requested = false;
             wipe(s_ready_nonce, sizeof(s_ready_nonce));
-            s_next_find_at_us = esp_timer_get_time() + kFindIntervalUs;
+            const int64_t sent = esp_timer_get_time();
+            s_next_find_at_us = sent + kFindIntervalUs;
+            s_find_exchange = {sent + 700000, s_next_find_at_us};
+            std::memcpy(s_find_retry.wire, request, static_cast<size_t>(request_length) + 1U);
+            std::memcpy(s_find_retry.station_ip, wifi.ip_address, sizeof(s_find_retry.station_ip));
+            s_find_retry.destination = destination;
+            s_find_retry.attempt = s_link_snapshot.attempt_id;
+            s_find_retry.candidate = s_candidate_present;
             if (s_finds_since_ready < UINT32_MAX) {
                 ++s_finds_since_ready;
             }
@@ -1897,21 +2006,33 @@ void startDiscovery()
 
 // response: Authenticated READY whose nonce still owns the current discovery request.
 // source: Observed PC endpoint receiving the durable-device commit acknowledgement.
+// profile: True only for a READY bound to a signed profile=2 FIND.
 // Exception: Returns the original encoding, HMAC or transport failure; requires s_mutex ownership.
-esp_err_t sendCommittedLocked(const ReadyResponse &response, const sockaddr_in &source)
+esp_err_t sendCommittedLocked(const ReadyResponse &response, const sockaddr_in &source, bool profile)
 {
     // A retained candidate is insufficient proof. Only the read-back active
     // record may acknowledge commit, including every retry after an ACK loss.
     if (!s_link_present || s_candidate_present) {
         return ESP_ERR_INVALID_STATE;
     }
-    char proof_input[192]{};
+    auto &proof_input = s_event_proof_input;
+    auto &payload = s_event_ack_packet;
+#if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
+    constexpr unsigned companion = 1;
+#else
+    constexpr unsigned companion = 0;
+#endif
+    constexpr unsigned clock = 1; // This transport compiles the authenticated CLOCK read/set handler.
+    const unsigned name = s_name_executor != nullptr;
+    const unsigned offset = s_inbox_offset;
     uint8_t proof[32]{};
     char proof_hex[65]{};
-    char payload[320]{};
-    const int input_length = std::snprintf(proof_input, sizeof(proof_input),
-        "committed-v2|%s|%s|%s|%s|%s|%s", response.device_id, response.pc_id,
-        response.nonce, response.challenge, response.address, response.port);
+    const int input_length = profile
+        ? std::snprintf(proof_input, sizeof(proof_input),
+            "committed-profile-v2|%s|%s|%s|%s|%s|%s|2|%u|%u|%u|%u|%s", response.device_id, response.pc_id,
+            response.nonce, response.challenge, response.address, response.port, companion, clock, name, offset, s_inbox_dismiss)
+        : std::snprintf(proof_input, sizeof(proof_input), "committed-v2|%s|%s|%s|%s|%s|%s",
+            response.device_id, response.pc_id, response.nonce, response.challenge, response.address, response.port);
     esp_err_t error = input_length > 0 && static_cast<size_t>(input_length) < sizeof(proof_input)
         ? hmacSha256(s_persisted_link.link_key, sizeof(s_persisted_link.link_key), proof_input, proof)
         : ESP_ERR_INVALID_SIZE;
@@ -1919,10 +2040,16 @@ esp_err_t sendCommittedLocked(const ReadyResponse &response, const sockaddr_in &
         error = encodeHex(proof, sizeof(proof), proof_hex, sizeof(proof_hex));
     }
     if (error == ESP_OK) {
-        const int length = std::snprintf(payload, sizeof(payload),
-            "CCP1|COMMITTED|device=%s|pc=%s|nonce=%s|challenge=%s|address=%s|port=%s|proof=%s",
-            response.device_id, response.pc_id, response.nonce, response.challenge,
-            response.address, response.port, proof_hex);
+        const int length = profile
+            ? std::snprintf(payload, sizeof(payload),
+                "CCP1|COMMITTED|device=%s|pc=%s|nonce=%s|challenge=%s|address=%s|port=%s"
+                "|profile=2|companion=%u|clock=%u|name=%u|offset=%u|dismiss=%s|proof=%s",
+                response.device_id, response.pc_id, response.nonce, response.challenge,
+                response.address, response.port, companion, clock, name, offset, s_inbox_dismiss, proof_hex)
+            : std::snprintf(payload, sizeof(payload),
+                "CCP1|COMMITTED|device=%s|pc=%s|nonce=%s|challenge=%s|address=%s|port=%s|proof=%s",
+                response.device_id, response.pc_id, response.nonce, response.challenge,
+                response.address, response.port, proof_hex);
         error = length > 0 && static_cast<size_t>(length) < sizeof(payload)
             ? sendDatagram(payload, source.sin_addr, ntohs(source.sin_port), "CCP COMMITTED")
             : ESP_ERR_INVALID_SIZE;
@@ -2243,9 +2370,13 @@ esp_err_t sendInboxCapabilityLocked(const ReadyResponse &response, const sockadd
 }
 
 enum class ObservationCapability : uint8_t { AppPresence, WeeklyLimit, Vouchers };
+char s_counter_retry_nonce[33]{};
+sockaddr_in s_counter_retry_source{};
+int64_t s_counter_retry_at_us = 0;
+unsigned s_counter_retries = 0;
 
 // source: Authenticated READY endpoint for this poll.
-// part: "ready" advertises support; "activity" or "tech" confirms publication in the snapshot owner.
+// part: "ready2" advertises all receipts; a packet's part confirms successful publication by its snapshot owner.
 // packet_proof: Exact authenticated published packet tag, or "-" for the capability.
 // Exception: Returns the original HMAC, encoding or UDP error. The CCP worker holds s_mutex.
 esp_err_t sendProjectionReceiptLocked(const sockaddr_in &source, const char *part, const char *packet_proof)
@@ -2273,22 +2404,23 @@ esp_err_t sendProjectionReceiptLocked(const sockaddr_in &source, const char *par
     return error;
 }
 
-// response: Authenticated current READY after the device sends COMMITTED.
+// nonce: Authenticated current READY nonce after the device sends COMMITTED.
 // source: Observed PC endpoint; the fixed plugin port is checked during READY admission.
 // capability: Selects the optional account or app-presence request and its HMAC domain.
+// retry: Bounded retransmission of the same request. Keep the first send time and any accepted counters.
 // Exception: Returns the original state, HMAC, encoding or send error; caller holds s_mutex.
-esp_err_t sendObservationCapabilityLocked(const ReadyResponse &response, const sockaddr_in &source,
-                                          ObservationCapability capability)
+esp_err_t sendObservationCapabilityLocked(const char *nonce, const sockaddr_in &source,
+                                          ObservationCapability capability, bool retry = false)
 {
     if (!s_link_present || s_candidate_present || s_pending != Command::None ||
-        s_link_snapshot.state != State::Connected || std::strcmp(response.nonce, s_ready_nonce) != 0) {
+        s_link_snapshot.state != State::Connected || std::strcmp(nonce, s_ready_nonce) != 0) {
         return ESP_ERR_INVALID_STATE;
     }
     const bool weekly = capability == ObservationCapability::WeeklyLimit;
     const bool vouchers = capability == ObservationCapability::Vouchers;
     const bool allowance = weekly || vouchers;
-    if ((weekly && s_weekly_limit_exchange != WeeklyLimitExchange::Idle) ||
-        (vouchers && s_voucher_exchange != VoucherExchange::Idle)) {
+    if (!retry && ((weekly && s_weekly_limit_exchange != WeeklyLimitExchange::Idle) ||
+                   (vouchers && s_voucher_exchange != VoucherExchange::Idle))) {
         return ESP_OK;
     }
     unsigned version = 1U;
@@ -2301,7 +2433,7 @@ esp_err_t sendObservationCapabilityLocked(const ReadyResponse &response, const s
     uint8_t proof[32]{};
     char proof_hex[65]{};
     const int length = std::snprintf(input, sizeof(input), "%s|%s|%s|%s|%u",
-        allowance ? "allowance-cap-v1" : "app-cap-v1", response.device_id, response.pc_id, response.nonce,
+        allowance ? "allowance-cap-v1" : "app-cap-v1", s_link_snapshot.device_id, s_link_snapshot.paired_pc_id, nonce,
         version);
     esp_err_t error = length > 0 && static_cast<size_t>(length) < sizeof(input)
         ? hmacSha256(s_persisted_link.link_key, sizeof(s_persisted_link.link_key), input, proof)
@@ -2320,17 +2452,19 @@ esp_err_t sendObservationCapabilityLocked(const ReadyResponse &response, const s
     }
     const int packet_length = std::snprintf(packet, sizeof(packet),
         "CCP1|%s|device=%s|pc=%s|nonce=%s|%s=%u|proof=%s",
-        kind, response.device_id, response.pc_id, response.nonce, allowance ? "allowance" : "app", version, proof_hex);
+        kind, s_link_snapshot.device_id, s_link_snapshot.paired_pc_id, nonce, allowance ? "allowance" : "app", version, proof_hex);
     if (error == ESP_OK) {
         error = packet_length > 0 && static_cast<size_t>(packet_length) < sizeof(packet)
             ? sendDatagram(packet, source.sin_addr, ntohs(source.sin_port),
                 kind) : ESP_ERR_INVALID_SIZE;
     }
-    if (error == ESP_OK && weekly) {
+    if (error == ESP_OK && weekly && s_weekly_limit_exchange == WeeklyLimitExchange::Idle) {
         s_weekly_limit_exchange = WeeklyLimitExchange::Requested;
+        s_allowance_requested_at_us = esp_timer_get_time();
     }
-    if (error == ESP_OK && vouchers) {
+    if (error == ESP_OK && vouchers && s_voucher_exchange == VoucherExchange::Idle) {
         s_voucher_exchange = VoucherExchange::Requested;
+        s_vouchers_requested_at_us = esp_timer_get_time();
     }
     wipe(input, sizeof(input));
     wipe(proof, sizeof(proof));
@@ -2344,9 +2478,11 @@ esp_err_t sendObservationCapabilityLocked(const ReadyResponse &response, const s
 // Exception: Returns identity, proof, crypto, superseded-command, persistence or acknowledgement errors.
 esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
 {
+    const int64_t received_at = esp_timer_get_time();
     esp_err_t optional_app_error = ESP_OK;
     esp_err_t optional_weekly_limit_error = ESP_OK;
     esp_err_t optional_voucher_error = ESP_OK;
+    bool profile = false;
     if (ntohs(source.sin_port) != kPluginPort) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -2382,6 +2518,7 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
         }
         std::memcpy(link_key, record.link_key, sizeof(link_key));
         std::memcpy(nonce, s_find_nonce, sizeof(nonce));
+        profile = s_find_profile;
     }
     esp_err_t error = encodeHex(nonce, sizeof(nonce), nonce_hex, sizeof(nonce_hex));
     if (error == ESP_OK &&
@@ -2418,7 +2555,11 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
         !constantTimeEqual(expected_proof, received_proof, sizeof(expected_proof))) {
         error = ESP_ERR_INVALID_CRC;
     }
-    if (error == ESP_OK) {
+    if (error == ESP_OK && !s_find_exchange.current(received_at)) error = ESP_ERR_TIMEOUT;
+    // A repeated response can retry an explicitly failed COMMITTED. A completed exchange
+    // must not renew liveness or publish capabilities twice, even with UDP duplication.
+    const bool already_committed = error == ESP_OK && s_find_exchange.committed;
+    if (!already_committed && error == ESP_OK) {
         char peer_address[16]{};
         if (inet_ntop(AF_INET, &source.sin_addr, peer_address, sizeof(peer_address)) == nullptr) {
             error = ESP_FAIL;
@@ -2428,7 +2569,8 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
             // the state even if this older READY was cryptographically valid.
             if (s_pending != Command::None ||
                 (s_link_snapshot.state != State::Discovering && s_link_snapshot.state != State::Connected) ||
-                !constantTimeEqual(nonce, s_find_nonce, sizeof(nonce))) {
+                !constantTimeEqual(nonce, s_find_nonce, sizeof(nonce)) ||
+                (s_find_exchange.ready && std::strcmp(s_link_snapshot.peer_ip_address, peer_address) != 0)) {
                 error = ESP_ERR_INVALID_STATE;
             } else {
                 if (s_candidate_present) {
@@ -2439,8 +2581,13 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                 if (error == ESP_OK) {
                     const bool newly_connected = s_link_snapshot.state != State::Connected;
                     const uint32_t find_count = s_finds_since_ready;
-                    s_finds_since_ready = 0;
-                    s_last_ready_at_us = esp_timer_get_time();
+                    if (!s_find_exchange.ready) {
+                        if (s_find_exchange.retransmitted && s_find_ready_after_retry != UINT32_MAX) ++s_find_ready_after_retry;
+                        s_find_exchange.ready = true;
+                        wipe(&s_find_retry, sizeof(s_find_retry));
+                        s_finds_since_ready = 0;
+                        s_last_ready_at_us = received_at;
+                    }
                     if (std::strcmp(s_ready_nonce, response.nonce) != 0) {
                         s_app_sequence = 0;
                     }
@@ -2448,12 +2595,34 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                     s_link_snapshot.ready_at_us = s_last_ready_at_us;
                     std::memcpy(s_link_snapshot.peer_ip_address, peer_address,
                                 sizeof(s_link_snapshot.peer_ip_address));
-                    error = sendCommittedLocked(response, source);
+                    error = sendCommittedLocked(response, source, profile);
+                    s_find_exchange.committed = error == ESP_OK;
                     // READY still proves liveness if the outbound ACK fails;
                     // retain the real error and retry COMMITTED on the next READY.
                     publishLocked(State::Connected, error);
-                    if (error == ESP_OK) {
-                        const auto receipt_error = sendProjectionReceiptLocked(source, "ready", "-");
+                    if (error == ESP_OK && profile) {
+                        // The authenticated broker retries missing projections until their individual receipts.
+                        // A duplicate READY cannot reset an already-applied observation within this nonce.
+                        s_counter_retry_at_us = 0;
+                        s_allowance_capability = AllowanceCapability::Subscription;
+                        if (s_weekly_limit_exchange == WeeklyLimitExchange::Idle) {
+                            s_weekly_limit_exchange = WeeklyLimitExchange::Requested;
+                            s_allowance_requested_at_us = s_last_ready_at_us;
+                        }
+                        if (s_voucher_exchange == VoucherExchange::Idle) {
+                            s_voucher_exchange = VoucherExchange::Requested;
+                            s_vouchers_requested_at_us = s_last_ready_at_us;
+                        }
+                        s_inbox_requested = true;
+                        s_inbox_requested_offset = s_inbox_offset;
+                    } else if (error == ESP_OK) {
+                        if (std::strcmp(s_counter_retry_nonce, response.nonce) != 0) {
+                            std::memcpy(s_counter_retry_nonce, response.nonce, sizeof(s_counter_retry_nonce));
+                            s_counter_retry_source = source;
+                            s_counter_retry_at_us = s_last_ready_at_us + 350000;
+                            s_counter_retries = 0;
+                        }
+                        const auto receipt_error = sendProjectionReceiptLocked(source, "ready2", "-");
                         if (receipt_error != ESP_OK) {
                             ESP_LOGW(kTag, "Projection receipt capability failed (%s)", esp_err_to_name(receipt_error));
                         }
@@ -2475,7 +2644,7 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                             ESP_LOGW(kTag, "Optional CCP inbox capability failed (%s)", esp_err_to_name(inbox_error));
                         }
 #endif
-                        const esp_err_t app_error = sendObservationCapabilityLocked(response, source,
+                        const esp_err_t app_error = sendObservationCapabilityLocked(response.nonce, source,
                             ObservationCapability::AppPresence);
                         if (app_error != ESP_OK) {
                             // Optional app metadata cannot change LAN or chat truth.
@@ -2484,7 +2653,7 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                             ESP_LOGE(kTag, "Optional CCP app capability failed (%s)", esp_err_to_name(app_error));
                             optional_app_error = publication_error != ESP_OK ? publication_error : app_error;
                         }
-                        const esp_err_t allowance_error = sendObservationCapabilityLocked(response, source,
+                        const esp_err_t allowance_error = sendObservationCapabilityLocked(response.nonce, source,
                             ObservationCapability::WeeklyLimit);
                         if (allowance_error != ESP_OK) {
                             LUNASHELL::CodexWeeklyLimitSnapshot unavailable;
@@ -2502,7 +2671,7 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                             optional_weekly_limit_error = publication_error != ESP_OK ? publication_error :
                                 account_error != ESP_OK ? account_error : allowance_error;
                         }
-                        const esp_err_t voucher_error = sendObservationCapabilityLocked(response, source,
+                        const esp_err_t voucher_error = sendObservationCapabilityLocked(response.nonce, source,
                             ObservationCapability::Vouchers);
                         if (voucher_error != ESP_OK) {
                             s_voucher_candidate = {};
@@ -2517,20 +2686,22 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                         }
                     }
                     if (newly_connected) {
-                        ESP_LOGI(kTag, "CCP peer authenticated: find_sent=%lu",
-                                 static_cast<unsigned long>(find_count));
+                        ESP_LOGI(kTag, "CCP peer authenticated: find_sent=%lu profile=%u retries_sent=%lu ready_after_retry=%lu",
+                                 static_cast<unsigned long>(find_count), profile ? 2U : 0U,
+                                 static_cast<unsigned long>(s_find_retries_sent), static_cast<unsigned long>(s_find_ready_after_retry));
                     }
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
-                    const esp_err_t animation_error = sendAnimationCapabilityLocked(response, source);
-                    if (animation_error != ESP_OK) {
-                        ESP_LOGE(kTag, "Optional CCP animation capability failed (%s)", esp_err_to_name(animation_error));
-                    }
-                    const esp_err_t debug_error = sendDebugCapabilityLocked(response, source);
-                    if (debug_error != ESP_OK) {
-                        // Debug views are optional; retain this failure in their transport owner.
-                        s_debug_screen.result = debug_error;
-                        publishLocked(State::Connected, debug_error);
-                        ESP_LOGE(kTag, "Optional CCP Debug capability failed (%s)", esp_err_to_name(debug_error));
+                    if (!profile && error == ESP_OK) {
+                        const esp_err_t animation_error = sendAnimationCapabilityLocked(response, source);
+                        if (animation_error != ESP_OK) {
+                            ESP_LOGE(kTag, "Optional CCP animation capability failed (%s)", esp_err_to_name(animation_error));
+                        }
+                        const esp_err_t debug_error = sendDebugCapabilityLocked(response, source);
+                        if (debug_error != ESP_OK) {
+                            s_debug_screen.result = debug_error;
+                            publishLocked(State::Connected, debug_error);
+                            ESP_LOGE(kTag, "Optional CCP Debug capability failed (%s)", esp_err_to_name(debug_error));
+                        }
                     }
 #endif
                 } else {
@@ -2544,7 +2715,7 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
     wipe(expected_proof, sizeof(expected_proof));
     wipe(received_proof, sizeof(received_proof));
     wipe(proof_input, sizeof(proof_input));
-    if (error == ESP_OK) {
+    if (!already_committed && error == ESP_OK && !profile) {
         const esp_err_t clock_error = sendClockCapability(response, source);
         if (clock_error != ESP_OK) {
             ESP_LOGE(kTag, "Optional CCP clock capability failed (%s)", esp_err_to_name(clock_error));
@@ -2881,22 +3052,27 @@ esp_err_t verifyEventProofLocked(const char *proof)
     return error;
 }
 
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+// purpose: Fixed protocol domain for either display excerpts or speech.
 // device: Authenticated device identity from the current EVENT envelope.
 // request_id: Authenticated immutable event identity.
 // encrypted: Bounded ciphertext, random IV and GCM tag decoded from the envelope.
-// destination: Owner buffer receiving the complete authenticated UTF-8 reply.
-// Exception: Returns original key, authentication, size or UTF-8 errors without exposing text.
-esp_err_t decryptReplySpeechLocked(const char *device, const char *request_id,
-    const LUNASHELL::CodexEncryptedReply &encrypted, char *destination, size_t capacity)
+// segment: Optional authenticated speech segment metadata, absent for display excerpts.
+// destination: Worker scratch receiving authenticated bytes and a trailing NUL.
+// capacity: Exact scratch size, including space for the trailing NUL.
+// Exception: Returns original key, authentication or bounds errors without exposing plaintext.
+template <size_t Limit>
+esp_err_t decryptReplyTextLocked(const char *purpose, const char *device, const char *request_id,
+    const LUNASHELL::CodexSealedText<Limit> &encrypted, const LUNASHELL::CodexEncryptedReply *segment,
+    char *destination, size_t capacity)
 {
-    if (device == nullptr || request_id == nullptr || destination == nullptr || encrypted.length == 0 ||
-        encrypted.length > LUNASHELL::kCodexReplySpeechBytes || capacity <= encrypted.length) return ESP_ERR_INVALID_ARG;
+    if (encrypted.length == 0 || encrypted.length > Limit || capacity <= encrypted.length) return ESP_ERR_INVALID_SIZE;
     char key_domain[64]{};
     char aad[112]{};
-    const int key_length = std::snprintf(key_domain, sizeof(key_domain), "cody-reply-speech-v1|%s", device);
-    const int aad_length = std::snprintf(aad, sizeof(aad), "cody-reply-speech-v1|%s|%s|%u|%u", device, request_id,
-        static_cast<unsigned>(encrypted.segment_index), static_cast<unsigned>(encrypted.segment_count));
+    const int key_length = std::snprintf(key_domain, sizeof(key_domain), "%s|%s", purpose, device);
+    const int aad_length = segment
+        ? std::snprintf(aad, sizeof(aad), "%s|%s|%u|%u", key_domain, request_id,
+            static_cast<unsigned>(segment->segment_index), static_cast<unsigned>(segment->segment_count))
+        : std::snprintf(aad, sizeof(aad), "%s|%s", key_domain, request_id);
     if (key_length <= 0 || static_cast<size_t>(key_length) >= sizeof(key_domain) ||
         aad_length <= 0 || static_cast<size_t>(aad_length) >= sizeof(aad)) return ESP_ERR_INVALID_SIZE;
     uint8_t derived[32]{};
@@ -2919,18 +3095,13 @@ esp_err_t decryptReplySpeechLocked(const char *device, const char *request_id,
     if (error != ESP_OK || status != PSA_SUCCESS || cleanup != PSA_SUCCESS || length != encrypted.length) {
         wipe(destination, capacity);
         if (error != ESP_OK) return error;
-        if (status != PSA_SUCCESS) return logCryptoFailure("CCP reply speech decrypt", status);
-        if (cleanup != PSA_SUCCESS) return logCryptoFailure("CCP reply speech key destroy", cleanup);
+        if (status != PSA_SUCCESS) return logCryptoFailure("CCP reply text decrypt", status);
+        if (cleanup != PSA_SUCCESS) return logCryptoFailure("CCP reply text key destroy", cleanup);
         return ESP_ERR_INVALID_SIZE;
     }
     destination[length] = '\0';
-    if (!LUNASHELL::validCodexReplySpeech(destination, length)) {
-        wipe(destination, capacity);
-        return ESP_ERR_INVALID_RESPONSE;
-    }
     return ESP_OK;
 }
-#endif
 
 // value: Exact sixteen-character lowercase hexadecimal sequence.
 // output: Receives the complete unsigned sequence without signed conversions.
@@ -3075,10 +3246,12 @@ constexpr uint64_t kLastAccountEpoch = 253402300799; // 9999-12-31 23:59:59 UTC
 // signed_fields: Count of complete values covered by the HMAC.
 // kind: Selects the reply's HMAC domain and independent replay barrier.
 // received_at_us: Original local receipt time in the current READY lease.
-// Exception: Rejects unsolicited, replayed, expired or unauthenticated observations under s_mutex.
+// duplicate: True only for a successfully published identical signed packet in this READY exchange.
+// Exception: Rejects unsolicited, conflicting, expired or unauthenticated observations under s_mutex.
 esp_err_t admitAccountPacketLocked(const sockaddr_in &source, char *const *values, size_t signed_fields,
-                                   AccountPacket kind, int64_t received_at_us)
+                                   AccountPacket kind, int64_t received_at_us, bool &duplicate)
 {
+    duplicate = false;
     const esp_err_t error = admitEventEnvelopeLocked(source, values[0], values[1], values[2],
         InboundCommand::Maintenance);
     if (error != ESP_OK) {
@@ -3086,22 +3259,16 @@ esp_err_t admitAccountPacketLocked(const sockaddr_in &source, char *const *value
     }
     const bool weekly = kind == AccountPacket::WeeklyLimit;
     const bool vouchers = kind == AccountPacket::Vouchers;
-    if (vouchers) {
-        if (s_voucher_exchange != VoucherExchange::Requested) {
-            return ESP_ERR_INVALID_STATE;
-        }
-    } else {
-        if (s_weekly_limit_exchange == WeeklyLimitExchange::Idle ||
-            (weekly ? s_weekly_limit_exchange == WeeklyLimitExchange::Received : s_account_received_for_nonce)) {
-            return ESP_ERR_INVALID_STATE;
-        }
+    if (vouchers ? s_voucher_exchange == VoucherExchange::Idle : s_weekly_limit_exchange == WeeklyLimitExchange::Idle) {
+        return ESP_ERR_INVALID_STATE;
     }
     const bool subscription = kind == AccountPacket::Subscription;
     if (!weekly && !vouchers && subscription != (s_allowance_capability == AllowanceCapability::Subscription)) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_last_ready_at_us <= 0 || received_at_us < s_last_ready_at_us ||
-        received_at_us - s_last_ready_at_us >= kReadyExpiryUs) {
+    const auto requested_at_us = vouchers ? s_vouchers_requested_at_us : s_allowance_requested_at_us;
+    if (requested_at_us <= 0 || received_at_us < requested_at_us || s_last_ready_at_us <= 0 ||
+        received_at_us < s_last_ready_at_us || received_at_us - s_last_ready_at_us >= kReadyExpiryUs) {
         return ESP_ERR_TIMEOUT;
     }
     const char *domain = "account-v1";
@@ -3123,8 +3290,61 @@ esp_err_t admitAccountPacketLocked(const sockaddr_in &source, char *const *value
         }
         used += static_cast<size_t>(count);
     }
-    return verifyEventProofLocked(values[signed_fields]);
+    const esp_err_t proof_error = verifyEventProofLocked(values[signed_fields]);
+    if (proof_error != ESP_OK) return proof_error;
+    const bool published = vouchers ? s_voucher_exchange == VoucherExchange::Received :
+        weekly ? s_weekly_limit_exchange == WeeklyLimitExchange::Received : s_account_received_for_nonce;
+    if (published) {
+        const char *original = vouchers ? s_published_voucher_proof :
+            weekly ? s_published_allowance_proof : s_published_account_proof;
+        if (std::strcmp(original, values[signed_fields]) != 0) return ESP_ERR_INVALID_STATE;
+        duplicate = true;
+    }
+    return ESP_OK;
 }
+
+// age_us: Source age supplied by the broker when it froze the immutable packet.
+// requested_at_us: Local send time of the capability that requested this packet.
+// received_at_us: First authenticated publication time in the same lease.
+// Exception: None. Saturate an out-of-range age; a late retry cannot make old data fresh.
+uint32_t accountSourceAgeMs(uint64_t age_us, int64_t requested_at_us, int64_t received_at_us)
+{
+    const uint64_t elapsed_ms = static_cast<uint64_t>(received_at_us - requested_at_us) / 1000U;
+    return static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX, age_us / 1000U + elapsed_ms));
+}
+
+#if CONFIG_LUNASHELL_BUILD_MODE_DEBUG
+struct CounterTrace {
+    int64_t last_packet_us = 0;
+    int64_t last_logged_us = 0;
+    uint8_t state = 0;
+};
+
+// trace: Per-field diagnostic timestamps, serialized by the CCP owner.
+// name: Constant name of the field published by the snapshot owner.
+// available: Whether this exact field was present, including a measured zero.
+// stale: Whether the snapshot owner classified this observation as stale.
+// age_ms: Original source age at publication; meaningful only for a present field.
+// now_us: Monotonic publication time. A gap restarts the diagnostic cadence.
+// Exception: None. Emits only health and age, never balances or identities.
+void traceCounterReceipt(CounterTrace &trace, const char *name, bool available, bool stale,
+                         uint32_t age_ms, int64_t now_us)
+{
+    const uint8_t state = !available ? 0 : (stale ? 1 : 2);
+    if (!trace.last_packet_us || now_us - trace.last_packet_us >= kReadyExpiryUs ||
+        state != trace.state || now_us - trace.last_logged_us >= 60000000) {
+        if (available) {
+            ESP_LOGI(kTag, "Counter received: field=%s state=%s age_ms=%lu", name,
+                stale ? "stale" : "current", static_cast<unsigned long>(age_ms));
+        } else {
+            ESP_LOGI(kTag, "Counter received: field=%s state=unavailable", name);
+        }
+        trace.last_logged_us = now_us;
+    }
+    trace.last_packet_us = now_us;
+    trace.state = state;
+}
+#endif
 
 // payload: Canonical weekly limit observation with reset instant, remaining value and source age.
 // source: Current authenticated READY endpoint, never an address supplied by the payload.
@@ -3138,10 +3358,10 @@ esp_err_t acceptWeeklyLimit(const char *payload, const sockaddr_in &source)
     }
     const int64_t received_at_us = esp_timer_get_time();
     std::lock_guard<std::mutex> guard(s_mutex);
-    esp_err_t error = admitAccountPacketLocked(source, values, 6, AccountPacket::WeeklyLimit, received_at_us);
-    if (error != ESP_OK) {
-        return error;
-    }
+    bool duplicate = false;
+    esp_err_t error = admitAccountPacketLocked(source, values, 6, AccountPacket::WeeklyLimit, received_at_us, duplicate);
+    if (error != ESP_OK) return error;
+    if (duplicate) return sendProjectionReceiptLocked(source, "allowance", values[6]);
 
     bool reset_present = false;
     bool remaining_present = false;
@@ -3163,7 +3383,7 @@ esp_err_t acceptWeeklyLimit(const char *payload, const sockaddr_in &source)
     if (reset_present) {
         limit.reset_unix_seconds = static_cast<int64_t>(reset);
         limit.remaining_basis_points = static_cast<uint16_t>(remaining);
-        limit.source_age_at_receive_ms = static_cast<uint32_t>(age_us / 1000U);
+        limit.source_age_at_receive_ms = accountSourceAgeMs(age_us, s_allowance_requested_at_us, received_at_us);
         limit.last_success_at_us = received_at_us;
         limit.last_error = ESP_OK;
         limit.health = LUNASHELL::DeviceHealth::Ready;
@@ -3173,7 +3393,14 @@ esp_err_t acceptWeeklyLimit(const char *payload, const sockaddr_in &source)
     error = LUNASHELL::DeviceSnapshotService::instance().reportCodexWeeklyLimit(limit);
     if (error == ESP_OK) {
         s_weekly_limit_exchange = WeeklyLimitExchange::Received;
+#if CONFIG_LUNASHELL_BUILD_MODE_DEBUG
+        static CounterTrace trace;
+        traceCounterReceipt(trace, "weekly", limit.data_valid, limit.data_stale,
+            limit.source_age_at_receive_ms, received_at_us);
+#endif
         LUNASHELL::codex_saved::remember_weekly(s_link_snapshot.paired_pc_id, limit);
+        std::memcpy(s_published_allowance_proof, values[6], sizeof(s_published_allowance_proof));
+        error = sendProjectionReceiptLocked(source, "allowance", s_published_allowance_proof);
     }
     return error;
 }
@@ -3417,10 +3644,11 @@ esp_err_t acceptAccount(const char *payload, const sockaddr_in &source, AccountP
     }
     const int64_t received_at_us = esp_timer_get_time();
     std::lock_guard<std::mutex> guard(s_mutex);
-    esp_err_t error = admitAccountPacketLocked(source, values, field_count - 1, kind, received_at_us);
-    if (error != ESP_OK) {
-        return error;
-    }
+    bool duplicate = false;
+    esp_err_t error = admitAccountPacketLocked(source, values, field_count - 1, kind, received_at_us, duplicate);
+    if (error != ESP_OK) return error;
+    const char *part = subscription ? "account2" : "account";
+    if (duplicate) return sendProjectionReceiptLocked(source, part, values[field_count - 1]);
 
     s_account_candidate = {};
     auto &account = s_account_candidate;
@@ -3450,7 +3678,7 @@ esp_err_t acceptAccount(const char *payload, const sockaddr_in &source, AccountP
     account.last_attempt_at_us = received_at_us;
     account.last_error = ESP_ERR_NOT_FOUND;
     if (has_data) {
-        account.source_age_at_receive_ms = static_cast<uint32_t>(age_us / 1000U);
+        account.source_age_at_receive_ms = accountSourceAgeMs(age_us, s_allowance_requested_at_us, received_at_us);
         account.last_success_at_us = received_at_us;
         account.last_error = ESP_OK;
         account.health = LUNASHELL::DeviceHealth::Ready;
@@ -3460,7 +3688,15 @@ esp_err_t acceptAccount(const char *payload, const sockaddr_in &source, AccountP
     error = LUNASHELL::DeviceSnapshotService::instance().reportCodexAccount(account, interval);
     if (error == ESP_OK) {
         s_account_received_for_nonce = true;
+#if CONFIG_LUNASHELL_BUILD_MODE_DEBUG
+        static CounterTrace trace;
+        traceCounterReceipt(trace, "credits", account.credits_kind != LUNASHELL::CodexCreditKind::Unavailable, account.data_stale,
+            account.source_age_at_receive_ms, received_at_us);
+#endif
+        LUNASHELL::codex_saved::observe_account_series(s_link_snapshot.paired_pc_id, interval.series, received_at_us);
         LUNASHELL::codex_saved::remember_account(s_link_snapshot.paired_pc_id, account);
+        std::memcpy(s_published_account_proof, values[field_count - 1], sizeof(s_published_account_proof));
+        error = sendProjectionReceiptLocked(source, part, s_published_account_proof);
     }
     return error;
 }
@@ -3482,10 +3718,10 @@ esp_err_t acceptVouchers(const char *payload, const sockaddr_in &source)
     }
     const int64_t received_at_us = esp_timer_get_time();
     std::lock_guard<std::mutex> guard(s_mutex);
-    esp_err_t error = admitAccountPacketLocked(source, values, 7, AccountPacket::Vouchers, received_at_us);
-    if (error != ESP_OK) {
-        return error;
-    }
+    bool duplicate = false;
+    esp_err_t error = admitAccountPacketLocked(source, values, 7, AccountPacket::Vouchers, received_at_us, duplicate);
+    if (error != ESP_OK) return error;
+    if (duplicate) return sendProjectionReceiptLocked(source, "vouchers", values[7]);
 
     // The serialized owner replaces all fields together; old-account details never fill gaps.
     s_voucher_candidate = {};
@@ -3507,7 +3743,7 @@ esp_err_t acceptVouchers(const char *payload, const sockaddr_in &source)
     vouchers.last_attempt_at_us = received_at_us;
     vouchers.last_error = ESP_ERR_NOT_FOUND;
     if (has_data) {
-        vouchers.source_age_at_receive_ms = static_cast<uint32_t>(age_us / 1000U);
+        vouchers.source_age_at_receive_ms = accountSourceAgeMs(age_us, s_vouchers_requested_at_us, received_at_us);
         vouchers.last_success_at_us = received_at_us;
         vouchers.last_error = ESP_OK;
         vouchers.health = LUNASHELL::DeviceHealth::Ready;
@@ -3517,6 +3753,14 @@ esp_err_t acceptVouchers(const char *payload, const sockaddr_in &source)
     error = LUNASHELL::DeviceSnapshotService::instance().reportCodexVouchers(vouchers);
     if (error == ESP_OK) {
         s_voucher_exchange = VoucherExchange::Received;
+        LUNASHELL::codex_saved::remember_vouchers(s_link_snapshot.paired_pc_id, vouchers);
+#if CONFIG_LUNASHELL_BUILD_MODE_DEBUG
+        static CounterTrace trace;
+        traceCounterReceipt(trace, "vouchers", vouchers.available_valid, vouchers.data_stale,
+            vouchers.source_age_at_receive_ms, received_at_us);
+#endif
+        std::memcpy(s_published_voucher_proof, values[7], sizeof(s_published_voucher_proof));
+        error = sendProjectionReceiptLocked(source, "vouchers", s_published_voucher_proof);
     }
     return error;
 }
@@ -4402,12 +4646,51 @@ esp_err_t acceptPcAlertAcknowledgement(const char *payload, const sockaddr_in &s
     return ESP_OK;
 }
 
+// device: Current authenticated device identity.
+// request_id: Immutable ticket identity bound to this optional speech segment.
+// Exception: Returns speech admission, content or sequence errors. A local opt-out drops
+// the voice trailer independently when the ticket also carries an authenticated preview.
+esp_err_t admitReplySpeechLocked(const char *device, const char *request_id)
+{
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+    const auto options_error = LUNASHELL::DeviceSnapshotService::instance().readCodyOptionsObservation(s_find_speech_options);
+    const auto &preferences = s_find_speech_options.preferences;
+    if (!s_find_speech_requested || options_error != ESP_OK || !preferences.synth_voice_valid ||
+        preferences.synth_voice_error != ESP_OK || !preferences.synth_voice_enabled || !LUNASHELL_audio_user_sounds_enabled()) {
+        if (options_error != ESP_OK)
+            ESP_LOGW(kTag, "CCP optional reply voice preference read failed (%s)", esp_err_to_name(options_error));
+        return s_event_candidate.has_reply_preview ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    const auto error = decryptReplyTextLocked("cody-reply-speech-v1", device, request_id, s_event_encrypted_reply,
+        &s_event_encrypted_reply, s_event_candidate.reply_speech, sizeof(s_event_candidate.reply_speech));
+    if (error != ESP_OK) return error;
+    if (!LUNASHELL::validCodexReplySpeech(s_event_candidate.reply_speech, s_event_encrypted_reply.length))
+        return ESP_ERR_INVALID_RESPONSE;
+    const uint16_t index = s_event_encrypted_reply.segment_index;
+    if (index > 0) {
+        char expected_ack[40]{};
+        const int size = std::snprintf(expected_ack, sizeof(expected_ack), "%s:%u", request_id,
+            static_cast<unsigned>(index - 1U));
+        if (size <= 0 || static_cast<size_t>(size) >= sizeof(expected_ack) ||
+            std::strcmp(s_find_speech_ack, expected_ack) != 0) return ESP_ERR_INVALID_RESPONSE;
+    }
+    s_event_candidate.reply_segment_index = index;
+    s_event_candidate.reply_segment_count = s_event_encrypted_reply.segment_count;
+    return ESP_OK;
+#else
+    (void)device;
+    (void)request_id;
+    return s_event_candidate.has_reply_preview ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
 // Clears private temporary copies when the serialized EVENT handler returns.
-struct ReplySpeechScratchGuard {
-    ~ReplySpeechScratchGuard()
+struct ReplyTextScratchGuard {
+    ~ReplyTextScratchGuard()
     {
-        wipe(s_event_candidate.reply_speech, sizeof(s_event_candidate.reply_speech));
+        wipePrivateReply(s_event_candidate);
         wipe(&s_event_encrypted_reply, sizeof(s_event_encrypted_reply));
+        wipe(&s_event_encrypted_preview, sizeof(s_event_encrypted_preview));
     }
 };
 
@@ -4422,7 +4705,7 @@ esp_err_t acceptEvent(const char *payload, const sockaddr_in &source)
         return ESP_ERR_INVALID_ARG;
     }
     std::lock_guard<std::mutex> guard(s_mutex);
-    ReplySpeechScratchGuard scratch_guard;
+    ReplyTextScratchGuard scratch_guard;
     esp_err_t error = admitEventEnvelopeLocked(source, values[0], values[1], values[2], InboundCommand::Event);
     if (error != ESP_OK) {
         return error;
@@ -4451,38 +4734,31 @@ esp_err_t acceptEvent(const char *payload, const sockaddr_in &source)
     }
     if (!absent) {
         error = LUNASHELL::decodeCodexEventPayload(values[6], std::strlen(values[6]),
-            s_event_candidate, &s_event_encrypted_reply);
-        if (error != ESP_OK) {
-            return error;
+            s_event_candidate, &s_event_encrypted_reply,
+            s_find_profile && s_find_exchange.committed ? &s_event_encrypted_preview : nullptr);
+        if (error != ESP_OK) return error;
+        if (s_event_encrypted_preview.length != 0) {
+            // Reuse speech scratch until display text has validated and moved to its own storage.
+            auto &scratch = s_event_candidate.reply_speech;
+            error = decryptReplyTextLocked("cody-reply-preview-v1", values[0], values[3], s_event_encrypted_preview,
+                nullptr, scratch, sizeof(scratch));
+            if (error == ESP_OK) error = LUNASHELL::decodeCodexReplyPreview(
+                reinterpret_cast<const uint8_t *>(scratch), s_event_encrypted_preview.length, s_event_candidate);
+            wipe(scratch, sizeof(scratch));
+            if (error != ESP_OK) return error;
         }
         if (s_event_encrypted_reply.length != 0) {
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-            const auto options_error = LUNASHELL::DeviceSnapshotService::instance().readCodyOptionsObservation(s_find_speech_options);
-            const auto &preferences = s_find_speech_options.preferences;
-            if (!s_find_speech_requested || options_error != ESP_OK || !preferences.synth_voice_valid ||
-                preferences.synth_voice_error != ESP_OK || !preferences.synth_voice_enabled ||
-                !LUNASHELL_audio_user_sounds_enabled()) return ESP_ERR_INVALID_STATE;
-            error = decryptReplySpeechLocked(values[0], values[3], s_event_encrypted_reply,
-                s_event_candidate.reply_speech, sizeof(s_event_candidate.reply_speech));
+            error = admitReplySpeechLocked(values[0], values[3]);
             if (error != ESP_OK) return error;
-            const uint16_t index = s_event_encrypted_reply.segment_index;
-            if (index > 0) {
-                char expected_ack[40]{};
-                const int size = std::snprintf(expected_ack, sizeof(expected_ack), "%s:%u", values[3],
-                    static_cast<unsigned>(index - 1U));
-                if (size <= 0 || static_cast<size_t>(size) >= sizeof(expected_ack) ||
-                    std::strcmp(s_find_speech_ack, expected_ack) != 0) return ESP_ERR_INVALID_RESPONSE;
-            }
-            s_event_candidate.reply_segment_index = index;
-            s_event_candidate.reply_segment_count = s_event_encrypted_reply.segment_count;
-#else
-            return ESP_ERR_NOT_SUPPORTED;
-#endif
         }
         if (std::strcmp(values[3], s_dismissed_event_id) == 0) {
             s_event_received_for_nonce = true;
             return sendTerminalEventAckLocked(s_dismissed_event_id, s_dismissed_event_state);
         }
+    }
+    if (s_park_request_id[0] != '\0' && std::strcmp(s_park_request_id, s_find_park_request_id) != 0) {
+        // This authenticated response belongs to the FIND preceding the explicit Back action.
+        return ESP_OK;
     }
     const bool freshness_changed = !s_event_snapshot.data_valid || s_event_snapshot.data_stale;
     LUNASHELL::CodexTransactionEffect effect;
@@ -4519,6 +4795,10 @@ esp_err_t acceptEvent(const char *payload, const sockaddr_in &source)
             static_cast<unsigned>(s_event_snapshot.state));
     }
     error = publishEventLocked();
+    if (error == ESP_OK && s_park_request_id[0] != '\0' &&
+        std::strcmp(s_park_request_id, s_find_park_request_id) == 0) {
+        s_park_request_id[0] = '\0'; // Only the EVENT answering this parked FIND releases the retry.
+    }
     if (error == ESP_OK && effect.wake) {
         error = LUNASHELL_power_manager_note_codex_notification();
         if (error != ESP_OK) {
@@ -5195,15 +5475,17 @@ void maintainState()
         if (s_pending == Command::None && s_link_snapshot.state == State::Connected &&
             s_last_ready_at_us == last_ready_at_us) {
             s_link_snapshot.peer_ip_address[0] = '\0';
-            ESP_LOGW(kTag, "CCP presence expired: last_ready_age_ms=%lld find_sent=%lu; "
+            retireFind();
+            ESP_LOGW(kTag, "CCP presence expired: last_ready_age_ms=%lld find_sent=%lu retries_sent=%lu ready_after_retry=%lu; "
                      "retained pairing will reconnect (%s)",
                      static_cast<long long>((now_us - last_ready_at_us) / 1000),
-                     static_cast<unsigned long>(s_finds_since_ready),
-                     esp_err_to_name(ESP_ERR_TIMEOUT));
+                     static_cast<unsigned long>(s_finds_since_ready), static_cast<unsigned long>(s_find_retries_sent),
+                     static_cast<unsigned long>(s_find_ready_after_retry), esp_err_to_name(ESP_ERR_TIMEOUT));
             publishLocked(State::Discovering, ESP_ERR_TIMEOUT);
         }
     }
     if (next_find_at_us == 0 || now_us >= next_find_at_us) {
+        retireFind();
         {
             std::lock_guard<std::mutex> guard(s_mutex);
             if (s_pending != Command::None ||
@@ -5247,6 +5529,8 @@ void maintainState()
                 publishLocked(State::Discovering, error);
             }
         }
+    } else {
+        retryFind(now_us);
     }
 }
 
@@ -5259,6 +5543,7 @@ void processCommand()
         std::lock_guard<std::mutex> guard(s_mutex);
         command = s_pending;
     }
+    if (command != Command::None) retireFind();
     switch (command) {
     case Command::StartPairing:
         startPairing();
@@ -5286,7 +5571,8 @@ void processCommand()
     case Command::ForgetPairing: {
         std::lock_guard<std::mutex> guard(s_mutex);
         s_pending = Command::None;
-        esp_err_t error = eraseLinkRecord(LUNASHELL::codex_saved::kCheckpointKey);
+        esp_err_t error = eraseLinkRecord(LUNASHELL::codex_saved::kPreviousCheckpointKey);
+        if (error == ESP_OK) error = eraseLinkRecord(LUNASHELL::codex_saved::kCheckpointKey);
         if (error == ESP_OK) {
             LUNASHELL::codex_saved::reset_after_erase();
             error = LUNASHELL::codex_state_saved::erase();
@@ -5319,6 +5605,7 @@ void processCommand()
             ESP_LOGE(kTag, "CCP Forget notification invalidation failed (%s)", esp_err_to_name(inbox_error));
         }
         if (s_event_snapshot.state != LUNASHELL::CodexEventState::None) {
+            wipePrivateReply(s_event_snapshot);
             s_event_snapshot.state = LUNASHELL::CodexEventState::Cancelled;
             s_event_snapshot.last_error = ESP_ERR_INVALID_STATE;
             s_reply_pending = false;
@@ -5385,6 +5672,37 @@ void maintainPcAlertCapability()
 }
 #endif
 
+// No parameters: the worker retries outstanding requests at most twice for this authenticated READY.
+// Exception: Report the original send error. A new heartbeat supersedes this retry window.
+void maintainCounterCapabilities()
+{
+    std::lock_guard<std::mutex> guard(s_mutex);
+    const int64_t now = esp_timer_get_time();
+    if (!s_counter_retry_at_us || now < s_counter_retry_at_us) return;
+    const bool weekly_pending = s_weekly_limit_exchange != WeeklyLimitExchange::Received || !s_account_received_for_nonce;
+    const bool vouchers_pending = s_voucher_exchange != VoucherExchange::Received;
+    if ((!weekly_pending && !vouchers_pending) || !s_link_present || s_candidate_present ||
+        s_pending != Command::None || !LUNASHELL::codex_presence::ready_current(s_link_snapshot, now) ||
+        std::strcmp(s_counter_retry_nonce, s_ready_nonce) != 0) {
+        s_counter_retry_at_us = 0;
+        return;
+    }
+    ++s_counter_retries;
+    s_counter_retry_at_us = s_counter_retries < 2 ? now + 350000 : 0;
+    const esp_err_t ready = sendProjectionReceiptLocked(s_counter_retry_source, "ready2", "-");
+    if (ready != ESP_OK) ESP_LOGW(kTag, "Counter readiness retry failed (%s)", esp_err_to_name(ready));
+    if (weekly_pending) {
+        const auto error = sendObservationCapabilityLocked(s_counter_retry_nonce, s_counter_retry_source,
+            ObservationCapability::WeeklyLimit, true);
+        if (error != ESP_OK) ESP_LOGW(kTag, "Allowance capability retry failed (%s)", esp_err_to_name(error));
+    }
+    if (vouchers_pending) {
+        const auto error = sendObservationCapabilityLocked(s_counter_retry_nonce, s_counter_retry_source,
+            ObservationCapability::Vouchers, true);
+        if (error != ESP_OK) ESP_LOGW(kTag, "Voucher capability retry failed (%s)", esp_err_to_name(error));
+    }
+}
+
 // context: Unused singleton-task context; static state is protected by s_mutex.
 void codexLinkWorker(void *context)
 {
@@ -5395,6 +5713,7 @@ void codexLinkWorker(void *context)
         receiveDatagrams();
         maintainState();
         maintainEvent();
+        maintainCounterCapabilities();
         maintainPcTime();
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
         bool voice_busy = false;
@@ -5846,13 +6165,14 @@ extern "C" esp_err_t LUNASHELL_codex_request_pc_time(void)
 extern "C" esp_err_t LUNASHELL_codex_clear_reply_speech(void)
 {
     std::lock_guard<std::mutex> guard(s_mutex);
+    if (s_find_speech_requested) s_next_find_at_us = 0; // Replace a pending packet carrying the former opt-in.
     s_find_speech_requested = false;
     s_reply_speech_ack_valid = false;
     wipe(s_reply_speech_ack_id, sizeof(s_reply_speech_ack_id));
     std::memcpy(s_find_speech_ack, "-", 2);
     wipe(s_event_candidate.reply_speech, sizeof(s_event_candidate.reply_speech));
     wipe(&s_event_encrypted_reply, sizeof(s_event_encrypted_reply));
-    wipe(s_event_rollback.reply_speech, sizeof(s_event_rollback.reply_speech));
+    wipePrivateReply(s_event_rollback);
     if (s_event_snapshot.reply_speech[0] == '\0' && s_event_snapshot.reply_segment_count == 0) return ESP_OK;
     wipe(s_event_snapshot.reply_speech, sizeof(s_event_snapshot.reply_speech));
     s_event_snapshot.reply_segment_index = 0;
@@ -5980,15 +6300,23 @@ extern "C" esp_err_t LUNASHELL_codex_inbox_page(uint8_t offset)
     return ESP_OK;
 }
 
-// request_id: Exact authenticated informational notification currently listed.
+// request_id: Exact authenticated informational notification shown in its detail or inbox row.
 // Exception: Returns stale/identity/operation errors, preserving existing admission.
 extern "C" esp_err_t LUNASHELL_codex_inbox_dismiss(const char *request_id)
 {
     std::lock_guard<std::mutex> guard(s_mutex);
-    if (s_worker == nullptr || s_pending != Command::None ||
-        !inboxRowCurrentLocked(request_id, LUNASHELL::CodexEventKind::None) ||
-        inboxRowCurrentLocked(request_id, LUNASHELL::CodexEventKind::Question) ||
-        std::strcmp(s_inbox_dismiss, "00000000000000000000000000000000") != 0) {
+    using Kind = LUNASHELL::CodexEventKind;
+    const auto now = esp_timer_get_time();
+    const bool current_detail = request_id != nullptr && s_event_snapshot.kind != Kind::None &&
+        s_event_snapshot.kind != Kind::Question && s_event_snapshot.state == LUNASHELL::CodexEventState::Pending &&
+        s_event_snapshot.data_valid && !s_event_snapshot.data_stale && s_event_snapshot.last_error == ESP_OK &&
+        s_event_snapshot.last_success_at_us > 0 && now >= s_event_snapshot.last_success_at_us &&
+        now - s_event_snapshot.last_success_at_us < kReadyExpiryUs &&
+        std::strcmp(s_event_snapshot.request_id, request_id) == 0;
+    const bool current_row = inboxRowCurrentLocked(request_id, Kind::None) && !inboxRowCurrentLocked(request_id, Kind::Question);
+    if (s_worker == nullptr || s_pending != Command::None || !s_link_present || s_candidate_present ||
+        s_storage_error != ESP_OK || !LUNASHELL::codex_presence::ready_current(s_link_snapshot, now) ||
+        (!current_detail && !current_row) || std::strcmp(s_inbox_dismiss, "00000000000000000000000000000000") != 0) {
         return ESP_ERR_INVALID_STATE;
     }
     std::memcpy(s_inbox_dismiss, request_id, sizeof(s_inbox_dismiss));
@@ -6002,6 +6330,7 @@ extern "C" esp_err_t LUNASHELL_codex_inbox_dismiss(const char *request_id)
 extern "C" esp_err_t LUNASHELL_codex_event_select(const char *request_id)
 {
     std::lock_guard<std::mutex> guard(s_mutex);
+    if (s_park_request_id[0] != '\0') return ESP_ERR_INVALID_STATE;
     const bool fresh = s_worker != nullptr && s_pending == Command::None && s_link_present &&
         s_link_snapshot.state == State::Connected && s_event_snapshot.data_valid && !s_event_snapshot.data_stale;
     auto admission = LUNASHELL::selectCodexQuestion(eventTransactionLocked(), request_id,
@@ -6029,9 +6358,39 @@ extern "C" esp_err_t LUNASHELL_codex_event_select(const char *request_id)
         s_event_snapshot.last_error = error;
         return error;
     }
+    std::memcpy(s_manual_event_id, request_id, sizeof(s_manual_event_id));
     s_next_find_at_us = 0;
     xTaskNotifyGive(s_worker);
     return ESP_OK;
+}
+
+// request_id: Exact manually opened, unanswered history item. Back preserves unread and answer state.
+// Exception: Return identity, lifecycle or snapshot publication failures without affecting a newer item.
+extern "C" esp_err_t LUNASHELL_codex_event_release_selection(const char *request_id)
+{
+    std::lock_guard<std::mutex> guard(s_mutex);
+    if (!request_id || !request_id[0] || !s_worker || !s_link_present || s_candidate_present ||
+        s_pending != Command::None || s_storage_error != ESP_OK || std::strcmp(request_id, s_manual_event_id) != 0 ||
+        std::strcmp(request_id, s_event_snapshot.request_id) != 0 || s_event_snapshot.kind == LUNASHELL::CodexEventKind::None ||
+        s_event_snapshot.state != LUNASHELL::CodexEventState::Pending || s_reply_pending ||
+        s_event_snapshot.selected_id[0] != '\0' || s_event_snapshot.selection_request_id[0] != '\0') return ESP_ERR_INVALID_STATE;
+    s_event_rollback = s_event_snapshot;
+    auto transaction = eventTransactionLocked();
+    transaction.payload = {};
+    transaction.state = LUNASHELL::CodexEventState::None;
+    transaction.request_id[0] = '\0';
+    ++s_event_snapshot.revision;
+    const esp_err_t error = publishEventLocked();
+    if (error == ESP_OK) {
+        std::memcpy(s_park_request_id, s_manual_event_id, sizeof(s_park_request_id));
+        s_manual_event_id[0] = '\0';
+        s_next_find_at_us = 0;
+        xTaskNotifyGive(s_worker);
+    } else {
+        s_event_snapshot = s_event_rollback;
+    }
+    wipePrivateReply(s_event_rollback);
+    return error;
 }
 
 // expected_request_id: Exact informational or terminal event explicitly dismissed on Cody.
@@ -6042,7 +6401,7 @@ extern "C" esp_err_t LUNASHELL_codex_event_dismiss(const char *expected_request_
     s_event_rollback = s_event_snapshot;
     const esp_err_t admission_error = LUNASHELL::dismissCodexTransaction(eventTransactionLocked(), expected_request_id);
     if (admission_error != ESP_OK) {
-        wipe(s_event_rollback.reply_speech, sizeof(s_event_rollback.reply_speech));
+        wipePrivateReply(s_event_rollback);
         ESP_LOGE(kTag, "CCP event dismiss rejected (%s)", esp_err_to_name(admission_error));
         return admission_error;
     }
@@ -6056,13 +6415,13 @@ extern "C" esp_err_t LUNASHELL_codex_event_dismiss(const char *expected_request_
         s_event_snapshot = s_event_rollback;
         s_event_snapshot.last_error = error;
         ++s_event_snapshot.revision;
-        wipe(s_event_rollback.reply_speech, sizeof(s_event_rollback.reply_speech));
+        wipePrivateReply(s_event_rollback);
         return error;
     }
     std::memcpy(s_dismissed_event_id, s_event_rollback.request_id, sizeof(s_dismissed_event_id));
     s_dismissed_event_state = s_event_rollback.kind == LUNASHELL::CodexEventKind::Question
         ? s_event_rollback.state : LUNASHELL::CodexEventState::None;
-    wipe(s_event_rollback.reply_speech, sizeof(s_event_rollback.reply_speech));
+    wipePrivateReply(s_event_rollback);
     s_reply_pending = false;
     s_next_find_at_us = 0;
     if (s_worker != nullptr) {
@@ -6155,6 +6514,14 @@ extern "C" esp_err_t LUNASHELL_codex_event_select(const char *request_id)
 esp_err_t LUNASHELL::registerCodexNameExecutor(CodexNameExecutor executor)
 {
     (void)executor;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+// request_id: Unused history selection in a profile without CCP.
+// Exception: Returns ESP_ERR_NOT_SUPPORTED without changing an event.
+extern "C" esp_err_t LUNASHELL_codex_event_release_selection(const char *request_id)
+{
+    (void)request_id;
     return ESP_ERR_NOT_SUPPORTED;
 }
 

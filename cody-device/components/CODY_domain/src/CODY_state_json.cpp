@@ -182,14 +182,17 @@ uint16_t Record::field(uint16_t object, std::string_view name) const
 
 // node: Object whose exact fields are checked.
 // names: Expected unique names, all required.
-bool Record::fields(uint16_t node, std::initializer_list<std::string_view> names) const
+// optional: Additional known names accepted at most once.
+bool Record::fields(uint16_t node, std::initializer_list<std::string_view> names,
+                    std::initializer_list<std::string_view> optional) const
 {
     if (node == 0 || nodes_[node].kind != Kind::Object) return false;
     std::size_t count = 0;
     for (uint16_t i = node + 1; i < nodes_[node].next; i = nodes_[i + 1].next) ++count;
-    if (count != names.size()) return false;
+    if (count < names.size() || count > names.size() + optional.size()) return false;
     for (const auto name : names) if (!field(node, name)) return false;
-    return true;
+    for (const auto name : optional) if (field(node, name)) --count;
+    return count == names.size();
 }
 
 // node: Index of a decoded string, or zero when missing.

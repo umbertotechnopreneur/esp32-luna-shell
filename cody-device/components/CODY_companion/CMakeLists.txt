@@ -46,6 +46,7 @@ idf_component_register(
         "src/model/CODY_battery_alerts.cpp"
         "src/scenes/CODY_scene.cpp"
         "src/scenes/CODY_onboarding.cpp"
+        "src/scenes/CODY_interrupt.cpp"
         "src/scenes/CODY_device_view.cpp"
         "src/scenes/CODY_codex_panels.cpp"
         "src/scenes/CODY_codex_browser.cpp"

@@ -3056,6 +3056,8 @@ esp_err_t DeviceSnapshotService::reportCodexLink(const CodexLinkSnapshot &codex_
         const bool peer_changed = std::strcmp(codex_link.paired_pc_id, previous.paired_pc_id) != 0;
         if (peer_changed || !codex_link.retained_link_present) {
             clear_codex_token_intervals_locked();
+            s_codex_weekly_limit = {};
+            s_codex_account = {};
             s_codex_vouchers = {};
         }
         if (codex_link.state != CodexLinkState::Connected || codex_link.command_pending ||

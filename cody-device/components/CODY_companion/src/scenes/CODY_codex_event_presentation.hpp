@@ -349,11 +349,12 @@ inline esp_err_t prepare_read_confirmation(const CODY2D::MonoFont &font, CODY2D:
 // font: Actual shared Cody body-font glyphs and metrics.
 // control: Receives native immutable rounded control geometry/style and first caption.
 // second: Receives a second caption only for an authored non-list card.
+// visual_bounds: Optional inset face. The action retains its full gesture bounds.
 // Exception: Returns exact native caption/bounds errors; previews are already bounded.
 inline esp_err_t prepare_control(const Action &action, const CODY2D::MonoFont &font,
-    CODY2D::CapsuleControl &control, CODY2D::TextLine &second)
+    CODY2D::CapsuleControl &control, CODY2D::TextLine &second, const Bounds *visual_bounds = nullptr)
 {
-    const auto &bounds = action.bounds;
+    const auto &bounds = visual_bounds != nullptr ? *visual_bounds : action.bounds;
     control = {};
     second = {};
     control.bounds = {bounds.x, bounds.y, bounds.width, bounds.height};
@@ -524,17 +525,19 @@ inline esp_err_t prepare_row_label(Action &action, uint8_t number, const char *l
     return ESP_OK;
 }
 
-// plan: Receives the requested five-line read-only viewport and its page count.
+// plan: Receives the requested read-only text viewport and its page count.
 // sources: Complete source fields, retained by their canonical owner.
 // source_count: Number of fields; empty fields are omitted without substitution.
 // page: Explicit local page; no owner state is changed while reading.
 // capacity: Measured body-font capacity, with no pixel or timing approximation.
+// lines_per_page: Rows available to content, after reserving status and controls.
+// first_top: Logical top of the first visible line.
 // Exception: Returns INVALID_SIZE for an invalid viewport/page or oversized field.
 inline esp_err_t prepare_text_page(Plan &plan, const char *const *sources, size_t source_count,
-                                  uint8_t page, size_t capacity)
+                                  uint8_t page, size_t capacity, uint8_t lines_per_page = 5, uint16_t first_top = 196)
 {
-    if (capacity < 7 || capacity >= sizeof(Line::text)) { return ESP_ERR_INVALID_SIZE; }
-    constexpr uint8_t lines_per_page = 5;
+    if (capacity < 7 || capacity >= sizeof(Line::text) || lines_per_page == 0 ||
+        lines_per_page > std::size(plan.lines)) { return ESP_ERR_INVALID_SIZE; }
     uint16_t line_number = 0;
     for (size_t index = 0; index < source_count; ++index) {
         const char *source = sources[index];
@@ -553,7 +556,7 @@ inline esp_err_t prepare_text_page(Plan &plan, const char *const *sources, size_
                 auto &line = plan.lines[plan.line_count++];
                 std::memcpy(line.text, source + offset, count);
                 line.text[count] = '\0';
-                line.top = 196U + (line_number % lines_per_page) * 26U;
+                line.top = first_top + (line_number % lines_per_page) * 26U;
                 // Review scrolling does not replay narration or typewriter audio.
                 line.instant = true;
                 line.style = index == 0 ? LineStyle::Subject : LineStyle::Detail;

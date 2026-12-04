@@ -139,18 +139,15 @@ def exercise_live_counters(device, directory, navigate, capture, heading, tap, s
         if any(frame.crop(values).tobytes() == offline_values for frame in (before, restored)):
             raise AssertionError("Context did not hide values offline and restore them on reconnection")
 
-        # Credits is a Statistics page. Capture the actual enabled sequence, including
-        # its visibility decision when Codex did not report a balance or vouchers.
+        # Unpin Context before browsing the combined Counter carousel.
+        toggle_pin()
         device.boot()
         time.sleep(1.25)
-        tap((316, 333))
-        time.sleep(1.25)
-        capture("07-codex-hub")
-        tap((180, 382))
+        tap((316, 236))
         time.sleep(1.25)
         statistics = []
         seen = set()
-        for index in range(8):
+        for index in range(11):
             publish(read_live(), credit)
             image = device.frame()[0]
             if heading(image) in seen:

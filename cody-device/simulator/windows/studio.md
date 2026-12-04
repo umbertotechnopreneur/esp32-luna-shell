@@ -108,7 +108,7 @@ Run the live Counter check from a Codex chat with the plugin connected.
 ```
 
 This check uses the native controls to browse Weekly limit reset, Context and
-Model. It opens Credits from **Codex → Statistics** when Codex reports a balance
+Model, then advances through **Counters** to Credits when Codex reports a balance
 or vouchers. The simulator disconnects and reconnects its own feed while Context
 stays pinned. The plugin stays running. The evidence folder includes frames
 before, during and after the interruption, plus a receipt identifying the

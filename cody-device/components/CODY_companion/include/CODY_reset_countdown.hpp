@@ -4,6 +4,7 @@
 
 #include "CODY2D_controls.hpp"
 #include "CODY_scene.hpp"
+#include "CODY_counter_reading.hpp"
 
 namespace CODY {
 
@@ -33,6 +34,7 @@ struct ResetCountdownView {
     int16_t utc_offset_minutes = 0;
     bool local_time = false;
     bool saved = false;
+    CounterReading reading{};
 };
 
 // The display owner retains all borrowed text and tile faces through frame retirement.
@@ -47,7 +49,7 @@ struct ResetCountdownPresentation {
         Caption previous{};
     };
     std::array<Tile, 4> tiles{};
-    std::array<Caption, 8> captions{};
+    std::array<Caption, 9> captions{};
     ResetCountdownView view{};
     const CODY2D::MonoFont *title_font = nullptr;
     const CODY2D::MonoFont *body_font = nullptr;

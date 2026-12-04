@@ -46,7 +46,10 @@ constexpr char kSoundsKey[] = "cody_sounds";
 constexpr char kScreensaverKey[] = "cody_saver";
 constexpr char kCounterModeKey[] = "cody_counter";
 constexpr char kCounterPinKey[] = "cody_ctr_pin";
+constexpr char kCreditBudgetKey[] = "cody_cr_budget";
+constexpr uint32_t kMaximumCreditBudget = 999999U;
 constexpr char kWeeklyAlarmKey[] = "cody_walarm";
+constexpr char kWeeklyThresholdsKey[] = "cody_wthresh";
 constexpr char kIdlePolicyKey[] = "cody_idle";
 constexpr char kEventCodyKey[] = "cody_evtmuse";
 constexpr char kParallaxKey[] = "cody_parallax";
@@ -594,7 +597,7 @@ esp_err_t load_counter_pin(LUNASHELL::CodyCounterPin &pin)
         error = save_preference_uint32(kCounterPinKey, 0);
     }
     if (error != ESP_OK) return error;
-    if (value > static_cast<uint32_t>(LUNASHELL::CodyCounterPin::Model)) return ESP_ERR_INVALID_ARG;
+    if (value > static_cast<uint32_t>(LUNASHELL::CodyCounterPin::Account)) return ESP_ERR_INVALID_ARG;
     pin = static_cast<LUNASHELL::CodyCounterPin>(value);
     return ESP_OK;
 }
@@ -613,6 +616,125 @@ esp_err_t persist_counter_pin(uint32_t value)
     observed.preferences.counter_pin = static_cast<LUNASHELL::CodyCounterPin>(value);
     observed.preferences.counter_pin_error = ESP_OK;
     return snapshots.reportCodyPreferences(observed.preferences);
+}
+
+// budget: Receives the exact persisted whole-credit reference; zero disables it.
+// Exception: Creates only an absent key and preserves storage and invalid-value errors.
+esp_err_t load_credit_budget(uint32_t &budget)
+{
+    uint32_t value = 0;
+    auto error = LUNASHELL::UserSettingsService::instance().getUInt32(kCreditBudgetKey, &value);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGI(kTag, "First boot: key '%s' absent; persisting default=0", kCreditBudgetKey);
+        error = save_preference_uint32(kCreditBudgetKey, 0);
+    }
+    if (error != ESP_OK) return error;
+    if (value > kMaximumCreditBudget) {
+        ESP_LOGE(kTag, "Credit budget load rejected value=%lu", static_cast<unsigned long>(value));
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    budget = value;
+    return ESP_OK;
+}
+
+// value: Explicit whole-credit reference from zero through the supported maximum.
+// Exception: Returns the original validation, snapshot, persistence or publication error.
+esp_err_t persist_credit_budget(uint32_t value)
+{
+    if (value > kMaximumCreditBudget) {
+        ESP_LOGE(kTag, "Credit budget rejected value=%lu", static_cast<unsigned long>(value));
+        return ESP_ERR_INVALID_ARG;
+    }
+    std::lock_guard<std::mutex> guard(s_preferences_mutex);
+    LUNASHELL::CodyOptionsObservation observed{};
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    auto error = snapshots.readCodyOptionsObservation(observed);
+    if (error != ESP_OK) return error;
+    error = save_preference_uint32(kCreditBudgetKey, value);
+    if (error != ESP_OK) return error;
+    observed.preferences.credit_budget = value;
+    observed.preferences.credit_budget_error = ESP_OK;
+    return snapshots.reportCodyPreferences(observed.preferences);
+}
+
+// values: Five distinct thresholds in descending order, expressed as whole percentages.
+// Exception: Returns false for unsupported values or duplicate/out-of-order thresholds.
+bool valid_weekly_thresholds(const uint8_t (&values)[5])
+{
+    for (size_t i = 0; i < std::size(values); ++i) {
+        if (values[i] > 100U || (i != 0 && values[i - 1U] <= values[i])) return false;
+    }
+    return true;
+}
+
+// values: Receives the exact durable thresholds, or remains unchanged on failure.
+// Exception: Returns the original storage error or invalid persisted values.
+esp_err_t load_weekly_thresholds(uint8_t (&values)[5])
+{
+    auto &store = LUNASHELL::UserSettingsService::instance();
+    uint8_t stored[5]{};
+    auto error = store.getBlobExact(kWeeklyThresholdsKey, stored, sizeof(stored));
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        constexpr uint8_t defaults[5] = {70, 50, 20, 10, 5};
+        ESP_LOGI(kTag, "First boot: key '%s' absent; persisting defaults=70,50,20,10,5", kWeeklyThresholdsKey);
+        error = store.setBlob(kWeeklyThresholdsKey, defaults, sizeof(defaults));
+        if (error == ESP_OK) error = store.getBlobExact(kWeeklyThresholdsKey, stored, sizeof(stored));
+        if (error == ESP_OK && std::memcmp(stored, defaults, sizeof(stored)) != 0) error = ESP_ERR_INVALID_RESPONSE;
+    }
+    if (error == ESP_OK && !valid_weekly_thresholds(stored)) error = ESP_ERR_INVALID_RESPONSE;
+    if (error == ESP_OK) std::memcpy(values, stored, sizeof(stored));
+    else ESP_LOGE(kTag, "Weekly threshold load '%s' failed (%s)", kWeeklyThresholdsKey, esp_err_to_name(error));
+    return error;
+}
+
+// preference: Stable threshold identity, independent of row order.
+// value: Explicit whole percentage; adjacent thresholds must remain distinct.
+// Exception: Returns the original snapshot, validation, storage, readback or publication error.
+esp_err_t persist_weekly_threshold(PreferenceId preference, uint32_t value)
+{
+    if (value > 100U) return ESP_ERR_INVALID_ARG;
+    const auto index = static_cast<unsigned>(preference) - static_cast<unsigned>(PreferenceId::WeeklyThreshold1);
+    if (index >= 5U) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> guard(s_preferences_mutex);
+    LUNASHELL::CodyOptionsObservation observed{};
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    auto error = snapshots.readCodyOptionsObservation(observed);
+    if (error != ESP_OK) return error;
+    auto &preferences = observed.preferences;
+    uint8_t updated[5]{};
+    if (!preferences.weekly_alarm_thresholds_valid || preferences.weekly_alarm_thresholds_error != ESP_OK) {
+        // A failed prior save can be retried only after a fresh, valid durable read.
+        error = LUNASHELL::UserSettingsService::instance().getBlobExact(kWeeklyThresholdsKey, updated, sizeof(updated));
+        if (error == ESP_OK && !valid_weekly_thresholds(updated)) error = ESP_ERR_INVALID_RESPONSE;
+        if (error != ESP_OK) {
+            ESP_LOGE(kTag, "Weekly threshold retry read failed (%s)", esp_err_to_name(error));
+            return error;
+        }
+    } else {
+        std::memcpy(updated, preferences.weekly_alarm_thresholds, sizeof(updated));
+    }
+    updated[index] = static_cast<uint8_t>(value);
+    if (!valid_weekly_thresholds(updated)) {
+        ESP_LOGE(kTag, "Weekly threshold rejected: index=%u value=%lu (%s)", index,
+            static_cast<unsigned long>(value), esp_err_to_name(ESP_ERR_INVALID_ARG));
+        return ESP_ERR_INVALID_ARG;
+    }
+    auto &store = LUNASHELL::UserSettingsService::instance();
+    error = store.setBlob(kWeeklyThresholdsKey, updated, sizeof(updated));
+    uint8_t readback[5]{};
+    if (error == ESP_OK) error = store.getBlobExact(kWeeklyThresholdsKey, readback, sizeof(readback));
+    if (error == ESP_OK && std::memcmp(updated, readback, sizeof(updated)) != 0) error = ESP_ERR_INVALID_RESPONSE;
+    preferences.weekly_alarm_thresholds_valid = error == ESP_OK;
+    preferences.weekly_alarm_thresholds_error = error;
+    if (error == ESP_OK) {
+        std::memcpy(preferences.weekly_alarm_thresholds, readback, sizeof(readback));
+        preferences.weekly_alarm_thresholds_confirmed = true;
+    }
+    else ESP_LOGE(kTag, "Weekly threshold save failed: index=%u value=%lu (%s)", index,
+        static_cast<unsigned long>(value), esp_err_to_name(error));
+    const auto publication = snapshots.reportCodyPreferences(preferences);
+    if (publication != ESP_OK) ESP_LOGE(kTag, "Weekly threshold publication failed (%s)", esp_err_to_name(publication));
+    return error != ESP_OK ? error : publication;
 }
 
 // value: Explicit zero/one weekly usage alarm choice.
@@ -756,9 +878,16 @@ static esp_err_t load_companion_preferences_locked()
     preferences.counter_pin_error = storage_error == ESP_OK ? load_counter_pin(preferences.counter_pin) : storage_error;
     if (preferences.counter_pin_error != ESP_OK)
         ESP_LOGW(kTag, "Optional Counter pin unavailable (%s)", esp_err_to_name(preferences.counter_pin_error));
+    preferences.credit_budget_error = storage_error == ESP_OK ? load_credit_budget(preferences.credit_budget) : storage_error;
+    if (preferences.credit_budget_error != ESP_OK)
+        ESP_LOGW(kTag, "Optional credit budget unavailable (%s)", esp_err_to_name(preferences.credit_budget_error));
     preferences.weekly_alarm_error = storage_error == ESP_OK
         ? load_switch(kWeeklyAlarmKey, false, preferences.weekly_alarm_enabled) : storage_error;
     preferences.weekly_alarm_valid = preferences.weekly_alarm_error == ESP_OK;
+    preferences.weekly_alarm_thresholds_error = storage_error == ESP_OK
+        ? load_weekly_thresholds(preferences.weekly_alarm_thresholds) : storage_error;
+    preferences.weekly_alarm_thresholds_valid = preferences.weekly_alarm_thresholds_error == ESP_OK;
+    preferences.weekly_alarm_thresholds_confirmed = preferences.weekly_alarm_thresholds_valid;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
     preferences.sofia_error = storage_error == ESP_OK
         ? load_switch(kSofiaKey, true, preferences.sofia_enabled) : storage_error;
@@ -1030,9 +1159,12 @@ esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value)
         return persist_counter_mode(value);
     }
     if (preference == PreferenceId::CounterPin) {
-        if (value > static_cast<uint32_t>(LUNASHELL::CodyCounterPin::Model)) return ESP_ERR_INVALID_ARG;
+        if (value > static_cast<uint32_t>(LUNASHELL::CodyCounterPin::Account)) return ESP_ERR_INVALID_ARG;
         return persist_counter_pin(value);
     }
+    if (preference == PreferenceId::CreditBudget) return persist_credit_budget(value);
+    if (preference >= PreferenceId::WeeklyThreshold1 && preference <= PreferenceId::WeeklyThreshold5)
+        return persist_weekly_threshold(preference, value);
     if (preference == PreferenceId::WeeklyAlarm) {
         if (value > 1U) return ESP_ERR_INVALID_ARG;
         return persist_weekly_alarm(value);

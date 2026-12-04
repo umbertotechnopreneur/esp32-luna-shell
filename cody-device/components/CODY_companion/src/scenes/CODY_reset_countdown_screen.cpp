@@ -66,15 +66,17 @@ ResetCountdownView project_view(const LUNASHELL::CodexWeeklyLimitSnapshot &allow
 // content: Receives the next borrowed draw callback and content revision.
 // reset_local: Matching configured-zone projection from the canonical time owner, if available.
 // saved: Historical allowance selected explicitly by the offline dashboard.
+// reading: Selected allowance observation and original age at presentation time.
 // settled_local_date: Show the known local date immediately for a single-frame preview.
 // Exception: Returns the real presentation preparation error.
 esp_err_t ResetCountdownScreen::prepare(
     const LUNASHELL::CodexWeeklyLimitSnapshot &allowance, const LUNASHELL::ClockSnapshot &clock,
     int64_t animation_time_us, const CODY2D::MonoFont &title_font,
     const CODY2D::MonoFont &body_font, SceneContent &content, const LUNASHELL::ClockLocalCalendar *reset_local,
-    bool saved, bool settled_local_date)
+    bool saved, bool settled_local_date, const CounterReading &reading)
 {
     auto view = project_view(allowance, clock, saved);
+    view.reading = reading;
     const bool same_reset = date_epoch_seconds_ == allowance.reset_unix_seconds;
     if (view.status == ResetCountdownStatus::Unavailable || view.status == ResetCountdownStatus::Stale) {
         date_started_us_ = -1;

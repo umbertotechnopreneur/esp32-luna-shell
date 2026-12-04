@@ -76,6 +76,25 @@ class NativeChatTitleReader:
         self._observation = ChatTitleObservation()
         self.error = ""
 
+    # sessions: At most one source pool of exact hook-owned chat identities.
+    # Returns only explicit native archive flags; a missing or unreadable row proves nothing.
+    def read_archive_states(self, sessions: tuple[str, ...]) -> dict[str, bool]:
+        if not sessions:
+            return {}
+        try:
+            database = resolved_native_path(self.home / "state_5.sqlite")
+            if not database.is_relative_to(self.home):
+                raise TitleSourceError("state index escapes its owner")
+            slots = ",".join("?" for _ in sessions)
+            query = f"SELECT id, archived FROM threads WHERE id IN ({slots}) AND typeof(archived)='integer'"
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as database_ro:
+                database_ro.execute("PRAGMA query_only=ON")
+                return {session: bool(value) for session, value in database_ro.execute(query, sessions)
+                        if value in (0, 1)}
+        except (OSError, ValueError, sqlite3.Error) as error:
+            print(f"CCP chat archive state unavailable: {safe_title_error(error)}", file=sys.stderr, flush=True)
+            return {}
+
     # self: Metadata-only source; one exact primary-key query cannot scan or import conversations.
     # session: Genuine hook-owned session identifier, bound as a SQL parameter.
     # cwd: Validated mutable workdir from that hook, not a thread identity.

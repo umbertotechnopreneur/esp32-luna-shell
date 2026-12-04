@@ -447,34 +447,7 @@ void observe_event(DeviceEffectsModel &model, int64_t now_us, SoundRequest &requ
         model.event_visual_kind = event.kind;
         std::memcpy(model.event_visual_request, event.request_id, sizeof(model.event_visual_request));
     }
-    switch (event.kind) {
-    case Kind::ReplyReady:
-        schedule_event_sound(model, CodexAudioCue::ResponseReady, now_us);
-        break;
-    case Kind::ApprovalOnPc:
-        schedule_event_sound(model, CodexAudioCue::ApprovalRequired, now_us);
-        break;
-    case Kind::ChecksFailed:
-        schedule_event_sound(model, CodexAudioCue::ChecksFailed, now_us);
-        break;
-    case Kind::ChecksPassed:
-        schedule_event_sound(model, CodexAudioCue::ChecksPassed, now_us);
-        break;
-    case Kind::Notice:
-    case Kind::PrPending: {
-        LUNASHELL::CodyEventVisualObservation preference{};
-        const auto error = LUNASHELL::DeviceSnapshotService::instance().readCodyEventVisualObservation(preference);
-        if (error == ESP_OK && preference.valid && preference.last_error == ESP_OK && preference.enabled) {
-            // Reuse distinct neutral clips through this owner's single correlated sound queue.
-            schedule_event_sound(model, event.kind == Kind::Notice ? CodexAudioCue::ActivityOpen :
-                CodexAudioCue::BookmarkSaved, now_us);
-        }
-        break;
-    }
-    default:
-        // Work transitions are not completed responses.
-        break;
-    }
+    // Informational updates are silent. Studio may still explicitly preview the visual reaction.
 }
 
 // model: Retained connection edge and disconnect confirmation time.
@@ -1374,8 +1347,7 @@ bool device_effects_require_attention(const DeviceEffectsModel &model)
     using Kind = LUNASHELL::CodexEventKind;
     return model.event_online && model.event.state == LUNASHELL::CodexEventState::Pending &&
         (model.event.expires_at_us <= 0 || model.last_tick_us < model.event.expires_at_us) &&
-        (model.event.kind == Kind::Question || model.event.kind == Kind::ApprovalOnPc ||
-         model.event.kind == Kind::ReplyReady);
+        model.event.kind == Kind::Question;
 }
 
 } // namespace CODY

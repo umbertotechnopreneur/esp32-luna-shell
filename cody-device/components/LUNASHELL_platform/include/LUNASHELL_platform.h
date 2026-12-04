@@ -1021,6 +1021,9 @@ esp_err_t LUNASHELL_codex_clear_reply_speech(void);
 // request_id: Exact canonical pending-question identity explicitly selected on Cody.
 // Exception: Returns actual state, freshness, deadline or canonical publication errors.
 esp_err_t LUNASHELL_codex_event_select(const char *request_id);
+// request_id: Exact manually opened informational or unanswered history item.
+// Exception: Reject a changed or submitted item. A retained pairing can send the release on reconnect.
+esp_err_t LUNASHELL_codex_event_release_selection(const char *request_id);
 // expected_request_id: Exact non-question or terminal interaction explicitly dismissed.
 // Exception: Rejects dismissal of an unanswered question or a newer request.
 esp_err_t LUNASHELL_codex_event_dismiss(const char *expected_request_id);
@@ -1029,7 +1032,7 @@ esp_err_t LUNASHELL_codex_event_dismiss(const char *expected_request_id);
 // Exception: Returns admission errors without changing the visible owner page.
 esp_err_t LUNASHELL_codex_inbox_page(uint8_t offset);
 
-// request_id: Exact published ready reply selected for dismissal.
+// request_id: Exact published informational ticket in the displayed event detail or a current inbox row.
 // Exception: Returns an identity/freshness error or admits one idempotent dismissal.
 esp_err_t LUNASHELL_codex_inbox_dismiss(const char *request_id);
 

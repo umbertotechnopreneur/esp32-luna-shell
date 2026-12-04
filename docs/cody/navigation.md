@@ -66,16 +66,30 @@ Cody remembers its place in the tour. To replay it, choose **Settings → Device
 
 ## Read a notification or answer a question
 
-Press **BOOT**, open **Notifications** and tap a message. Its title names the event.
-The chat or source appears below when available. Swipe up or tap the text to
-read more.
+An incoming question or event opens over the current screen. Cody finishes a
+touch already in progress before opening it. The interrupted page keeps its
+navigation state.
+
+- **New question** shows an amber question mark, then opens the question and
+  its choices automatically. Tap a choice to review it. Tap **Send reply** on
+  the last review page. **Waiting for Codex** covers the delivery interval.
+  **Delivered to Codex** appears after the recipient confirms the answer, then
+  Cody returns to your page.
+- An informational event shows its source and detail. Tap **Got it** to
+  acknowledge it and return. An **Approval on PC** notice directs you to the
+  computer for the permission decision.
+- If another event arrives during a reply, finish the reply first. Cody shows
+  the interrupted page before presenting the next event.
+
+To revisit messages, press **BOOT**, open **Notifications** and tap a message.
+Swipe up or tap the text to read more.
 
 Back from a detail opened in the list returns to that list position. Back from
 **Notifications** returns to the screen that opened it, including the same
 statistics page when you arrived from the dashboard.
 
-- **Informational messages.** Choose **Mark as read** when you are finished. Going back leaves the message unread. Take any requested PC approval on the computer.
-- **Questions.** Open the question, choose a reply and review the full answer. Tap **Send reply**, then wait for delivery confirmation. Going back before sending lets you choose a different answer.
+- **From history**, tap **Got it** to mark an unread message as read. **Back** returns to the list with its read state preserved. A local message already marked **Read** stays available in history.
+- Going back from reply review lets you choose a different answer before sending.
 
 Cody can show local messages while your PC is offline.
 
@@ -84,11 +98,13 @@ Cody can show local messages while your PC is offline.
 | To… | Open… |
 | --- | --- |
 | See the followed chat or what Codex is doing | **BOOT → Codex → Cody now**. Tap **View details** to read the command on several lines. Long commands also scroll below Cody. |
-| Browse or bookmark a chat | **Codex → Chats**. Save a chat to bookmark it on Cody. |
+| Read or follow one chat's events | **BOOT → Notifications** or **Codex → Chats**. Tap a chat to inspect its activity, then **Follow** to keep it selected on Cody. |
+| Reopen the followed feed or change chat | Open **BOOT → Notifications**. From the activity page, Back opens the picker. **Other notices** opens the notification inbox. |
 | See tools running together | **Codex → Active tools**. |
 | Find questions or updates from Codex | **Codex → Notifications**. |
 | See the weekly reset, context or model | **BOOT → Counters**. Swipe or use the right arrow to browse. |
-| Check remaining credits and vouchers | **Codex → Statistics → Credits**, when available. |
+| See your remaining credits and budget percentage | **BOOT → Counters**. Advance past **Model**. |
+| See usage, token history, account details or reset vouchers | **BOOT → Counters**. Continue past the balance pages to the available statistics. Use **Credits** for vouchers. |
 
 **Codex** is available from BOOT in Counter mode. Back from turn details
 returns to **Cody now**, then to the Codex menu. Closing BOOT restores the page
@@ -102,8 +118,11 @@ page during a swipe. Arrows and BOOT still open other pages. Choose
 allowance for your account. On **Model**, the Standard credit rate comes
 from the Codex pricing catalog.
 
-The percentage and light strip on **Credits** appear when a reference total
-is available. Studio can supply a reference in a labeled synthetic case.
+In **Counters**, **Remaining credits** follows **Model**. **Remaining credits
+percentage** follows it when a positive budget is saved. The balance carries the age of its source observation. If the PC disconnects, **Last seen** keeps the previous balance visible. **Waiting for first balance** appears until the first value arrives. The percentage dots show how
+much of the budget is left. Set or clear the budget under **Settings →
+Preferences → Behavior**. Swipe to **Credits** and open **Credit budget**.
+At zero, **Remaining credits** is the last page in **Counters**.
 
 ## Dashboard and Options
 

@@ -29,7 +29,7 @@
 // Compile the real presenter in this translation unit so the fixture can inspect
 // its private, immutable prepared controls. Owner boundaries abort if entered;
 // no production-only test branch or copied layout implementation exists.
-#include "../../../components/CODY_companion/src/scenes/CODY_onboarding.cpp"
+#include "CODY_onboarding.cpp"
 
 // No parameters: shared-model regression scenarios never enter device owners.
 void verify_shared_event_presentation();

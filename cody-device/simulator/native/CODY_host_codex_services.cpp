@@ -5,6 +5,7 @@
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_snapshot_internal.hpp"
 #include "CODY_host_onboarding_snapshot.hpp"
+#include "CODY_host_live_chats.hpp"
 #include "esp_timer.h"
 
 #include <atomic>
@@ -142,26 +143,30 @@ extern "C" esp_err_t LUNASHELL_codex_link_copy_pairing_code(char *buffer, size_t
 extern "C" esp_err_t LUNASHELL_codex_event_select(const char *request_id)
 { return CODY::host_onboarding::select_studio_notice(request_id); }
 
+// request_id: Exact selected Studio entry to return to its unread history row.
+extern "C" esp_err_t LUNASHELL_codex_event_release_selection(const char *request_id)
+{ return CODY::host_onboarding::release_studio_notice(request_id); }
+
 // request_id: Explicit event identity, never sent outside the simulation.
 // choice_id: Explicit selection, never transmitted to another process.
 // Exception: Returns unavailable until a host event owner is connected.
 extern "C" esp_err_t LUNASHELL_codex_event_reply(const char *request_id, const char *choice_id)
-{ return request_id && choice_id ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+{ return CODY::host_live_chats::reply(request_id, choice_id); }
 
 // request_id: Explicit event identity, never sent outside the simulation.
 // Exception: Returns unavailable until a host event owner is connected.
 extern "C" esp_err_t LUNASHELL_codex_event_dismiss(const char *request_id)
-{ return request_id ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+{ return CODY::host_live_chats::dismiss(request_id); }
 
 // offset: Requested simulated inbox cursor; no network page is requested.
 // Exception: Returns unavailable until a host inbox owner is connected.
 extern "C" esp_err_t LUNASHELL_codex_inbox_page(uint8_t offset)
 { (void)offset; return ESP_ERR_NOT_SUPPORTED; }
 
-// request_id: Exact simulated notice identity, never sent to another process.
-// Exception: Returns unavailable until a host inbox owner is connected.
+// request_id: Exact unread notice in the explicitly prepared synthetic PC inbox.
+// Exception: Preserves the fixture's identity and connection checks.
 extern "C" esp_err_t LUNASHELL_codex_inbox_dismiss(const char *request_id)
-{ return request_id ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+{ return CODY::host_onboarding::dismiss_studio_notice(request_id); }
 
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
 extern "C" esp_err_t LUNASHELL_codex_clear_reply_speech(void)

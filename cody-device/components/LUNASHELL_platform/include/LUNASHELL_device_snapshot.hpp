@@ -488,15 +488,44 @@ struct CodexVoucherSnapshot : ComponentSnapshot {
 static_assert(sizeof(CodexVoucherSnapshot) <= 88,
     "Voucher reads must remain a bounded projection outside account and hardware copies");
 
-// Explicit historical projection. Neither saved sample carries a live transport lease.
+// Origin of a single authenticated measurement. Boot-local monotonic time wins over clock corrections.
+struct CodexCounterStamp {
+    int64_t received_at_us = 0;
+    int64_t observed_utc = 0;
+    uint32_t source_age_at_receive_ms = 0;
+    bool restored_without_clock = false;
+
+    // No parameters. Even a reboot without a dated clock retains the measured value.
+    bool present() const { return received_at_us > 0 || observed_utc > 0 || restored_without_clock; }
+
+    // now_us: Device monotonic sample from this boot.
+    // now_utc: Current trusted UTC seconds, or zero when unavailable.
+    // age: Receives whole seconds since the original source observation on success.
+    // Exception: Returns false if neither clock can establish an age.
+    bool age_seconds(int64_t now_us, int64_t now_utc, uint64_t &age) const
+    {
+        if (received_at_us > 0 && now_us >= received_at_us) {
+            age = (static_cast<uint64_t>(now_us - received_at_us) / 1000 + source_age_at_receive_ms) / 1000;
+            return true;
+        }
+        if (observed_utc > 0 && now_utc >= observed_utc) {
+            age = static_cast<uint64_t>(now_utc - observed_utc);
+            return true;
+        }
+        return false;
+    }
+};
+
+// Historical fields retain their own timestamps, independently of the live transport lease.
 struct CodexSavedSnapshot {
     CodexWeeklyLimitSnapshot weekly{};
     CodexAccountSnapshot account{};
+    CodexCounterStamp weekly_stamp{}, short_stamp{}, credits_stamp{}, vouchers_stamp{}, daily_stamp{};
     int64_t weekly_observed_utc = 0;
     int64_t account_observed_utc = 0;
     esp_err_t storage_error = ESP_OK;
 };
-static_assert(sizeof(CodexSavedSnapshot) <= 336, "Saved Codex values stay outside full snapshot copies");
+static_assert(sizeof(CodexSavedSnapshot) <= 456, "Saved Codex values stay outside full snapshot copies");
 
 // History is memory-only. UTC quarter numbers identify slots, even when no
 // delta was observed. The component flags describe the latest source lease.
@@ -1068,7 +1097,10 @@ struct CodyUserNameSnapshot : ComponentSnapshot {
 
 // Settings owner publishes readback-confirmed values; consumers never read NVS.
 
-enum class CodyCounterPin : uint8_t { None = 0, WeeklyReset = 1, Context = 2, Model = 3 };
+enum class CodyCounterPin : uint8_t {
+    None = 0, WeeklyReset = 1, Context = 2, Model = 3, RemainingCredits = 4, RemainingCreditsPercentage = 5,
+    Limits = 6, Today = 7, LastSevenDays = 8, TokenHistory = 9, Credits = 10, Account = 11
+};
 
 struct CodyPreferencesSnapshot : ComponentSnapshot {
     bool shake_to_wake = false;
@@ -1081,9 +1113,15 @@ struct CodyPreferencesSnapshot : ComponentSnapshot {
     CodyCounterPin counter_pin = CodyCounterPin::None;
     esp_err_t counter_mode_error = ESP_ERR_INVALID_STATE;
     esp_err_t counter_pin_error = ESP_ERR_INVALID_STATE;
+    uint32_t credit_budget = 0; // Whole credits; zero disables the reference.
+    esp_err_t credit_budget_error = ESP_ERR_INVALID_STATE;
     bool weekly_alarm_enabled = false;
     bool weekly_alarm_valid = false;
     esp_err_t weekly_alarm_error = ESP_ERR_INVALID_STATE;
+    uint8_t weekly_alarm_thresholds[5] = {70, 50, 20, 10, 5};
+    bool weekly_alarm_thresholds_valid = false;
+    bool weekly_alarm_thresholds_confirmed = false; // Retains last readback across failed writes.
+    esp_err_t weekly_alarm_thresholds_error = ESP_ERR_INVALID_STATE;
     // Both perimeter switches share one aligned group with their independent errors.
     bool assistant_quota_ring_enabled = false;
     bool assistant_quota_ring_valid = false;

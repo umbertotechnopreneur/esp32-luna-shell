@@ -337,6 +337,7 @@ enum class OnboardingAction : uint8_t {
     QuietMinute = 55,
     QuietSave = 56,
     TestSynthVoice = 57,
+    BudgetOpen = 58, BudgetPlace = 59, BudgetDigit = 60, BudgetSave = 61,
     OpenEvent = 64,
     ViewFailures = 65,
     SendReply = 66,
@@ -410,7 +411,7 @@ struct PreferenceControl {
     CODY2D::CapsuleControl control{};
     CODY2D::TextLine value{};
     // Include the terminator for every value of the canonical uint16_t angle.
-    char value_text[6]{};
+    char value_text[16]{};
     char label_text[48]{};
     uint32_t requested_value = 0;
     bool theme_swatch = false;
@@ -794,6 +795,11 @@ GuidePresentation s_guide_presentation{};
 #endif
 QuietHoursPresentation s_presented_quiet{};
 QuietHoursDraft s_quiet_draft{};
+// Display-owned draft; persisted only by Save.
+PreferencePresentation s_presented_budget{};
+uint32_t s_budget_draft = 0;
+uint32_t s_budget_place = 1;
+bool s_budget_conflict = false;
 bool s_preference_confirmation = false;
 LUNASHELL::HardwareStatus s_network_time_observation{};
 LUNASHELL::NetworkTimeSyncState s_presented_network_time_state = LUNASHELL::NetworkTimeSyncState::Idle;
@@ -1821,7 +1827,8 @@ bool options_next_page_available()
     if (on_quick_guide()) return true; // The last guide page admits explicit completion.
     const auto *page = options_page_definition(s_options_page);
     if (page == nullptr || page->next == OptionsPage::None) return false;
-    return kDeviceFirstSetup || s_options_page == OptionsPage::Menu || s_options_page == OptionsPage::ThemesFirst;
+    return kDeviceFirstSetup || s_options_page == OptionsPage::Menu || s_options_page == OptionsPage::ThemesFirst ||
+        s_options_page == OptionsPage::Alarms;
 }
 
 // action: Stable action identity; the returned English label has flash lifetime.
@@ -1891,6 +1898,10 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
     case OnboardingAction::QuietHour: label = "Hour"; break;
     case OnboardingAction::QuietMinute: label = "Minute"; break;
     case OnboardingAction::QuietSave: label = "Save time"; break;
+    case OnboardingAction::BudgetOpen: label = "Credit budget"; break;
+    case OnboardingAction::BudgetPlace: label = "Place"; break;
+    case OnboardingAction::BudgetDigit: label = "Digit"; break;
+    case OnboardingAction::BudgetSave: label = "Save budget"; break;
     case OnboardingAction::OpenTime:
         label = "Time";
         break;
@@ -2604,7 +2615,7 @@ esp_err_t draw_gradient_action_caption(const CODY2D::TextLine &line, uint16_t vi
 // strip: Caller-owned content tile.
 // first_row: Logical tile y origin.
 // first_column: Logical tile x origin.
-// Exception: Returns the first native glyph, divider or text error.
+// Exception: Returns the first native glyph or text error.
 esp_err_t draw_preference_row(const PreferenceControl &preference, CODY2D::Surface strip,
     uint16_t first_row, uint16_t first_column)
 {
@@ -3549,6 +3560,9 @@ bool options_presentation_changed(const SettingsView &observation)
 {
     if (s_options_page == OptionsPage::QuietHours || s_options_page == OptionsPage::QuietEdit)
         return !same_quiet_hours_presentation(s_presented_quiet, project_quiet_hours(observation));
+    if (s_options_page == OptionsPage::CreditBudget)
+        return !same_preference_presentation(s_presented_budget,
+            project_settings_preference(PreferenceId::CreditBudget, observation));
     for (uint8_t index = 0; index < s_view.preference_count; ++index) {
         const auto &row = s_view.preferences[index];
         if (row.action != OnboardingAction::None) continue;
@@ -3652,7 +3666,7 @@ void format_quiet_time(uint16_t minute, char (&value)[6])
 }
 
 // action: Stable local quiet-hours control.
-// value: Two-digit editor component or short status copied into display-owned storage.
+// value: Editor component or short status copied into display-owned storage.
 // enabled: Whether the row admits a released touch.
 // Exception: Returns the original control or text preparation error.
 esp_err_t append_quiet_row(OnboardingAction action, const char *value, bool enabled)
@@ -3668,9 +3682,13 @@ esp_err_t append_quiet_row(OnboardingAction action, const char *value, bool enab
     if (error == ESP_OK) error = prepare_button(action, kDeviceFirstSetup ? nullptr : label,
         {kPreferenceLeft, top, kPreferenceWidth, kPreferenceHeight}, enabled, false, row.control, unused);
     if (error != ESP_OK) return error;
-    FlatMenuRow::prepare_icon(row.control, CODY2D::ActionIcon::Clock, Theme::accent_warm);
+    if (action == OnboardingAction::QuietHour || action == OnboardingAction::QuietMinute ||
+        action == OnboardingAction::QuietToggle || action == OnboardingAction::QuietStart ||
+        action == OnboardingAction::QuietEnd || action == OnboardingAction::QuietSave)
+        FlatMenuRow::prepare_icon(row.control, CODY2D::ActionIcon::Clock, Theme::accent_warm);
     const auto value_color = enabled ? Theme::secondary_default : kPairingCaption;
-    if (action == OnboardingAction::QuietHour || action == OnboardingAction::QuietMinute) {
+    if (action == OnboardingAction::QuietHour || action == OnboardingAction::QuietMinute ||
+        action == OnboardingAction::BudgetPlace || action == OnboardingAction::BudgetDigit) {
         // Fixed-width signs flank the value in the same halves that receive the touch.
         std::snprintf(row.label_text, sizeof(row.label_text), "-     %s     +", value);
         error = UI::prepare_text(Typography::system(), label,
@@ -3709,6 +3727,15 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         if (s_options_page == OptionsPage::Display || s_options_page == OptionsPage::Behavior) s_view.menu_page = 1;
         if (s_options_page == OptionsPage::DisplayRings || s_options_page == OptionsPage::BehaviorMore) s_view.menu_page = 2;
         if (s_options_page == OptionsPage::Time || s_options_page == OptionsPage::BehaviorMoreSettings) s_view.menu_page = 3;
+        if (s_options_page == OptionsPage::Behavior || s_options_page == OptionsPage::BehaviorMore ||
+            s_options_page == OptionsPage::BehaviorMoreSettings || s_options_page == OptionsPage::CreditBudget) {
+            s_view.menu_page_count = 4;
+            if (s_options_page == OptionsPage::CreditBudget) s_view.menu_page = 4;
+        }
+        if (s_options_page == OptionsPage::Alarms || s_options_page == OptionsPage::AlarmThresholdsMore) {
+            s_view.menu_page = s_options_page == OptionsPage::Alarms ? 1 : 2;
+            s_view.menu_page_count = 2;
+        }
         if (s_options_page == OptionsPage::ThemesFirst || s_options_page == OptionsPage::ThemesSecond) {
             s_view.menu_page = s_options_page == OptionsPage::ThemesFirst ? 1 : 2;
             s_view.menu_page_count = 2;
@@ -3810,6 +3837,28 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         capture_settings_view(s_settings_capture, options_settings_domains(s_options_page));
         captured = &s_settings_capture;
     }
+    if (s_options_page == OptionsPage::CreditBudget || s_options_page == OptionsPage::CreditBudgetEdit) {
+        if (s_options_page == OptionsPage::CreditBudget) {
+            s_presented_budget = project_settings_preference(PreferenceId::CreditBudget, *captured);
+            char value[16]{};
+            if (s_presented_budget.available && s_presented_budget.value != 0)
+                std::snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(s_presented_budget.value));
+            else std::snprintf(value, sizeof(value), "%s", s_presented_budget.available ? "Off" : "N/A");
+            error = append_quiet_row(OnboardingAction::BudgetOpen, value, s_presented_budget.available && !s_command_pending);
+        } else {
+            char place[16]{};
+            const char digit[] = {static_cast<char>('0' + (s_budget_draft / s_budget_place) % 10U), '\0'};
+            char value[16]{};
+            std::snprintf(place, sizeof(place), "%lu", static_cast<unsigned long>(s_budget_place));
+            if (s_budget_draft == 0) std::snprintf(value, sizeof(value), "0 (off)");
+            else std::snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(s_budget_draft));
+            error = append_quiet_row(OnboardingAction::BudgetPlace, place, !s_command_pending);
+            if (error == ESP_OK) error = append_quiet_row(OnboardingAction::BudgetDigit, digit, !s_command_pending);
+            if (error == ESP_OK) error = append_quiet_row(OnboardingAction::BudgetSave,
+                s_budget_conflict ? "Changed: reopen" : value, !s_command_pending && !s_budget_conflict);
+        }
+        return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
+    }
     if (s_options_page == OptionsPage::QuietHours || s_options_page == OptionsPage::QuietEdit) {
         const auto quiet = project_quiet_hours(*captured);
         const bool available = quiet.available;
@@ -3908,6 +3957,13 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     };
     static constexpr Row alarm_rows[] = {
         {PreferenceId::WeeklyAlarm, "Weekly limit alerts", Icon::Clock, Theme::accent_warm},
+        {PreferenceId::WeeklyThreshold1, "Alert 1", Icon::Clock, Theme::accent_warm},
+        {PreferenceId::WeeklyThreshold2, "Alert 2", Icon::Clock, Theme::accent_warm},
+        {PreferenceId::WeeklyThreshold3, "Alert 3", Icon::Clock, Theme::accent_warm},
+    };
+    static constexpr Row alarm_more_rows[] = {
+        {PreferenceId::WeeklyThreshold4, "Alert 4", Icon::Clock, Theme::accent_warm},
+        {PreferenceId::WeeklyThreshold5, "Alert 5", Icon::Clock, Theme::accent_warm},
     };
     static constexpr Row idle_rows[] = {
         {PreferenceId::IdleMode, "After inactivity", Icon::Motion, Theme::primary_muted},
@@ -3960,6 +4016,9 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     } else if (s_options_page == OptionsPage::Alarms) {
         rows = alarm_rows;
         row_count = std::size(alarm_rows);
+    } else if (s_options_page == OptionsPage::AlarmThresholdsMore) {
+        rows = alarm_more_rows;
+        row_count = std::size(alarm_more_rows);
     } else if (s_options_page == OptionsPage::IdleOptions) {
         rows = idle_rows;
         row_count = std::size(idle_rows);
@@ -4016,6 +4075,12 @@ esp_err_t prepare_options_content(SceneFrame &scene,
                     value = target.value_text;
                 }
                 target.requested_value = projected.value == 0U ? 180U : 0U;
+            }
+            if (row.identity >= PreferenceId::WeeklyThreshold1 && row.identity <= PreferenceId::WeeklyThreshold5) {
+                std::snprintf(target.value_text, sizeof(target.value_text), "- %lu%% +",
+                    static_cast<unsigned long>(projected.value));
+                value = target.value_text;
+                target.requested_value = projected.value;
             }
             if (row.identity == PreferenceId::Brightness) {
                 const uint32_t percent = projected.value;
@@ -4141,17 +4206,8 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         error = append_options_action(OnboardingAction::ScheduleBirthIntro, !s_command_pending && !s_birth_intro_scheduled);
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
-    if (s_options_page == OptionsPage::Alarms && kDeviceFirstSetup) {
-        error = UI::prepare_text(Typography::secondary(), "When your allowance drops to",
-            {kPreferenceLeft, 221, kPreferenceWidth, 28}, Theme::text_secondary, s_view.lines[0], 32);
-        if (error == ESP_OK) error = UI::prepare_text_with_fallback(Typography::system(), "70%, 50%, 20%, 10% or 5%",
-            {kPreferenceLeft, 250, kPreferenceWidth, 32}, Theme::text_bright, s_view.lines[1], 32, &Typography::secondary());
-        if (error != ESP_OK) return error;
-        s_view.line_count = 2;
-        s_view.instant_lines[0] = true;
-        s_view.instant_lines[1] = true;
-    }
     if (s_options_page == OptionsPage::Time || s_options_page == OptionsPage::Alarms ||
+        s_options_page == OptionsPage::AlarmThresholdsMore ||
         s_options_page == OptionsPage::IdleOptions || s_options_page == OptionsPage::ThemesFirst ||
         s_options_page == OptionsPage::ThemesSecond)
         return prepare_action(OnboardingAction::None, false);
@@ -8030,6 +8086,7 @@ static OptionsPage studio_options_page(const char *target)
         {"cody.settings.behavior-more", OptionsPage::BehaviorMore},
         {"cody.settings.behavior-settings", OptionsPage::BehaviorMoreSettings},
         {"cody.settings.alarms", OptionsPage::Alarms},
+        {"cody.settings.alarm-thresholds", OptionsPage::AlarmThresholdsMore},
         {"cody.settings.idle", OptionsPage::IdleOptions},
         {"cody.settings.personalization", OptionsPage::CodyOptions},
         {"cody.settings.themes-first", OptionsPage::ThemesFirst},
@@ -8873,7 +8930,7 @@ bool take_audio_preference_result(bool &refresh, PreferenceId &preference, esp_e
 // Exception: Returns the original argument or worker admission error.
 esp_err_t request_counter_pin(LUNASHELL::CodyCounterPin page)
 {
-    if (page > LUNASHELL::CodyCounterPin::Model) return ESP_ERR_INVALID_ARG;
+    if (page > LUNASHELL::CodyCounterPin::Account) return ESP_ERR_INVALID_ARG;
     return enqueue(Work::SaveCounterPin, 0, 0, static_cast<uint32_t>(page));
 }
 
@@ -9502,6 +9559,9 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
             if (result.command.work == Work::ScheduleBirthIntro && result.error == ESP_OK)
                 s_birth_intro_scheduled = true;
             if (result.error == ESP_OK && result.command.work == Work::SavePreference &&
+                result.command.preference == PreferenceId::CreditBudget && s_options_page == OptionsPage::CreditBudgetEdit) {
+                error = show_options_page(scene, OptionsPage::CreditBudget);
+            } else if (result.error == ESP_OK && result.command.work == Work::SavePreference &&
                 (result.command.preference == PreferenceId::QuietStart || result.command.preference == PreferenceId::QuietEnd) &&
                 s_options_page == OptionsPage::QuietEdit) {
                 error = show_options_page(scene, OptionsPage::QuietHours);
@@ -9684,7 +9744,8 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
     if (companion || idle_options) {
         // The first-run guide owns its pairing journey. Outside the guide, an incoming
         // notification keeps its existing priority over the brief success reaction.
-        if (!(s_first_run_guide && s_pc_greeting_started_us >= 0)) {
+        const bool explicit_detail = s_open_notification[0] != '\0' || is_codex_event_route(s_route);
+        if ((!kDeviceFirstSetup || explicit_detail) && !(s_first_run_guide && s_pc_greeting_started_us >= 0)) {
             bool event_handled = false;
             const esp_err_t event_error = present_codex_event(codex_link, scene,
                 inactivity_active_time_us, changed, event_handled);
@@ -10130,7 +10191,7 @@ UI::NavigationButton onboarding_navigation_button(NavigationDirection direction)
 
 // scene: Current Options frame; callers admit only a complete visible released action.
 // action: Stable action identity shared by flat rows and the legacy footer.
-// touch_x: Original logical contact x, used only to select the quiet-hours edit direction.
+// touch_x: Original logical contact x, used to select an editor adjustment direction.
 // Exception: Preserves original route/command errors; persistence stays on the existing worker.
 esp_err_t activate_options_action(SceneFrame &scene, OnboardingAction action, int16_t touch_x)
 {
@@ -10146,6 +10207,46 @@ esp_err_t activate_options_action(SceneFrame &scene, OnboardingAction action, in
         }
     }
     switch (action) {
+    case OnboardingAction::BudgetOpen: {
+        capture_settings_view(s_settings_capture, settings_domain(SettingsDomain::Options));
+        const auto current = project_settings_preference(PreferenceId::CreditBudget, s_settings_capture);
+        if (!same_preference_presentation(s_presented_budget, current)) {
+            const auto error = prepare_options_content(scene, &s_settings_capture);
+            return error == ESP_OK ? attach_content(scene) : error;
+        }
+        if (!current.available) return ESP_OK;
+        s_budget_draft = current.value;
+        s_budget_place = 1;
+        s_budget_conflict = false;
+        return show_options_page(scene, OptionsPage::CreditBudgetEdit);
+    }
+    case OnboardingAction::BudgetPlace:
+    case OnboardingAction::BudgetDigit: {
+        const bool increase = touch_x >= kPreferenceLeft + kPreferenceWidth / 2;
+        if (action == OnboardingAction::BudgetPlace) {
+            s_budget_place = increase ? (s_budget_place == 100000U ? 1U : s_budget_place * 10U) :
+                (s_budget_place == 1U ? 100000U : s_budget_place / 10U);
+        } else {
+            const uint32_t digit = (s_budget_draft / s_budget_place) % 10U;
+            const uint32_t replacement = increase ? (digit + 1U) % 10U : (digit + 9U) % 10U;
+            s_budget_draft = s_budget_draft - digit * s_budget_place + replacement * s_budget_place;
+        }
+        const auto error = prepare_options_content(scene);
+        return error == ESP_OK ? attach_content(scene) : error;
+    }
+    case OnboardingAction::BudgetSave: {
+        capture_settings_view(s_settings_capture, settings_domain(SettingsDomain::Options));
+        const auto current = project_settings_preference(PreferenceId::CreditBudget, s_settings_capture);
+        if (!same_preference_presentation(s_presented_budget, current)) {
+            s_budget_conflict = true;
+            const auto error = prepare_options_content(scene, &s_settings_capture);
+            return error == ESP_OK ? attach_content(scene) : error;
+        }
+        auto error = enqueue_preference(PreferenceId::CreditBudget, s_budget_draft);
+        if (error != ESP_OK) s_preference_error = error;
+        error = prepare_options_content(scene);
+        return error == ESP_OK ? attach_content(scene) : error;
+    }
     case OnboardingAction::Connections:
         s_connections_from_options = kDeviceFirstSetup;
         return enter_route(Route::SetupMenu, scene);
@@ -11127,7 +11228,23 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
                 }
                 if (row.action != OnboardingAction::None)
                     return activate_options_action(scene, row.action, s_swipe_start.x);
-                esp_err_t error = enqueue_preference(row.identity, row.requested_value);
+                uint32_t value = row.requested_value;
+                if (row.identity >= PreferenceId::WeeklyThreshold1 && row.identity <= PreferenceId::WeeklyThreshold5) {
+                    const auto threshold_index = static_cast<unsigned>(row.identity) -
+                        static_cast<unsigned>(PreferenceId::WeeklyThreshold1);
+                    const auto &thresholds = s_settings_capture.options.preferences.weekly_alarm_thresholds;
+                    const uint32_t minimum = threshold_index == 4U ? 0U : static_cast<uint32_t>(thresholds[threshold_index + 1U]) + 1U;
+                    const uint32_t maximum = threshold_index == 0U ? 100U : static_cast<uint32_t>(thresholds[threshold_index - 1U]) - 1U;
+                    const auto adjustment_split = row.value.bounds.x + row.value.bounds.width / 2U;
+                    if (s_swipe_start.x < adjustment_split) {
+                        if (value <= minimum) return ESP_OK;
+                        --value;
+                    } else {
+                        if (value >= maximum) return ESP_OK;
+                        ++value;
+                    }
+                }
+                esp_err_t error = enqueue_preference(row.identity, value);
                 if (error != ESP_OK) {
                     s_preference_error = error;
                 }

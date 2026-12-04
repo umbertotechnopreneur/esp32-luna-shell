@@ -24,7 +24,20 @@ To view the plugin's data on your PC, open [Live Codex in Studio](../../../cody-
 The Windows and Linux service uses local MCP for Codex, CCP1 for pairing and
 companion services, and CCP2 for authenticated state synchronization.
 
-CCP **0.7.8** includes voice conversations and the local Studio telemetry reader and handles native tool records
+CCP **0.7.13** groups observed work by chat, turn and operation. Open **BOOT → Notifications**
+or **Codex → Chats**, pick a chat to read its activity, and tap **Follow** to keep that
+feed on this Cody. The desktop's chat and counter projection keep their own selection.
+An actionable question from another chat shows its own project and chat title.
+After the recipient acknowledges the answer, Cody restores the activity page you left.
+
+CCP uses one signed device profile with each confirmed heartbeat.
+A reply notification identifies the originating chat. On supporting devices, the
+first page shows the original message and one swipe opens the final answer from
+that same turn. The encrypted previews are limited to 128 display characters
+each. The full conversation stays in Codex.
+A paired Cody contacts the authenticated PC directly while the link is live. It broadcasts again
+on rediscovery. Each delivered counter has its own receipt and bounded retry.
+It includes voice conversations and the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
 so a newly installed client can read the broker owned by an already open Codex chat.
 The installed plugin owns the local connection between Codex and Cody.
@@ -542,9 +555,11 @@ literal shell call. Cody shows the public switches it recognizes, for example
 `git status --short --branch` or `dotnet test --no-restore`. Private paths,
 expressions and arbitrary argument values stay on the PC.
 
-A device with projection receipts confirms activity and technical data separately
-after publication to its snapshot service. The broker sends each packet at most
-three times per authenticated exchange. A repeated packet keeps the original
+Cody confirms activity, technical counters, weekly allowance, account balance
+and vouchers independently after its snapshot service accepts each packet.
+The broker resends a missing part after 350 ms, up to three sends in the
+same authenticated exchange. See `projection_delivery.parts` in connection
+status for each part's attempt count and application receipt. A repeated packet keeps the original
 observation time. On the Context page, an older coherent token count is marked
 as the last measurement. A newly selected chat waits for its own token count.
 

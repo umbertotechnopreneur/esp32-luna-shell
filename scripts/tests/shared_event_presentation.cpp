@@ -88,7 +88,9 @@ void verify_shared_event_presentation()
     assert(plan.actions[0].id == Presentation::ActionId::Send && !plan.actions[0].enabled);
     assert(Presentation::prepare_control(plan.actions[0], CODY::SceneData::body_font, control, second) == ESP_OK);
     assert(plan.actions[0].tone == LUNASHELL::CodexChoiceTone::Positive);
-    assert(control.icon == CODY2D::ActionIcon::Arrow && control.caption.color == CODY::Theme::text_muted);
+    assert(control.icon == CODY2D::ActionIcon::Arrow);
+    const auto send_ink = CODY::UI::raised_button_ink(CODY::UI::ButtonTone::Positive);
+    assert(control.caption.color == send_ink && control.icon_color == send_ink);
     assert(!control.enabled && control.bounds.y == 352);
     assert(std::strcmp(plan.actions[0].label, "Send reply") == 0);
     assert(Presentation::activate(event, context, plan.actions[0], navigation, effect) == ESP_ERR_INVALID_STATE);

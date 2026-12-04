@@ -165,6 +165,29 @@ esp_err_t read_notifications(uint16_t offset, NotificationsPage &result)
 #endif
 }
 
+// after_id: Last local arrival already presented, independent of the inbox scroll position.
+// result: Owns a coherent copy; zero ID means no eligible record is retained.
+// Exception: Returns NOT_SUPPORTED outside the firmware owner.
+esp_err_t next_unread_notification(uint32_t after_id, Notification &result)
+{
+    result = {};
+#ifdef ESP_PLATFORM
+    portENTER_CRITICAL(&s_lock);
+    for (uint16_t index = 0; index < s_count; ++index) {
+        const auto &item = s_notifications[(s_oldest + index) % kNotificationCapacity];
+        if (!item.read && item.id > after_id) {
+            result = item;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_lock);
+    return ESP_OK;
+#else
+    (void)after_id;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
 // id: Exact retained notification ID; zero is never assigned.
 // result: Receives that record, never a replacement at an old index.
 // Exception: Returns invalid input, not found after eviction, or unsupported host.

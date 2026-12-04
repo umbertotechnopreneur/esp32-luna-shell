@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any
 
-from ccp_codex_hooks import require_id
+from ccp_codex_hooks import PREVIEW_LIMIT, ReplyPreview, require_id
 from ccp_state_registry import QUESTION_LIMITS, RegistryRejection, token
 from ccp_state_storage import RegistryStorage, RegistryStorageError
 
@@ -40,7 +40,6 @@ MAX_TICKETS = 128
 MAX_TTL_SECONDS = 180
 INBOX_PAGE_SIZE = 3
 TERMINAL_RETENTION_SECONDS = 600.0
-TERMINAL_DISPLAY_SECONDS = 8.0
 IDENTITY = re.compile(r"^[0-9a-f]{32}$")
 CAPABILITY = re.compile(r"^[0-9a-f]{64}$")
 DEVICE_ID = re.compile(r"^[0-9a-f]{12}$")
@@ -146,6 +145,7 @@ class Ticket:
     association_id: str = ""
     native_session: str = ""
     published: bool = False
+    parked: bool = False
     device_terminal_state: str = ""
     active_on_device: bool = False
     question_id: str = ""
@@ -159,6 +159,8 @@ class Ticket:
     state_observed_ns: int = 0
     state_restored: bool = False
     # Volatile only; native replies never enter the durable question checkpoint.
+    reply_preview: ReplyPreview | None = None
+    preview_deadline: float = 0.0
     reply_speech: tuple[str, ...] = ()
     reply_segment: int = 0
     reply_sent_segment: int = -1
@@ -552,6 +554,7 @@ class InteractionStore:
         self._notification_storage = notification_storage
         self._notification_failure: RegistryStorageError | None = None
         self._selected_notices: dict[tuple[str, str], str] = {}
+        self._manual_offers: dict[tuple[str, str], str] = {}
         if notification_storage is not None and (not isinstance(owner_id, str) or IDENTITY.fullmatch(owner_id) is None):
             raise RegistryStorageError("Notification ledger requires a retained PC identity")
         if storage is not None:
@@ -728,7 +731,7 @@ class InteractionStore:
             raise self._notification_failure
         rows = [{"request_id": item.request_id, "device_id": item.device_id,
                  "association": item.association_id, "payload": encode_payload(item.payload),
-                 "source": item.source, "published": item.published,
+                 "source": item.source, "published": item.published, "parked": item.parked,
                  "native_session": item.native_session, "capability_digest": item.capability_digest}
                 for item in tickets.values() if item.payload.kind != EventKind.QUESTION and item.state == "pending"]
         origins = [{"request_id": item.request_id, "title": item.payload.origin_title}
@@ -756,7 +759,8 @@ class InteractionStore:
             for row in document["notifications"]:
                 expected = {"request_id", "device_id", "association", "payload", "source", "published",
                             "native_session", "capability_digest"}
-                if (not isinstance(row, dict) or set(row) != expected
+                if (not isinstance(row, dict) or set(row) - {"parked"} != expected
+                        or type(row.get("parked", False)) is not bool
                         or any(not isinstance(row[name], str) for name in expected - {"published"})
                         or type(row["published"]) is not bool
                         or IDENTITY.fullmatch(row["request_id"]) is None or row["request_id"] == ZERO_TICKET
@@ -774,7 +778,8 @@ class InteractionStore:
                 notices[row["request_id"]] = Ticket(
                     row["request_id"], "", row["device_id"], payload, row["source"], now, now,
                     association_id=row["association"], native_session=row["native_session"],
-                    published=row["published"], capability_digest=row["capability_digest"], state_restored=True)
+                    published=row["published"], parked=row.get("parked", False),
+                    capability_digest=row["capability_digest"], state_restored=True)
             origins = {}
             for row in document["question_origins"]:
                 if (not isinstance(row, dict) or set(row) != {"request_id", "title"}
@@ -827,6 +832,9 @@ class InteractionStore:
         if notification_durable:
             self._save_notifications(staged)
         self._tickets = staged
+        self._manual_offers = {key: identity for key, identity in self._manual_offers.items()
+                               if identity in staged and staged[identity].state == "pending"
+                               and (staged[identity].device_id, staged[identity].association_id) == key}
         self._selected_notices = {key: identity for key, identity in self._selected_notices.items()
                                   if identity in staged and staged[identity].state == "pending"
                                   and staged[identity].payload.kind != EventKind.QUESTION
@@ -839,6 +847,8 @@ class InteractionStore:
         now = self._clock()
         changes: dict[str, Ticket | None] = {}
         for identity, ticket in self._tickets.items():
+            if ticket.reply_preview is not None and (ticket.state != "pending" or now >= ticket.preview_deadline):
+                ticket.reply_preview = None
             if (ticket.payload.kind != EventKind.QUESTION and ticket.reply_speech
                     and ticket.reply_deadline > 0 and now >= ticket.reply_deadline):
                 changes[identity] = replace(ticket, reply_speech=(), reply_deadline=0.0,
@@ -850,9 +860,10 @@ class InteractionStore:
                 continue
             if ticket.terminal_at is None or now - ticket.terminal_at < TERMINAL_RETENTION_SECONDS:
                 continue
+            if ticket.payload.kind == EventKind.QUESTION and ticket.active_on_device:
+                continue
             if self._storage is not None and ticket.payload.kind == EventKind.QUESTION:
                 if (ticket.question_state == "open"
-                        or (ticket.active_on_device and not ticket.device_terminal_state)
                         or (ticket.state_exposed and not ticket.state_terminal_seen)):
                     continue
             changes[identity] = None
@@ -874,9 +885,11 @@ class InteractionStore:
     # ttl_seconds: Bounded complete request/recipient-acknowledgement lifetime.
     # association_id: Internal digest binding this ticket to the active association, never a wire identity.
     # native_session: Genuine origin identity; resumed activity never deletes unread notices.
+    # reply_preview: Volatile excerpts of the genuine prompt and final answer for this exact completed turn.
     # Raises ValueError if the target/content/TTL is invalid or a bounded queue is occupied.
     def enqueue(self, device_id: str, payload: EventPayload, source: str, ttl_seconds: int = 180,
-                association_id: str = "", native_session: str = "", reply_speech: str = "") -> dict[str, Any]:
+                association_id: str = "", native_session: str = "", reply_speech: str = "",
+                reply_preview: ReplyPreview | None = None) -> dict[str, Any]:
         if not isinstance(device_id, str) or DEVICE_ID.fullmatch(device_id) is None:
             raise ValueError("A retained Cody device_id is required")
         if source not in {"LAN", "SIMULATED", "UNOBSERVED"}:
@@ -889,6 +902,15 @@ class InteractionStore:
                 (reply_speech and (payload.kind != EventKind.REPLY_READY or not native_session or
                  not association_id))):
             raise ValueError("Reply speech requires a bounded native reply and active association")
+        if reply_preview is not None:
+            if (source != "LAN" or payload.kind != EventKind.REPLY_READY or not association_id or not native_session
+                    or not isinstance(reply_preview, ReplyPreview) or not (reply_preview.prompt or reply_preview.answer)):
+                raise ValueError("Reply preview requires a native physical reply and active association")
+            for text, truncated in ((reply_preview.prompt, reply_preview.prompt_truncated),
+                                    (reply_preview.answer, reply_preview.answer_truncated)):
+                if (not isinstance(text, str) or len(text) > PREVIEW_LIMIT or type(truncated) is not bool
+                        or (not text and truncated) or any(not 32 <= ord(c) <= 126 for c in text)):
+                    raise ValueError("Invalid native reply display excerpt")
         segments = split_reply_speech(reply_speech) if reply_speech else ()
         question = payload.kind == EventKind.QUESTION
         durable_store = self._storage if question else self._notification_storage
@@ -922,6 +944,7 @@ class InteractionStore:
             ticket = Ticket(
                 request_id, "" if durable else capability, device_id, payload, source, now, now + ttl_seconds,
                 association_id=association_id, native_session=native_session,
+                reply_preview=reply_preview, preview_deadline=now + 3600.0 if reply_preview else 0.0,
                 reply_speech=segments,
                 reply_deadline=now + 3600.0 if segments else 0.0,
                 question_id=question_id, question_state="open" if question else "",
@@ -932,6 +955,19 @@ class InteractionStore:
             result = self._public(ticket)
             result["capability"] = capability
             return result
+
+    # device_id: Authenticated physical target of this same reply.
+    # association_id: Current active key digest for the target.
+    # request_id: Published reply ticket; lookup never substitutes another turn or device.
+    def reply_preview(self, device_id: str, association_id: str, request_id: str) -> ReplyPreview | None:
+        with self._condition:
+            self._expire()
+            ticket = self._tickets.get(request_id)
+            if (ticket is None or ticket.source != "LAN" or ticket.device_id != device_id or not ticket.published
+                    or ticket.state != "pending" or ticket.payload.kind != EventKind.REPLY_READY
+                    or not association_id or not hmac.compare_digest(ticket.association_id, association_id)):
+                return None
+            return ticket.reply_preview
 
     # device_id: Authenticated current recipient.
     # association_id: Digest of that recipient's current active key.
@@ -1022,16 +1058,23 @@ class InteractionStore:
 
     # request_id: Exact ticket correlated by the native tool hook.
     # title: Actual admitted originating chat title; an empty source never erases a known title.
+    # project: Bounded project label observed on the same native invocation.
     # Raises ValueError for an unknown or uncorrelated question, or invalid display text.
-    def set_question_origin(self, request_id: str, title: str) -> None:
+    def set_question_origin(self, request_id: str, title: str, project: str = "") -> None:
         bounded_text(title, "origin title", 255, True)
-        if not title:
+        bounded_text(project, "origin project", 24, True)
+        if not title and not project:
             return
         with self._condition:
             ticket = self._tickets.get(request_id)
             if ticket is None or ticket.payload.kind != EventKind.QUESTION or not ticket.chat_id:
                 raise ValueError("Origin title requires a correlated native question")
-            self._commit({request_id: replace(ticket, payload=replace(ticket.payload, origin_title=title))})
+            # Context is immutable once offered. Origin title can be refined by a later
+            # correlated hook even when the first offer reached Cody before the hook.
+            context = ticket.payload.context if ticket.published else project or ticket.payload.context
+            payload = replace(ticket.payload, origin_title=title or ticket.payload.origin_title, context=context)
+            if payload != ticket.payload:
+                self._commit({request_id: replace(ticket, payload=payload)})
 
     # No parameters: exact turn identities pinned by retained semantic questions.
     def associated_question_turns(self) -> frozenset[tuple[str, str]]:
@@ -1307,6 +1350,29 @@ class InteractionStore:
             closed = replace(ticket, device_terminal_state=state, device_closure_evidence="event_ack")
             self._commit({ticket.request_id: closed})
 
+    # device_id: Confirmed physical or simulated recipient.
+    # association_id: Authenticated pairing which owns the current presentation.
+    # request_id: Exact manual history selection released by Back. Its content remains unread.
+    # Raises RegistryStorageError if recording this change failed.
+    def park_presentation(self, device_id: str, association_id: str, request_id: str) -> None:
+        with self._condition:
+            self._expire()
+            ticket = self._tickets.get(request_id)
+            key = (device_id, association_id)
+            if (ticket is None or not association_id or (ticket.device_id, ticket.association_id) != key or
+                    ticket.state != "pending" or ticket.selected_id or not ticket.published):
+                return
+            # A signed device request can also leave the automatic card it reopened from history.
+            active = (self._manual_offers.get(key) == request_id or self._selected_notices.get(key) == request_id
+                      or (ticket.payload.kind == EventKind.QUESTION and ticket.active_on_device))
+            if not active:
+                return
+            self._commit({request_id: replace(ticket, parked=True, active_on_device=False)})
+            if self._manual_offers.get(key) == request_id:
+                self._manual_offers.pop(key)
+            if self._selected_notices.get(key) == request_id:
+                self._selected_notices.pop(key)
+
     # self: Informational queue owner retiring only a notice actually dismissed on Cody.
     # device_id: Authenticated peer identity.
     # request_id: Exact published informational ticket, never a question.
@@ -1360,14 +1426,11 @@ class InteractionStore:
             retained = next((item for item in notices if item.request_id == retained_id), None)
             if retained is not None:
                 return retained.payload.pc_severity is not None
-            if current in questions or questions:
+            if (any(item.active_on_device for item in questions) or current in questions or
+                    (current is not None and current.payload.kind == EventKind.QUESTION and current.state in TERMINAL_STATES)):
                 return False
-            now = self._clock()
-            if any(item.payload.kind == EventKind.QUESTION and item.active_on_device and
-                   item.state in TERMINAL_STATES and item.terminal_at is not None and
-                   now - item.terminal_at < TERMINAL_DISPLAY_SECONDS for item in relevant):
-                return False
-            return bool(notices and notices[-1].payload.pc_severity is not None)
+            next_event = next((item for item in relevant if not item.parked and item.state not in CLOSED_TICKETS), None)
+            return next_event is not None and next_event.payload.pc_severity is not None
 
     # device_id: Authenticated active Cody peer.
     # association_id: Current active-key digest.
@@ -1460,9 +1523,10 @@ class InteractionStore:
                     continue
                 if item.payload.kind == EventKind.QUESTION and self._storage_failure is not None:
                     raise self._storage_failure
-                if current_id == ZERO_TICKET and item.state == "unavailable" and item.active_on_device:
-                    # The peer reports no displayed ticket. This clears the
-                    # presentation claim without claiming an EVENTACK.
+                if (current_id == ZERO_TICKET and item.active_on_device and
+                        (item.state == "unavailable" or item.device_terminal_state)):
+                    # The authenticated peer has left the question. Keep its
+                    # exact transport result and release only the presentation.
                     item = replace(item, active_on_device=False)
                     changes[item.request_id] = item
                 relevant[item.request_id] = item
@@ -1497,9 +1561,6 @@ class InteractionStore:
             closing = [item for item in relevant.values() if item.payload.kind == EventKind.QUESTION
                        and item.active_on_device and item.published and item.state in TERMINAL_STATES
                        and not item.device_terminal_state]
-            recent = [item for item in relevant.values() if item.payload.kind == EventKind.QUESTION
-                      and item.active_on_device and item.state in TERMINAL_STATES and item.terminal_at is not None
-                      and now - item.terminal_at < TERMINAL_DISPLAY_SECONDS]
             notices = [item for item in relevant.values() if item.payload.kind != EventKind.QUESTION
                        and item.state == "pending" and (supports_pc_alert or item.payload.pc_severity is None)]
             target = None
@@ -1517,17 +1578,23 @@ class InteractionStore:
                 else:
                     self._selected_notices.pop((device_id, association_id), None)
             retained_notice_id = self._selected_notices.get((device_id, association_id))
-            retained_notice = next((item for item in notices if item.request_id == retained_notice_id), None)
-            if retained_notice_id and retained_notice is None:
-                self._selected_notices.pop((device_id, association_id), None)
-            # A terminal question remains ahead of its successor until Cody
-            # actually closes the retained presentation.
-            active_current = current if current in questions else None
-            ticket = (closing[0] if closing else target if target is not None else
-                      active_current if current_state in {"sending", "received"} else
-                      retained_notice if retained_notice is not None else
-                      active_current if active_current is not None else questions[0] if questions else
-                      recent[-1] if recent else notices[-1] if notices else None)
+            retained_notice = relevant.get(retained_notice_id)
+            if retained_notice is not None and retained_notice.state != "pending":
+                retained_notice = None
+            # A signed terminal receipt records transport closure. A subsequent
+            # FIND still naming that question means Cody has not left its result.
+            current_question = current if (current is not None and current.payload.kind == EventKind.QUESTION
+                and (current in questions or current.state in TERMINAL_STATES)) else None
+            current_reply = current_question if current_state in {"sending", "received"} else None
+            offered_question = next((item for item in questions if item.active_on_device), None)
+            # Informational records remain in the inbox until an explicit signed selection.
+            # A pending answerable question takes precedence over a previously opened notice.
+            first_question = next((item for item in questions if not item.parked), None)
+            ticket = (closing[0] if closing else current_reply or target or current_question or
+                      offered_question or first_question or retained_notice)
+            # A missed capability handshake cannot downgrade an already offered typed alert.
+            if ticket is not None and ticket.payload.pc_severity is not None and not supports_pc_alert:
+                ticket = None
             if ticket is None:
                 self._commit(changes)
                 return ZERO_TICKET, "none", "0", "-"
@@ -1547,8 +1614,16 @@ class InteractionStore:
                 payload = replace(payload, pending_question_count=len(questions), pending_questions=entries)
             ticket = replace(changes.get(ticket.request_id, ticket), published=True)
             changes[ticket.request_id] = ticket
-            # Persist original ticket ownership before publishing the offer.
+            # Pin the admitted offer until its exact read acknowledgement or signed selection.
+            # Publishing the same packet again never marks a notice as read.
             self._commit(changes)
+            key = (device_id, association_id)
+            if target is ticket or (target is not None and target.request_id == ticket.request_id):
+                self._manual_offers[key] = ticket.request_id
+            elif self._manual_offers.get(key) != ticket.request_id:
+                self._manual_offers.pop(key, None)
+            if ticket.payload.kind != EventKind.QUESTION:
+                self._selected_notices[key] = ticket.request_id
             ttl = (max(0, min(MAX_TTL_SECONDS, math.ceil(ticket.expires_at - now)))
                    if ticket.payload.kind == EventKind.QUESTION else MAX_TTL_SECONDS)
             return ticket.request_id, ticket.state, str(ttl), encode_payload(payload)

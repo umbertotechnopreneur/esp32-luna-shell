@@ -41,6 +41,7 @@ constexpr uint64_t kCapacityRetryUs = 5000000;
 constexpr unsigned kDecodeScratchBytes = 64 * 1024;
 constexpr uint8_t kCoreBootstrap = 1;
 constexpr uint8_t kQuestionBootstrap = 2;
+constexpr uint8_t kChatBootstrap = 3;
 constexpr size_t kQuestionCapability = 5;
 
 enum class Phase : uint8_t { Idle, Finding, Offer, Accepted, Live };
@@ -114,8 +115,8 @@ struct Wire {
     uint16_t width = 0;
     const char *resync = "initial";
     Phase phase = Phase::Idle;
-    uint8_t bootstrap_version = kQuestionBootstrap;
-    bool question_bootstrap_confirmed = false;
+    uint8_t bootstrap_version = kChatBootstrap;
+    uint8_t confirmed_bootstrap = kCoreBootstrap;
     RejectCode protocol_error = RejectCode::None;
     esp_err_t transport_error = ESP_ERR_INVALID_STATE;
     bool key_active = false;
@@ -258,7 +259,7 @@ void reset_session(Wire &wire)
     wire.next_probe_at_us = 0;
     wire.expires_at_us = 0;
     wire.phase = Phase::Idle;
-    wire.bootstrap_version = kQuestionBootstrap;
+    wire.bootstrap_version = kChatBootstrap;
     wire.resync = "initial";
 }
 
@@ -578,7 +579,7 @@ RejectCode admit_offer(Wire &wire, const JsonNode *document, uint64_t request_id
     const bool questions = chosen->capabilities[kQuestionCapability] == Domain::Capability::Supported;
     if (!questions) {
         local.open_questions = local.resolved_questions = local.choices = local.answer_attempts = 0;
-    } else if (wire.bootstrap_version != kQuestionBootstrap) {
+    } else if (wire.bootstrap_version < kQuestionBootstrap) {
         return RejectCode::UnsupportedCapability;
     }
     local.persistence_scratch_bytes = 0;
@@ -1000,10 +1001,10 @@ void maintain(int socket, const char *device, const uint8_t *peer, const uint8_t
     }
     wire.clock_us = now_us;
     if (wire.phase == Phase::Finding && now_us >= wire.find_at_us) {
-        const bool try_core = wire.bootstrap_version == kQuestionBootstrap && !wire.question_bootstrap_confirmed;
+        const uint8_t previous = wire.bootstrap_version;
         reset_session(wire);
-        // Use a fresh nonce for the legacy attempt and never downgrade a verified association.
-        if (try_core) wire.bootstrap_version = kCoreBootstrap;
+        // Each fallback uses a fresh nonce and respects the highest authenticated profile.
+        if (previous > wire.confirmed_bootstrap) wire.bootstrap_version = previous - 1;
         wire.transport_error = ESP_ERR_TIMEOUT;
     }
     if (wire.phase >= Phase::Offer &&
@@ -1078,7 +1079,7 @@ esp_err_t accept_ready(int socket, const char *payload, const sockaddr_in &sende
     int consumed = 0;
     const int fields = std::sscanf(payload,
         "CCP2|READY|device=%12[0-9a-f]|pc=%32[0-9a-f]|nonce=%32[0-9a-f]|challenge=%32[0-9a-f]"
-        "|address=%15[0-9.]|port=42117|state=%1[12]|proof=%64[0-9a-f]%n",
+        "|address=%15[0-9.]|port=42117|state=%1[123]|proof=%64[0-9a-f]%n",
         device, peer, nonce, challenge, address, version_character, proof, &consumed);
     const unsigned version = wire.bootstrap_version;
     std::array<uint8_t, 6> decoded_device{};
@@ -1117,7 +1118,7 @@ esp_err_t accept_ready(int socket, const char *payload, const sockaddr_in &sende
 
     wire.endpoint = sender;
     wire.session = decoded_session;
-    if (version == kQuestionBootstrap) wire.question_bootstrap_confirmed = true;
+    wire.confirmed_bootstrap = std::max(wire.confirmed_bootstrap, wire.bootstrap_version);
     wire.phase = Phase::Offer;
     wire.expires_at_us = now_us + Protocol::kLinkLeaseMs * 1000ULL;
     return ESP_OK;
@@ -1183,8 +1184,8 @@ void disconnect(bool clear_generation)
     wire.transport_error = ESP_ERR_INVALID_STATE;
     if (clear_generation) {
         wire.store.clear();
-        wire.bootstrap_version = kQuestionBootstrap;
-        wire.question_bootstrap_confirmed = false;
+        wire.bootstrap_version = kChatBootstrap;
+        wire.confirmed_bootstrap = kCoreBootstrap;
     }
 }
 

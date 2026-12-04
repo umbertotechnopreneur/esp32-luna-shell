@@ -111,7 +111,7 @@ void update_device_observations(DeviceDashboardData &data)
     data.codex_presence_error = snapshots.readCodexPresenceStatus(data.codex_presence);
     if (data.codex_presence_error != ESP_OK) data.codex_presence = {};
     data.clock = data.hardware.clock;
-    if (data.codex_presence_error == ESP_OK && !data.codex_presence.codex_app_open) {
+    if (data.codex_presence_error == ESP_OK) {
         const auto error = snapshots.readCodexSaved(data.saved);
         if (error != ESP_OK) {
             data.saved = {};
@@ -240,6 +240,7 @@ VoucherList project_device_voucher_list(const DeviceModel &model, uint8_t first_
 // screen: Dashboard page whose values can be read independently from the live link.
 int64_t device_saved_page_epoch(const DeviceDashboardData &data, WidgetScreen screen)
 {
+    if (data.codex_presence_error != ESP_OK || data.codex_presence.codex_app_open) return 0;
     switch (screen) {
     case WidgetScreen::Reset:
         return data.saved.weekly_observed_utc;
@@ -250,8 +251,7 @@ int64_t device_saved_page_epoch(const DeviceDashboardData &data, WidgetScreen sc
     case WidgetScreen::LastSevenDays:
         return data.saved.account.daily_valid_mask != 0 ? data.saved.account_observed_utc : 0;
     case WidgetScreen::Credits:
-        return data.saved.account.credits_kind != LUNASHELL::CodexCreditKind::Unavailable ||
-            data.saved.account.reset_vouchers_valid ? data.saved.account_observed_utc : 0;
+        return 0; // The credits page labels the balance and voucher ages independently.
     default:
         return 0;
     }
@@ -361,15 +361,17 @@ WidgetVisibility available_device_statistics(const DeviceDashboardData &data, Wi
         case WidgetScreen::Context:
             return context_dashboard_has_data(data.context, now_us);
         case WidgetScreen::Limits:
-            return (weekly_available && weekly.reset_unix_seconds > now) ||
+            return data.saved.weekly_stamp.present() || data.saved.short_stamp.present() ||
+                (weekly_available && weekly.reset_unix_seconds > now) ||
                 (account_available && account.short_window_minutes != 0 &&
                  account.short_remaining_basis_points <= 10000 && account.short_reset_unix_seconds > now);
         case WidgetScreen::Today: {
             int64_t observed_day = 0;
-            return account_available && day > 0 &&
-                (account.tokens_for_unix_day(day) || account.latest_tokens_before(day, observed_day));
+            return data.saved.daily_stamp.present() || (account_available && day > 0 &&
+                (account.tokens_for_unix_day(day) || account.latest_tokens_before(day, observed_day)));
         }
         case WidgetScreen::LastSevenDays:
+            if (data.saved.daily_stamp.present()) return true;
             for (int64_t previous = day - 7; account_available && previous < day; ++previous) {
                 if (account.tokens_for_unix_day(previous)) return true;
             }
@@ -377,7 +379,7 @@ WidgetVisibility available_device_statistics(const DeviceDashboardData &data, Wi
         case WidgetScreen::TokenHistory:
             return device_history_has_data(data, TokenHistoryInterval::TwentyFourHours);
         case WidgetScreen::Credits:
-            return (account_available &&
+            return data.saved.credits_stamp.present() || data.saved.vouchers_stamp.present() || (account_available &&
                 (account.credits_kind != LUNASHELL::CodexCreditKind::Unavailable || account.reset_vouchers_valid)) ||
                 device_voucher_expiries_current(data);
         case WidgetScreen::Account:
@@ -410,7 +412,8 @@ void project_device_statistics_calendar(DeviceDashboardData &data, WidgetScreen 
             data.history_local = {};
         }
     } else if (screen == WidgetScreen::Reset) {
-        const auto &weekly = data.saved.weekly_observed_utc > 0 ? data.saved.weekly : data.weekly;
+        const bool live = data.weekly.data_valid && !data.weekly.data_stale && data.weekly.last_error == ESP_OK;
+        const auto &weekly = !live && data.saved.weekly_stamp.present() ? data.saved.weekly : data.weekly;
         project_local(data.clock, weekly.reset_unix_seconds, data.reset_local);
     }
 }

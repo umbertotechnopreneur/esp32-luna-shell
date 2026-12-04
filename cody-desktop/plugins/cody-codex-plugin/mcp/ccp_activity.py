@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from typing import Any
-from ccp_codex_hooks import CodexHook, ToolKind, decode_hook, require_id
+from ccp_codex_hooks import CodexHook, ReplyPreview, ToolKind, decode_hook, require_id
 from ccp_state_registry import HISTORICAL_EVENTS, RegistryRejection, StateRegistry
 from ccp_repository import checkout_leaf
 from ccp_pricing import PriceCache, PriceProjection
@@ -130,6 +130,8 @@ class Session:
     compact_last_event: str = ""
     transcript_path: str = ""
     reply_notice_turn: str = ""
+    prompt_excerpt: str = field(default="", repr=False)
+    prompt_truncated: bool = False
     approval_notice_devices: set[str] = field(default_factory=set)
     chat_title: ChatTitleObservation = field(default_factory=ChatTitleObservation)
 
@@ -147,6 +149,7 @@ class HookObservation:
     resumed_after_stop: bool = False
     state_only: bool = False
     question_request_id: str = ""
+    reply_preview: ReplyPreview | None = field(default=None, repr=False)
 
 
 # title: Original canonical native metadata, including its exact observation timestamp.
@@ -304,6 +307,8 @@ class ActivityStore:
                 "UserPromptSubmit", "PreToolUse", "PermissionRequest",
             }
             if name == "UserPromptSubmit":
+                session.prompt_excerpt = native.preview_text
+                session.prompt_truncated = native.preview_truncated
                 new_turn = turn_id != session.turn_id
                 if new_turn:
                     session.turn_started_at = emitted_ns / 1_000_000_000
@@ -352,6 +357,8 @@ class ActivityStore:
                     session.compact_trigger = ""
                     session.compact_last_event = ""
             elif name == "SessionEnd":
+                session.prompt_excerpt = ""
+                session.prompt_truncated = False
                 session.phase = Phase.ENDED
                 session.tools.clear()
                 session.tool_labels.clear()
@@ -406,6 +413,8 @@ class ActivityStore:
                     session.interrupted = name == "Interrupt"
                     session.description = ""
                     if name == "Interrupt":
+                        session.prompt_excerpt = ""
+                        session.prompt_truncated = False
                         session.tools.clear()
                         session.tool_labels.clear()
                         session.turn_ended_at = emitted_ns / 1_000_000_000
@@ -488,10 +497,14 @@ class ActivityStore:
             # Event acceptance performs no source IO. The delivery owner may
             # refresh this exact completion through the title owner.
             notice_title = displayable_notice_title(session.chat_title, time.monotonic(), TITLE_MAX_BYTES)
+            preview = None
+            if reply_ready and (session.prompt_excerpt or native.preview_text):
+                preview = ReplyPreview(session.prompt_excerpt, native.preview_text,
+                                       session.prompt_truncated, native.preview_truncated)
             return HookObservation(name, session_id, session.turn_id, session.project,
                                    session_id == self._followed_session_id, session.phase,
                                    reply_ready, notice_title, resumed_after_stop,
-                                   question_request_id=native.question_request_id)
+                                   question_request_id=native.question_request_id, reply_preview=preview)
 
     # self: Lifecycle owner; the caller must hold _lock for this identity check.
     # observation: Immutable accepted native event and its exact originating turn.
@@ -504,6 +517,8 @@ class ActivityStore:
         if current.turn_id != observation.turn_id:
             return False
 
+        if observation.question_request_id:
+            return True
         is_followed = current.session_id == self._followed_session_id
         if observation.event == "PermissionRequest":
             return current.phase == Phase.PAUSED and is_followed
@@ -512,14 +527,14 @@ class ActivityStore:
         return False
 
     # self: Canonical lifecycle owner; source reads retain their original timestamps and errors.
-    # observation: Eligible genuine approval or reply event, never inferred from UI focus.
+    # observation: Native approval, reply or correlated question result with its exact chat identity.
     # Returns refreshed immutable metadata or withdraws both eligibility flags after a race.
     # Source failures remain explicit in session.chat_title and are logged by the acquisition owner.
     def refresh_notice_title(self, observation: HookObservation) -> HookObservation:
         approval = (observation.event == "PermissionRequest" and observation.followed
                     and observation.phase == Phase.PAUSED)
         reply_ready = observation.event == "Stop" and observation.reply_ready
-        if not approval and not reply_ready:
+        if not approval and not reply_ready and not observation.question_request_id:
             return observation
 
         withdrawn = replace(observation, followed=False, reply_ready=False, title="")

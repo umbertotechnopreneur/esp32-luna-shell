@@ -1,3 +1,4 @@
+#include "CODY_counter_reading.hpp"
 #include "LUNASHELL_codex_saved.hpp"
 #include "LUNASHELL_liveness.h"
 #include "LUNASHELL_settings.hpp"
@@ -20,6 +21,7 @@ constexpr uint32_t kSourceAgeMs = 1500;
 constexpr int64_t kFirstObservedUtc = kClockEpoch - 2;
 constexpr int64_t kFreshObservedUtc = kClockEpoch + 9;
 constexpr int64_t kWeeklyResetUtc = kClockEpoch + 86400;
+bool clock_available = true;
 
 // condition: Result of a single contract check.
 // message: Failure with enough detail to locate the violated contract.
@@ -99,8 +101,9 @@ void expect_saved(int64_t observed_utc, uint64_t balance, uint32_t vouchers, uin
     CodexSavedSnapshot saved{};
     codex_saved::read(kPeer, saved);
     require_ok(saved.storage_error, "read retained cache");
-    require(saved.weekly_observed_utc == observed_utc && saved.account_observed_utc == observed_utc,
-        "Saved observations lost their original UTC time");
+    require(saved.weekly_stamp.observed_utc == observed_utc && saved.credits_stamp.observed_utc == observed_utc &&
+        saved.vouchers_stamp.observed_utc == observed_utc && saved.account_observed_utc >= observed_utc,
+        "Saved measurements lost their independent original UTC times");
     require(saved.weekly.data_stale && saved.account.data_stale
         && !saved.weekly.data_valid && !saved.account.data_valid,
         "Historical observations incorrectly obtained a current transport lease");
@@ -110,6 +113,106 @@ void expect_saved(int64_t observed_utc, uint64_t balance, uint32_t vouchers, uin
         "Saved finite credits changed or became unavailable");
     require(saved.account.reset_vouchers_valid && saved.account.reset_vouchers == vouchers,
         "Saved independent voucher count changed or became unavailable");
+}
+// No parameters. Exercise the production source selection and its exact visible credit age.
+// Exception: Throws if a missing, measured zero, historical, or newly received balance is mislabeled.
+void check_counter_captions()
+{
+    CodexAccountSnapshot sample{};
+    CodexCounterStamp history{};
+    const auto read = [&](int64_t now_us, int64_t now_utc) {
+        return CODY::counter_reading(sample, sample.source_age_at_receive_ms,
+            sample.credits_kind != CodexCreditKind::Unavailable, history, now_us, now_utc);
+    };
+    require(read(kClockReceiptUs, 0).origin == CODY::CounterReading::Origin::Waiting,
+        "The first balance must remain pending");
+    mark_current(sample, kClockReceiptUs);
+    sample.credits_kind = CodexCreditKind::Finite;
+    sample.source_age_at_receive_ms = 65000;
+    char caption[32]{};
+    auto reading = read(kClockReceiptUs + 1000000, 0);
+    CODY::format_counter_age(reading, caption);
+    require(reading.origin == CODY::CounterReading::Origin::Live && std::string_view(caption) == "Updated 1 min ago",
+        "A measured zero has the original source age");
+    history.received_at_us = kClockReceiptUs;
+    history.source_age_at_receive_ms = 65000;
+    sample = {};
+    reading = read(kClockReceiptUs + 181000000, 0);
+    CODY::format_counter_age(reading, caption);
+    require(reading.origin == CODY::CounterReading::Origin::History && std::string_view(caption) == "Last seen 4 min ago",
+        "An offline balance must retain its age");
+    history = {};
+    history.restored_without_clock = true;
+    CODY::format_counter_age(read(kClockReceiptUs, 0), caption);
+    require(std::string_view(caption) == "Last seen - age unknown", "An undated last value still exists");
+    mark_current(sample, kFreshReceiptUs);
+    sample.credits_kind = CodexCreditKind::Unlimited;
+    reading = read(kFreshReceiptUs, 0);
+    CODY::format_counter_age(reading, caption);
+    require(reading.origin == CODY::CounterReading::Origin::Live && std::string_view(caption) == "Updated <1 min ago",
+        "The next authenticated balance supersedes the saved one");
+}
+
+// No parameters. Update one account field without a new credit or voucher observation.
+// Exception: Throws if a partial account response discards or re-dates another measurement.
+void update_short_window()
+{
+    CodexAccountSnapshot sample{};
+    mark_current(sample, kFreshReceiptUs + 4000000);
+    sample.short_reset_unix_seconds = kWeeklyResetUtc;
+    sample.short_remaining_basis_points = 2500;
+    sample.short_window_minutes = 300;
+    sample.source_age_at_receive_ms = kSourceAgeMs;
+    codex_saved::remember_account(kPeer, sample);
+    codex_saved::checkpoint(sample.last_success_at_us + 610000000);
+    expect_saved(kFreshObservedUtc, 37500, 0, 6400);
+}
+
+// No parameters. Reopen persisted data, then exercise uptime-only, partial and changed-scope observations.
+// Exception: Throws if a cached measurement becomes current, gets a younger age, or crosses an account.
+void check_independent_history()
+{
+    CodexSavedSnapshot saved{};
+    codex_saved::read(kPeer, saved);
+    require(saved.short_stamp.observed_utc == kFreshObservedUtc + 4 && saved.account.short_window_minutes == 300,
+        "Distinct account field timestamps were lost across reboot");
+    uint64_t age = 0;
+    require(saved.credits_stamp.received_at_us == 0 &&
+        saved.credits_stamp.age_seconds(42, kFreshObservedUtc + 125, age) && age == 125,
+        "Rebooted credit age must use its own UTC source instant");
+    require(!saved.credits_stamp.age_seconds(42, 0, age), "A clockless reboot fabricated a credit age");
+
+    clock_available = false;
+    codex_saved::observe_account_series(kPeer, 10, kClockReceiptUs);
+    CodexAccountSnapshot sample{};
+    mark_current(sample, kClockReceiptUs);
+    sample.credits_kind = CodexCreditKind::Unlimited;
+    sample.source_age_at_receive_ms = 3000;
+    codex_saved::remember_account(kPeer, sample);
+    auto delayed = sample;
+    delayed.credits_kind = CodexCreditKind::Finite;
+    delayed.credit_milliunits = 11;
+    delayed.source_age_at_receive_ms = 6000;
+    codex_saved::remember_account(kPeer, delayed);
+    codex_saved::read(kPeer, saved);
+    require(saved.account.credits_kind == CodexCreditKind::Unlimited &&
+        saved.credits_stamp.age_seconds(kClockReceiptUs + 8100000, 0, age) && age == 11,
+        "A delayed packet replaced the latest credit or a missing RTC lost its original age");
+
+    CodexVoucherSnapshot vouchers{};
+    mark_current(vouchers, kClockReceiptUs + 2000000);
+    vouchers.series = 23;
+    vouchers.available_valid = true;
+    vouchers.available = 2;
+    codex_saved::remember_vouchers(kPeer, vouchers);
+    ++vouchers.series;
+    vouchers.available = 0;
+    codex_saved::remember_vouchers(kPeer, vouchers);
+    codex_saved::read(kPeer, saved);
+    require(!saved.credits_stamp.present() && !saved.short_stamp.present() && !saved.weekly_stamp.present() &&
+        saved.vouchers_stamp.present() && saved.account.reset_vouchers_valid && saved.account.reset_vouchers == 0,
+        "A changed account generation leaked a previous scope or discarded measured zero");
+    codex_saved::checkpoint(vouchers.last_success_at_us + 3000000);
 }
 } // namespace
 
@@ -128,6 +231,7 @@ DeviceSnapshotService &DeviceSnapshotService::instance()
 esp_err_t DeviceSnapshotService::readClockObservation(ClockSnapshot &clock) const
 {
     clock = {};
+    if (!clock_available) return ESP_OK;
     mark_current(clock, kClockReceiptUs);
     clock.utc_epoch_seconds = kClockEpoch;
     return ESP_OK;
@@ -142,7 +246,8 @@ int main(int argc, char **argv)
     try {
         require(argc == 4, "Expected workspace root, host NVS path and phase");
         const std::string_view phase = argv[3];
-        require(phase == "save" || phase == "reopen-and-update" || phase == "reopen-updated", "Unknown cache phase");
+        require(phase == "save" || phase == "reopen-and-update" || phase == "reopen-updated" ||
+            phase == "reopen-undated", "Unknown cache phase");
         require_ok(cody_host_nvs_set_root(argv[1]), "host NVS root");
         require_ok(cody_host_nvs_set_path(argv[2]), "host NVS path");
         require_ok(LUNASHELL_liveness_init(), "host liveness initialization");
@@ -152,6 +257,7 @@ int main(int argc, char **argv)
         expect_missing("");
         expect_missing(kOtherPeer);
         if (phase == "save") {
+            check_counter_captions();
             expect_missing(kPeer);
             save_measurements(kClockReceiptUs, 0, 2, 0);
             expect_saved(kFirstObservedUtc, 0, 2, 0);
@@ -159,8 +265,17 @@ int main(int argc, char **argv)
             expect_saved(kFirstObservedUtc, 0, 2, 0);
             save_measurements(kFreshReceiptUs, 37500, 0, 6400);
             expect_saved(kFreshObservedUtc, 37500, 0, 6400);
-        } else {
+            update_short_window();
+        } else if (phase == "reopen-updated") {
             expect_saved(kFreshObservedUtc, 37500, 0, 6400);
+            check_independent_history();
+        } else {
+            CodexSavedSnapshot saved{};
+            codex_saved::read(kPeer, saved);
+            uint64_t age = 0;
+            require(saved.vouchers_stamp.present() && saved.account.reset_vouchers_valid &&
+                saved.account.reset_vouchers == 0 && !saved.vouchers_stamp.age_seconds(22000000, kClockEpoch, age),
+                "Undated reboot lost the voucher count or fabricated its age");
         }
         std::printf("Native Codex cache phase passed: %s\n", argv[3]);
         return 0;

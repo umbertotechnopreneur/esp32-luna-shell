@@ -27,7 +27,7 @@ public:
 
     // controls: Immutable controls retained by the presenter through frame retirement.
     // count: Number of available controls, including optional footer actions.
-    // row_count: Prefix drawn as flat icon-and-separator rows.
+    // row_count: Prefix drawn as flat icon-and-label rows.
     // strip: Borrowed logical RGB565 tile.
     // first_row: Logical y origin of the tile.
     // first_column: Logical x origin of the tile.

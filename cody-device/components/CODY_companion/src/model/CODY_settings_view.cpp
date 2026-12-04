@@ -99,8 +99,24 @@ PreferencePresentation project_settings_preference(PreferenceId identity, const 
         result.value = static_cast<uint32_t>(preferences.counter_pin);
         result.active = preferences.counter_pin != LUNASHELL::CodyCounterPin::None;
         break;
+    case PreferenceId::CreditBudget:
+        result.error = view.options_error != ESP_OK ? view.options_error : preferences.credit_budget_error;
+        result.available = result.error == ESP_OK;
+        result.value = preferences.credit_budget;
+        result.active = preferences.credit_budget != 0;
+        break;
     case PreferenceId::WeeklyAlarm:
         use_switch(preferences.weekly_alarm_valid, preferences.weekly_alarm_enabled, preferences.weekly_alarm_error); break;
+    case PreferenceId::WeeklyThreshold1:
+    case PreferenceId::WeeklyThreshold2:
+    case PreferenceId::WeeklyThreshold3:
+    case PreferenceId::WeeklyThreshold4:
+    case PreferenceId::WeeklyThreshold5: {
+        use_switch(preferences.weekly_alarm_thresholds_valid, false, preferences.weekly_alarm_thresholds_error);
+        const auto index = static_cast<unsigned>(identity) - static_cast<unsigned>(PreferenceId::WeeklyThreshold1);
+        result.value = preferences.weekly_alarm_thresholds[index];
+        break;
+    }
     case PreferenceId::IdleMode:
     case PreferenceId::IdleDelay:
         result.error = view.idle_error != ESP_OK ? view.idle_error : view.idle.last_error;
@@ -191,10 +207,17 @@ bool same_quiet_hours_presentation(const QuietHoursPresentation &left, const Qui
 bool preference_would_change(PreferenceId preference, uint32_t value, const SettingsView &view)
 {
     const auto previous = project_settings_preference(preference, view);
+    if (!previous.available && view.options_error == ESP_OK &&
+        preference >= PreferenceId::WeeklyThreshold1 && preference <= PreferenceId::WeeklyThreshold5 &&
+        view.options.preferences.weekly_alarm_thresholds_confirmed) {
+        const auto index = static_cast<unsigned>(preference) - static_cast<unsigned>(PreferenceId::WeeklyThreshold1);
+        return value != view.options.preferences.weekly_alarm_thresholds[index];
+    }
     if (!previous.available || (preference == PreferenceId::Orientation && previous.active)) return false;
     const bool numeric = preference == PreferenceId::Brightness || preference == PreferenceId::Orientation ||
         preference == PreferenceId::IdleDelay || preference == PreferenceId::Parallax || preference == PreferenceId::CharacterTheme ||
-        preference == PreferenceId::CounterPin ||
+        preference == PreferenceId::CounterPin || preference == PreferenceId::CreditBudget ||
+        (preference >= PreferenceId::WeeklyThreshold1 && preference <= PreferenceId::WeeklyThreshold5) ||
         preference == PreferenceId::QuietStart || preference == PreferenceId::QuietEnd ||
         preference == PreferenceId::PlaybackVolume || preference == PreferenceId::MicrophoneGain;
     return value != (numeric ? previous.value : static_cast<uint32_t>(previous.active));

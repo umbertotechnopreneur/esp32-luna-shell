@@ -193,6 +193,7 @@ def check_saved_codex(compiler: str) -> None:
     output.mkdir(parents=True, exist_ok=False)
     executable = output / "codex-saved-contract.exe"
     includes = (
+        "cody-device/components/CODY_companion/include",
         "cody-device/simulator/native/platform",
         "cody-device/components/LUNASHELL_platform/include",
         "cody-device/components/LUNASHELL_platform/src/network",
@@ -210,10 +211,37 @@ def check_saved_codex(compiler: str) -> None:
     run_stage(command, output, "compile")
     # Every stage launches a cold process using the same isolated host NVS.
     nvs = output / "session.nvs"
-    for phase in ("save", "reopen-and-update", "reopen-updated"):
+    for phase in ("save", "reopen-and-update", "reopen-updated", "reopen-undated"):
         run_stage([str(executable), str(ROOT), str(nvs), phase], output, phase)
-    print(f"Native Codex cache passed: dated zero, peer isolation and fresh replacement. Logs: {output}",
+    print(f"Native Codex cache passed: independent ages, reconnect, reboot and account isolation. Logs: {output}",
           flush=True)
+
+
+# compiler: Existing host C++ compiler selected by the runtime check.
+# output: Caller-owned directory for the two executables, vectors and stage logs.
+# Returns the number of broker-generated wire fixtures.
+# Raises the original compiler, encoder or native contract failure.
+def check_event_wire(compiler, output):
+    includes = ("scripts/tests/cody_native", "cody-device/components/LUNASHELL_platform/include")
+    events = output / "codex-event-contract.exe"
+    event_sources = ("scripts/tests/cody_native/codex_event_contract.cpp",
+                     "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_events.cpp")
+    run_stage(compile_command(compiler, includes, event_sources, events, cxx_standard=20),
+              output, "events-compile")
+    vectors = event_vectors()
+    fixtures = output / "codex-event-vectors.txt"
+    fixtures.write_text("".join(f"{int(valid)}\t{payload}\n" for _, payload, valid in vectors),
+                        encoding="ascii")
+    run_stage([str(events), str(fixtures)], output, "events")
+    shared = output / "shared-ccp.exe"
+    shared_sources = ("scripts/tests/shared_ccp.cpp",
+                      "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_transaction.cpp",
+                      "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_events.cpp")
+    shared_includes = ("cody-device/simulator/native/platform", "cody-device/components/LUNASHELL_platform/include")
+    run_stage(compile_command(compiler, shared_includes, shared_sources, shared, cxx_standard=20),
+              output, "shared-ccp-compile")
+    run_stage([str(shared)], output, "shared-ccp")
+    return len(vectors)
 
 
 # argv: CLI arguments forwarded through device.ps1 check -Check cody-runtime.
@@ -224,13 +252,21 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--storage", action="store_true",
                            help="Run only the native SD observation freshness contract")
+    selection.add_argument("--event-wire", action="store_true",
+                           help="Run the native CCP payload and transaction contracts")
     selection.add_argument("--event-ui", action="store_true",
                            help="Run only the native event presentation and input contract")
+    selection.add_argument("--capture-reply-ready", action="store_true",
+                           help="Save the native 466 by 466 incoming reply with demonstration chat data")
     selection.add_argument("--voice-admission", action="store_true",
                            help="Run the native Test voice controls and speech admission contract")
     selection.add_argument("--saved-codex", action="store_true",
-                           help="Verify the native dated Codex cache across three processes and host NVS")
+                           help="Verify historical counter values and independent ages across cold processes and host NVS")
+    parser.add_argument("--reply-ready-input", type=Path, metavar="JSON",
+                        help="Capture supplied single-turn previews with --capture-reply-ready")
     args = parser.parse_args(argv)
+    if args.reply_ready_input and not args.capture_reply_ready:
+        parser.error("--reply-ready-input requires --capture-reply-ready")
     if args.saved_codex:
         compiler = resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler()
         check_saved_codex(compiler)
@@ -241,9 +277,15 @@ def main(argv=None):
         return
     output = ROOT / "artifacts/checks/cody-runtime"
     output.mkdir(parents=True, exist_ok=True)
-    if args.event_ui or args.voice_admission:
+    if args.event_wire:
         compiler = resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler()
-        check_event_ui(compiler, output, voice_admission=args.voice_admission)
+        count = check_event_wire(compiler, output)
+        print(f"Native CCP payload and transaction contracts passed ({count} host vectors).", flush=True)
+        return
+    if args.event_ui or args.voice_admission or args.capture_reply_ready:
+        compiler = resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler()
+        check_event_ui(compiler, output, voice_admission=args.voice_admission,
+                       capture_reply_ready=args.capture_reply_ready, reply_input=args.reply_ready_input)
         if args.event_ui:
             print("Native event UI and input contract passed.", flush=True)
         return
@@ -305,24 +347,13 @@ def main(argv=None):
                                               definitions=preferences_definitions, cxx_standard=20)
         run_stage(preferences_command, output, "preferences-compile")
         run_stage([str(preferences)], output, "preferences")
-        events = output / "codex-event-contract.exe"
-        event_sources = ("scripts/tests/cody_native/codex_event_contract.cpp",
-                         "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_events.cpp")
-        run_stage(compile_command(compiler, includes, event_sources, events, cxx_standard=20),
-                  output, "events-compile")
-        vectors = event_vectors()
-        fixtures = output / "codex-event-vectors.txt"
-        fixtures.write_text("".join(f"{int(valid)}\t{payload}\n" for _, payload, valid in vectors),
-                            encoding="ascii")
-        run_stage([str(events), str(fixtures)], output, "events")
+        wire_vectors = check_event_wire(compiler, output)
         # These host fixtures compile the same source modules used by firmware
         # and Studio. They never create a socket, sensor or canonical device owner.
         shared_includes = ("cody-device/simulator/native/platform", "cody-device/simulator/native", "cody-device/components/LUNASHELL_platform/include",
                            "cody-device/components/LUNASHELL_platform/src/snapshot", "cody-device/components/LUNASHELL_platform/src/power")
         shared_groups = {
             "shared-imu-stillness": ("scripts/tests/cody_native/imu_stillness_contract.cpp",),
-            "shared-ccp": ("scripts/tests/shared_ccp.cpp", "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_transaction.cpp",
-                           "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_events.cpp"),
             "shared-snapshot": ("scripts/tests/shared_snapshot.cpp", "cody-device/simulator/native/CODY_host_snapshot.cpp",
                                 "cody-device/components/LUNASHELL_platform/src/snapshot/LUNASHELL_snapshot_aging.cpp",
                                 "cody-device/components/LUNASHELL_platform/src/snapshot/LUNASHELL_snapshot_names.cpp",
@@ -340,7 +371,7 @@ def main(argv=None):
         check_event_ui(compiler, output)
         check_factory_settings(compiler, output)
         report.update(status="passed", response_ticks=500, fixture_seconds=50,
-            ccp_event_vectors=len(vectors), shared_firmware_groups=list(shared_groups),
+            ccp_event_vectors=wire_vectors, shared_firmware_groups=["shared-ccp", *shared_groups],
             contracts=["native/host audio, fatigue and idle parity", "smooth interruption",
                        "real IMU stillness policy: independent hold/count, gravity/gyro/axis bounds, errors, gaps and aging",
                        "actual CCP host encoder versus native firmware decoder, strict truncation and buffer guards",

@@ -1,4 +1,5 @@
 #include "CODY_host_onboarding_snapshot.hpp"
+#include "CODY_host_live_chats.hpp"
 #include "CODY_host_pairing.hpp"
 #include "CODY_host_studio_statistics.hpp"
 #include "cody_host_studio_events.hpp"
@@ -8,6 +9,7 @@
 #include "LUNASHELL_voice_input.hpp"
 #include "LUNASHELL_logger.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
 #include "CODY_host_audio_codec.hpp"
 #include "CODY_host_voice_port.hpp"
@@ -53,6 +55,8 @@ LUNASHELL::CodexInboxSnapshot s_studio_inbox{};
 bool s_studio_inbox_active = false;
 bool s_notice_source_active = false;
 bool s_notice_selected = false;
+size_t s_notice_publications = 0;
+std::array<bool, LUNASHELL::kCodexInboxRows> s_parked_notices{};
 // Static voice projections are host-owned and never overwrite live observations.
 LUNASHELL::VoiceSnapshot s_studio_voice{};
 bool s_studio_voice_active = false;
@@ -298,7 +302,12 @@ void focus_studio_notice(size_t index, int64_t now)
     std::strcpy(event.request_id, row.request_id);
     std::strcpy(event.title, row.label);
     std::strcpy(event.origin_title, row.title);
-    std::strcpy(event.body, kStudioNotices[index].body);
+    for (const auto &notice : kStudioNotices) {
+        if (std::strcmp(notice.request_id, row.request_id) == 0) {
+            std::strcpy(event.body, notice.body);
+            break;
+        }
+    }
 }
 
 // index: Fixed fixture position. Index 1 simulates a second chat with the same visible labels.
@@ -309,12 +318,13 @@ esp_err_t publish_studio_notice(size_t index)
     std::lock_guard<std::mutex> lock(s_mutex);
     const auto now = esp_timer_get_time();
     const auto &link = s_snapshot.radios.codex_link;
-    if (!s_notice_source_active || s_studio_inbox.count != index ||
+    if (!s_notice_source_active || s_notice_publications != index ||
         (index == 0 && s_snapshot.codex_event.kind != LUNASHELL::CodexEventKind::None) ||
         !LUNASHELL::codex_presence::ready_current(link, now) ||
         !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
     const auto &notice = kStudioNotices[index];
-    auto &row = s_studio_inbox.rows[index];
+    const auto row_index = s_studio_inbox.count;
+    auto &row = s_studio_inbox.rows[row_index];
     row.kind = LUNASHELL::CodexEventKind::Notice;
     std::strcpy(row.request_id, notice.request_id);
     std::strcpy(row.label, "Sketch is ready");
@@ -322,8 +332,9 @@ esp_err_t publish_studio_notice(size_t index)
     // CCP1 inbox summaries omit the body of informational events.
     ++s_studio_inbox.count;
     ++s_studio_inbox.total;
+    ++s_notice_publications;
     LUNASHELL::snapshot_detail::mark_sample_success(s_studio_inbox, now);
-    if (index == 0) focus_studio_notice(index, now);
+    if (s_snapshot.codex_event.kind == LUNASHELL::CodexEventKind::None) focus_studio_notice(row_index, now);
     ++s_snapshot.sequence;
     return ESP_OK;
 }
@@ -357,6 +368,8 @@ esp_err_t prepare_notice_source()
     s_studio_inbox_active = true;
     s_notice_source_active = true;
     s_notice_selected = false;
+    s_parked_notices.fill(false);
+    s_notice_publications = 0;
     LUNASHELL::snapshot_detail::mark_sample_success(s_snapshot.codex_event, now);
     ++s_snapshot.sequence;
     return ESP_OK;
@@ -385,6 +398,66 @@ esp_err_t select_studio_notice(const char *request_id)
     focus_studio_notice(index, now);
     ++s_snapshot.sequence;
     s_notice_selected = true;
+    return ESP_OK;
+}
+
+// now: Synthetic observation time. Reproject the next unparked row after a release or read.
+void advance_studio_notice(int64_t now)
+{
+    auto &event = s_snapshot.codex_event;
+    const auto revision = event.revision;
+    event = {};
+    event.revision = revision + 1;
+    LUNASHELL::snapshot_detail::mark_sample_success(event, now);
+    s_notice_selected = false;
+    for (size_t next = 0; next < s_studio_inbox.count; ++next) {
+        if (!s_parked_notices[next]) { focus_studio_notice(next, now); break; }
+    }
+}
+
+// request_id: Exact manual selection, which remains independently accessible from the inbox.
+esp_err_t release_studio_notice(const char *request_id)
+{
+    if (!request_id || !request_id[0]) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_notice_source_active) return ESP_ERR_NOT_SUPPORTED;
+    const auto index = find_studio_notice(request_id);
+    auto &event = s_snapshot.codex_event;
+    if (!s_notice_selected || index == s_studio_inbox.count || std::strcmp(event.request_id, request_id) != 0 ||
+        event.state != LUNASHELL::CodexEventState::Pending) return ESP_ERR_INVALID_STATE;
+    s_parked_notices[index] = true;
+    advance_studio_notice(esp_timer_get_time());
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// request_id: Exact unread notice admitted by the synthetic peer in this worker.
+// Exception: The fixture never acknowledges a foreign ID, an inactive source or a lost lease.
+esp_err_t dismiss_studio_notice(const char *request_id)
+{
+    if (!request_id || !request_id[0]) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_notice_source_active) return ESP_ERR_NOT_SUPPORTED;
+    const auto now = esp_timer_get_time();
+    const auto &link = s_snapshot.radios.codex_link;
+    if (!LUNASHELL::codex_presence::ready_current(link, now) ||
+        !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
+    if (std::strcmp(s_studio_inbox.acknowledged_reply, request_id) == 0) return ESP_OK;
+    const auto index = find_studio_notice(request_id);
+    if (index == s_studio_inbox.count) return ESP_ERR_NOT_FOUND;
+    const bool current = std::strcmp(s_snapshot.codex_event.request_id, request_id) == 0;
+    for (size_t next = index + 1; next < s_studio_inbox.count; ++next) {
+        s_studio_inbox.rows[next - 1] = s_studio_inbox.rows[next];
+        s_parked_notices[next - 1] = s_parked_notices[next];
+    }
+    --s_studio_inbox.count;
+    --s_studio_inbox.total;
+    s_studio_inbox.rows[s_studio_inbox.count] = {};
+    s_parked_notices[s_studio_inbox.count] = false;
+    std::strcpy(s_studio_inbox.acknowledged_reply, request_id);
+    LUNASHELL::snapshot_detail::mark_sample_success(s_studio_inbox, now);
+    if (current) advance_studio_notice(now);
+    ++s_snapshot.sequence;
     return ESP_OK;
 }
 
@@ -778,6 +851,23 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_prepare_notice_source()
     return CODY::host_onboarding::prepare_notice_source();
 }
 
+// The explicit Studio peer renews its READY and app-presence samples without republishing an event.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_notice_heartbeat()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto now = esp_timer_get_time();
+    const auto &wifi = s_snapshot.radios.wifi;
+    if (!s_notice_source_active || now <= 0 || !wifi.connection_state_valid || !wifi.connected ||
+        !wifi.ip_acquired) return ESP_ERR_INVALID_STATE;
+    auto &link = s_snapshot.radios.codex_link;
+    const auto sequence = link.app_presence.sequence;
+    LUNASHELL::snapshot_detail::mark_sample_success(link, now);
+    set_studio_pc_ready(link, now);
+    link.app_presence.sequence = sequence + 1;
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
 // No parameters. Publish a fixed, fictional host catalog through the native snapshot owner.
 // Exception: Rejects an unseeded host or a second publication in the same worker.
 CODY_HOST_SENSOR_API esp_err_t cody_host_studio_prepare_price_catalog()
@@ -825,6 +915,17 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_notice(char *request_id,
 CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_matching_notice(char *request_id, size_t capacity)
 {
     return CODY::host_onboarding::publish_studio_notice_receipt(1, request_id, capacity);
+}
+
+// request_id: Read membership of this exact retained notice independently of selection.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_notice_unread(const char *request_id, uint8_t *unread)
+{
+    if (!request_id || strnlen(request_id, sizeof(s_snapshot.codex_event.request_id)) != 32 || !unread)
+        return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_notice_source_active) return ESP_ERR_INVALID_STATE;
+    *unread = CODY::host_onboarding::find_studio_notice(request_id) < s_studio_inbox.count;
+    return ESP_OK;
 }
 
 // request_id: Receives the retained event ID or an empty string before arrival.
@@ -1120,10 +1221,50 @@ esp_err_t DeviceSnapshotService::readCodexTokenIntervals(CodexTokenIntervalsSnap
 esp_err_t DeviceSnapshotService::readCodexDomainObservation(const CODY::Domain::StateQuery &request,
     CODY::Domain::StateQueryResult &result) const
 {
-    return CODY::host_studio_domain::query(request, result);
+    bool live = false;
+    const auto error = CODY::host_live_chats::query(request, result, live);
+    return live ? error : CODY::host_studio_domain::query(request, result);
 }
-esp_err_t DeviceSnapshotService::readCodexSelection(CODY::Domain::ChatId &) const { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t DeviceSnapshotService::saveCodexSelection(const CODY::Domain::ChatId &) { return ESP_ERR_NOT_SUPPORTED; }
+// chat: Receives the simulated device's source-qualified, durable subscription.
+esp_err_t DeviceSnapshotService::readCodexSelection(CODY::Domain::ChatId &chat) const
+{
+    nvs_handle_t handle{};
+    auto error = nvs_open("CODY_sim_follow", NVS_READONLY, &handle);
+    CODY::Domain::ChatId stored{};
+    if (error == ESP_OK) {
+        size_t bytes = sizeof(stored);
+        error = nvs_get_blob(handle, "chat", &stored, &bytes);
+        if (error == ESP_OK && (bytes != sizeof(stored) || !stored.valid())) error = ESP_ERR_INVALID_RESPONSE;
+        nvs_close(handle);
+    }
+    if (error == ESP_OK) chat = stored;
+    return error == ESP_ERR_NVS_NOT_FOUND ? ESP_ERR_NOT_FOUND : error;
+}
+
+// chat: Exact source-qualified chat from the current simulated catalog, or zero to unfollow.
+// Returns the original read, validation, or persistent storage error.
+esp_err_t DeviceSnapshotService::saveCodexSelection(const CODY::Domain::ChatId &chat)
+{
+    if (chat != CODY::Domain::ChatId{}) {
+        CODY::Domain::StateQuery query{};
+        query.kind = CODY::Domain::StateQueryKind::Chat;
+        query.chat = chat;
+        CODY::Domain::StateQueryResult result{};
+        const auto error = readCodexDomainObservation(query, result);
+        if (error != ESP_OK) return error;
+        const auto *rows = std::get_if<CODY::Domain::StateChatPage>(&result.page);
+        if (result.health != CODY::Domain::StateViewHealth::Live || !rows || rows->count != 1 ||
+            rows->rows[0].id != chat) return ESP_ERR_INVALID_STATE;
+    }
+    nvs_handle_t handle{};
+    auto error = nvs_open("CODY_sim_follow", NVS_READWRITE, &handle);
+    if (error != ESP_OK) return error;
+    error = chat.valid() ? nvs_set_blob(handle, "chat", &chat, sizeof(chat)) : nvs_erase_key(handle, "chat");
+    if (error == ESP_ERR_NVS_NOT_FOUND && !chat.valid()) error = ESP_OK;
+    if (error == ESP_OK) error = nvs_commit(handle);
+    nvs_close(handle);
+    return error;
+}
 esp_err_t DeviceSnapshotService::readCodexRecovery(CodexRecoveryObservation &) const { return ESP_ERR_NOT_SUPPORTED; }
 // status: Receives the explicit simulated catalog availability and generation.
 // Exception: Returns unsupported unless the isolated navigation worker opted in.

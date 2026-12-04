@@ -573,7 +573,7 @@ class FlatMenuRow:
     # top: Logical row top; the touch rectangle remains 280 pixels wide.
     # icon: Existing Studio glyph name.
     # color: Semantic color used for an enabled icon.
-    # text_left: Shared caption and divider inset.
+    # text_left: Shared caption inset.
     # targets: Active preview hit-target mapping.
     # icon_offset: Bounded artwork-only parallax; hit targets and text stay fixed.
     # Exception: Original drawing and font errors propagate to the preview owner.
@@ -601,8 +601,7 @@ class FlatMenuRow:
             draw.text((text_left, top + 42), value, font=value_face,
                       fill=WIFI_CONNECTION_COLOR if action and value != "N/A" and
                       "unavailable" not in value.lower() else MUTED, anchor="lm")
-        draw.line((text_left, top + SETTINGS_ROW_HEIGHT - 2, 373, top + SETTINGS_ROW_HEIGHT - 2),
-                  fill=studio_rgb("device_ui", "row_separator"), width=2)
+
         if action is not None:
             targets[name] = (box, action)
 
@@ -1652,8 +1651,7 @@ class DeviceStudioWindow:
                     shown += "..."
                 draw.text((141, top + height // 2), shown, font=font(15), fill=FOREGROUND, anchor="lm")
                 draw.text((359, top + height // 2), f"{rssi} dBm", font=font(15), fill=FOREGROUND, anchor="rm")
-            draw.line((141, top + height - 2, 373, top + height - 2),
-                      fill=studio_rgb("device_ui", "row_separator"), width=2)
+
         self.targets[target if target is not None else name] = (box, action)
 
     # draw: Frame receiving the selected network's clipped text.
@@ -2019,8 +2017,7 @@ class DeviceStudioWindow:
             for index, color in enumerate(colors):
                 x = 286 + 20 * index
                 draw.rectangle((x, top + 18, x + 14, top + 32), fill=f"#{color:06x}")
-            draw.line((141, top + SETTINGS_ROW_HEIGHT - 2, 373, top + SETTINGS_ROW_HEIGHT - 2),
-                      fill=studio_rgb("device_ui", "row_separator"), width=2)
+
             self.targets[name] = ((93, top, 373, top + SETTINGS_ROW_HEIGHT),
                                   lambda selected=theme_id: self.select_character_theme(selected))
         page_marks(draw, self.character_theme_page, 2)
@@ -2076,7 +2073,7 @@ class DeviceStudioWindow:
         if last_page:
             setup_icon(draw, "check", (111, 351), 24, WIFI_CONNECTION_COLOR)
             draw.text((141, 351), "OK", font=font(20), fill=FOREGROUND, anchor="lm")
-            draw.line((141, 364, 373, 364), fill=studio_rgb("device_ui", "row_separator"), width=2)
+
             self.targets["OK"] = ((93, 336, 373, 366), lambda: self.show_options_page(1))
 
     # self: Studio preview routing cancellation or confirmed restart to its owner.
@@ -2108,7 +2105,7 @@ class DeviceStudioWindow:
             top = 250 + index * 60
             setup_icon(draw, icon, (111, top + 28), 28, SETUP_ACCENT if index == 0 else WIFI_CONNECTION_COLOR)
             draw.text((141, top + 28), name, font=font(20), fill=FOREGROUND, anchor="lm")
-            draw.line((141, top + 54, 373, top + 54), fill=studio_rgb("device_ui", "row_separator"), width=2)
+
             self.targets[name] = ((93, top, 373, top + 56), action)
 
     def open_about_url(self):

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <tuple>
 
 namespace CODY::Domain {
 namespace {
@@ -30,6 +31,12 @@ constexpr bool supported_kind(EntityKind kind)
         (kind >= EntityKind::Question && kind <= EntityKind::AnswerAttempt);
 }
 constexpr std::size_t kRecordBytes = 4096;
+
+// Turn and tool-call layouts each have three core facts. Their remaining schema
+// slots hold the optional detail and derived group metadata without growing the banks.
+constexpr size_t kActivityDetail = 3;
+constexpr size_t kActivityKey = 4;
+constexpr size_t kActivityCount = 5;
 
 struct Key {
     EntityKind kind{};
@@ -729,13 +736,19 @@ RejectCode StateStore::Storage::parse_entity()
         break;
     }
     case EntityKind::Chat:
-        valid = json.fields(1, {"type", "id", "title", "lifecycle", "current_turn"}) &&
+        valid = json.fields(1, {"type", "id", "title", "lifecycle", "current_turn"}, {"project"}) &&
+            (!field("project") || fact(field("project"), row.facts[3], {}, 64)) &&
             fact(field("title"), row.facts[0], {}, 255) &&
             fact(field("lifecycle"), row.facts[1], {"unknown", "open", "closed", "archived"}) &&
             fact(field("current_turn"), row.facts[2]);
         break;
     case EntityKind::Turn:
-        valid = json.fields(1, {"type", "id", "chat", "execution", "outcome", "reply"}) &&
+        valid = json.fields(1, {"type", "id", "chat", "execution", "outcome", "reply"},
+                            {"activity_key", "compaction"}) &&
+            ((!field("compaction") && !field("activity_key")) ||
+             (fact(field("compaction"), row.facts[kActivityDetail], {"", "auto", "manual"}) &&
+              row.facts[kActivityDetail].state == Availability::Known && row.facts[kActivityDetail].value != 0 &&
+              nonzero(json, field("activity_key"), row.facts[kActivityKey].value))) &&
             nonzero(json, field("chat"), row.parent) &&
             fact(field("execution"), row.facts[0], {"unknown", "queued", "running", "waiting", "stopped", "interrupted"}) &&
             fact(field("outcome"), row.facts[1], {"unknown", "succeeded", "failed", "cancelled"}) &&
@@ -748,13 +761,21 @@ RejectCode StateStore::Storage::parse_entity()
             fact(field("category"), row.facts[1], {"unknown", "command", "file_read", "file_edit",
                                                   "search", "browser", "agent", "service"});
         break;
-    case EntityKind::ToolCall:
-        valid = json.fields(1, {"type", "id", "turn", "definition", "executing_agent", "state", "outcome"}) &&
+    case EntityKind::ToolCall: {
+        const auto count = field("activity_count");
+        valid = json.fields(1, {"type", "id", "turn", "definition", "executing_agent", "state", "outcome"},
+                            {"activity_label", "activity_key", "activity_count"}) &&
+            (!field("activity_label") || fact(field("activity_label"), row.facts[kActivityDetail], {}, 96)) &&
+            ((!count && !field("activity_key")) ||
+             (json.is_number(count) && json[count].number > 0 && json[count].number <= UINT16_MAX &&
+              nonzero(json, field("activity_key"), row.facts[kActivityKey].value))) &&
             nonzero(json, field("turn"), row.parent) && nonzero(json, field("definition"), row.definition) &&
             fact(field("executing_agent"), row.facts[0]) && row.facts[0].state != Availability::Known &&
             fact(field("state"), row.facts[1], {"unknown", "queued", "running", "returned", "failed", "cancelled"}) &&
             fact(field("outcome"), row.facts[2], {"unknown", "succeeded", "failed", "cancelled"});
+        if (valid && count) row.facts[kActivityCount].value = json[count].number;
         break;
+    }
     case EntityKind::Question:
         valid = json.fields(1, {"type", "id", "chat", "turn", "kind", "state", "prompt", "ticket"}) &&
             fact(field("chat"), row.facts[QuestionChat]) &&
@@ -1404,6 +1425,7 @@ void project_chat(const Bank &bank, const Entity &row, QueryClock clock, StateCh
 {
     const auto source = bank.summary.source;
     out.id = {source, row.key.id};
+    if (row.facts[3].state == Availability::Known) copy_view_text(bank, row.facts[3].text, out.project);
     out.title.fact = fact_view(bank, row.facts[0], clock);
     if (out.title.fact.availability == Availability::Known) {
         copy_view_text(bank, row.facts[0].text, out.title.value);
@@ -1563,6 +1585,167 @@ bool in_scope(const Bank &bank, const Entity &row, const StateQuery &request)
     }
 }
 
+// bank: Committed state whose rows are sorted by entity kind and native key.
+// chat: Source-qualified chat's local token.
+// clock: Link and time used to ignore stale or closed question records.
+bool has_open_question(const Bank &bank, uint64_t chat, QueryClock clock)
+{
+    const Entity *end = bank.rows + bank.used;
+    const auto *item = std::lower_bound(static_cast<const Entity *>(bank.rows), end,
+        Key{EntityKind::Question, 0}, [](const Entity &row, Key key) { return row.key < key; });
+    for (; item != end && item->key.kind == EntityKind::Question; ++item) {
+        if (item->facts[QuestionChat].value == chat && !terminal(*item) &&
+            fact_view(bank, item->facts[QuestionStatus], clock).freshness == Freshness::Current) return true;
+    }
+    return false;
+}
+
+struct RankedRow {
+    const Entity *row = nullptr;
+    uint64_t anchor = 0;
+    uint64_t observed = 0;
+    uint8_t priority = 0;
+    bool current_epoch = false;
+
+    // other: A different candidate in this same immutable page generation.
+    bool before(const RankedRow &other) const
+    {
+        return std::tie(priority, current_epoch, observed, anchor) >
+               std::tie(other.priority, other.current_epoch, other.observed, other.anchor);
+    }
+};
+
+// bank: Committed source, including the observation clock of each visible record.
+// request: Active chat picker or the activity feed of exactly one chat.
+// row: Candidate domain entity.
+// clock: Current receive clock and liveness status.
+RankedRow rank_browser_row(const Bank &bank, const StateQuery &request, const Entity &row, QueryClock clock)
+{
+    RankedRow result{};
+    const StoredFact *time = nullptr;
+    if (request.kind == StateQueryKind::ActiveChats) {
+        if (!clock.ready || row.key.kind != EntityKind::Chat) return result;
+        const bool pending = has_open_question(bank, row.key.id, clock);
+        const auto *turn = find_row(bank, {EntityKind::Turn, row.facts[2].value});
+        const bool working = turn && !terminal(row) && !terminal(*turn) &&
+            turn->facts[0].state == Availability::Known &&
+            fact_view(bank, turn->facts[0], clock).freshness == Freshness::Current;
+        if (!pending && !working) return result;
+        result.anchor = row.key.id;
+        result.priority = pending ? 2 : 1;
+        time = turn ? &turn->facts[0] : &row.facts[1];
+    } else {
+        if ((row.key.kind != EntityKind::Turn && row.key.kind != EntityKind::ToolCall) ||
+            row.facts[kActivityKey].value == 0) return result;
+        const bool is_call = row.key.kind == EntityKind::ToolCall;
+        const auto *turn = is_call ? find_row(bank, {EntityKind::Turn, row.parent}) : &row;
+        if (!turn || turn->parent != request.chat.value) return result;
+        result.anchor = row.facts[kActivityKey].value;
+        time = &row.facts[is_call ? 1 : kActivityDetail];
+    }
+    const auto *evidence = find_evidence(bank, time->observation);
+    if (evidence) {
+        result.current_epoch = evidence->value.epoch == bank.summary.epoch;
+        result.observed = evidence->value.observed_at.microseconds;
+    }
+    result.row = &row;
+    return result;
+}
+
+// bank: Single committed generation.
+// ranked: A tool group or compaction positively identified by the PC.
+// clock: Receiver time and authenticated link state.
+// out: Bounded display copy; compaction is a turn observation and has no tool-call ID.
+void project_activity(const Bank &bank, const RankedRow &ranked, QueryClock clock, StateCallRow &out)
+{
+    const Entity &row = *ranked.row;
+    out.activity_key = ranked.anchor;
+    if (row.key.kind == EntityKind::ToolCall) {
+        project_call(bank, row, clock, out);
+        out.command_count = static_cast<uint16_t>(row.facts[kActivityCount].value);
+        if (row.facts[kActivityDetail].state == Availability::Known) {
+            out.label.fact = fact_view(bank, row.facts[kActivityDetail], clock);
+            copy_view_text(bank, row.facts[kActivityDetail].text, out.label.value);
+        }
+    } else {
+        out.activity_kind = StateActivityKind::Compaction;
+        out.turn = {bank.summary.source, row.key.id};
+        out.label.fact = fact_view(bank, row.facts[kActivityDetail], clock);
+        constexpr char text[] = "Context compacted";
+        std::copy_n(text, sizeof(text), out.label.value.begin());
+    }
+}
+
+// bank: Exact committed record bank, whose size is bounded by negotiation.
+// request: Either directory, or a chat timeline with an optional inclusive resume anchor.
+// clock: Current receiver time and link status.
+// result: Caller-owned bounded page. Only four lightweight candidates are held on the stack.
+// Returns MissingReference if the exact row has been retired or Malformed for a crossed cursor.
+RejectCode browser_page(const Bank &bank, const StateQuery &request, QueryClock clock, StateQueryResult &result)
+{
+    const bool directory = request.kind == StateQueryKind::ActiveChats;
+    const auto &cursor = request.cursor;
+    if (request.turn != TurnId{} || (!directory && !request.chat.valid()) ||
+        (request.chat != ChatId{} && !request.chat.valid()) ||
+        (request.activity_anchor && (directory || !first_page(cursor)))) return RejectCode::Malformed;
+    if (request.chat.valid() && request.chat.source != bank.summary.source) return RejectCode::WrongBinding;
+    if (!directory && !find_row(bank, {EntityKind::Chat, request.chat.value})) return RejectCode::MissingReference;
+    if (!first_page(cursor) && (cursor.kind != request.kind || cursor.chat != request.chat ||
+                                cursor.turn != request.turn || cursor.after == 0)) return RejectCode::Malformed;
+
+    const uint64_t wanted = request.activity_anchor ? request.activity_anchor : cursor.after;
+    RankedRow anchor{};
+    if (wanted) {
+        for (uint32_t i = 0; i < bank.used; ++i) {
+            const auto &row = bank.rows[i];
+            if ((directory ? row.key.id : row.facts[kActivityKey].value) != wanted) continue;
+            const auto candidate = rank_browser_row(bank, request, row, clock);
+            if (!candidate.row) continue;
+            if (anchor.row) return RejectCode::RevisionConflict;
+            anchor = candidate;
+        }
+        if (!anchor.row) return RejectCode::MissingReference;
+    }
+    std::array<RankedRow, kStateQueryPageSize + 1> best{};
+    size_t before_page = 0;
+    size_t count = 0;
+    for (uint32_t i = 0; i < bank.used; ++i) {
+        const auto candidate = rank_browser_row(bank, request, bank.rows[i], clock);
+        if (!candidate.row) continue;
+        if (anchor.row && (candidate.before(anchor) ||
+            (candidate.anchor == anchor.anchor && !request.activity_anchor))) {
+            ++before_page;
+            continue;
+        }
+        const auto end = best.begin() + count;
+        const auto pos = std::lower_bound(best.begin(), end, candidate,
+            [](const RankedRow &a, const RankedRow &b) { return a.before(b); });
+        if (pos == best.end()) continue;
+        if (count < best.size()) ++count;
+        std::move_backward(pos, best.begin() + count - 1, best.begin() + count);
+        *pos = candidate;
+    }
+    if (directory) count = std::min(count, kActiveChatLimit - std::min<size_t>(before_page, kActiveChatLimit));
+    const auto visible = static_cast<uint8_t>(std::min<size_t>(count, kStateQueryPageSize));
+    if (directory) {
+        auto &page = result.page.emplace<StateChatPage>();
+        page.count = visible;
+        for (uint8_t i = 0; i < visible; ++i) {
+            project_chat(bank, *best[i].row, clock, page.rows[i]);
+            page.rows[i].pending_question = best[i].priority == 2;
+        }
+    } else {
+        auto &page = result.page.emplace<StateCallPage>();
+        page.count = visible;
+        for (uint8_t i = 0; i < visible; ++i) project_activity(bank, best[i], clock, page.rows[i]);
+    }
+    if (count > visible) {
+        result.next = {bank.summary.source, bank.summary.epoch, bank.summary.revision, result.generation,
+                       best[visible - 1].anchor, request.kind, request.chat, request.turn};
+    }
+    return RejectCode::None;
+}
+
 // bank: Immutable committed generation.
 // request: Exact kind and identity scope for the page.
 // kind: Internal row type chosen for this query.
@@ -1635,8 +1818,12 @@ RejectCode StateStore::query(const StateQuery &request, uint64_t now_us, bool li
         cursor.revision != bank.summary.revision || cursor.generation != generation_)) {
         return RejectCode::NeedSnapshot;
     }
+    if (request.activity_anchor && request.kind != StateQueryKind::ChatActivity) return RejectCode::Malformed;
     EntityKind kind{};
     switch (request.kind) {
+    case StateQueryKind::ActiveChats:
+    case StateQueryKind::ChatActivity:
+        return browser_page(bank, request, clock, result);
     case StateQueryKind::Summary:
         if (!first_page(request.cursor) || request.chat != ChatId{} || request.turn != TurnId{}) {
             return RejectCode::Malformed;

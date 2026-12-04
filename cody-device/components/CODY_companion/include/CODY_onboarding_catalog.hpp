@@ -13,7 +13,8 @@ enum class OptionsPage : uint8_t {
     QuietHours = 15, QuietEdit = 16, RestartConfirm = 17, RestartPending = 18,
     ResetConfirm = 19, ResetPending = 20, ResetFailed = 21,
     GuideButtons = 22, GuideTouch = 23, GuideOffline = 24, SynthVoice = 25,
-    GuideSofia = 26, GuideProject = 27, GuideThanks = 28, None = 255
+    GuideSofia = 26, GuideProject = 27, GuideThanks = 28, AlarmThresholdsMore = 29,
+    CreditBudget = 30, CreditBudgetEdit = 31, None = 255
 };
 
 struct OptionsPageDefinition {
@@ -34,8 +35,11 @@ inline constexpr OptionsPageDefinition kOptionsPages[]{
     {OptionsPage::Time, "Time", OptionsPage::DisplayRings, OptionsPage::None},
     {OptionsPage::Behavior, "Behavior", OptionsPage::Menu, OptionsPage::BehaviorMore},
     {OptionsPage::BehaviorMore, "Wake & idle", OptionsPage::Behavior, OptionsPage::BehaviorMoreSettings},
-    {OptionsPage::BehaviorMoreSettings, "Alerts & voice", OptionsPage::BehaviorMore, OptionsPage::None},
-    {OptionsPage::Alarms, "Alarms", OptionsPage::BehaviorMoreSettings, OptionsPage::None},
+    {OptionsPage::BehaviorMoreSettings, "Alerts & voice", OptionsPage::BehaviorMore, OptionsPage::CreditBudget},
+    {OptionsPage::CreditBudget, "Credits", OptionsPage::BehaviorMoreSettings, OptionsPage::None},
+    {OptionsPage::CreditBudgetEdit, "Credit budget", OptionsPage::CreditBudget, OptionsPage::None},
+    {OptionsPage::Alarms, "Weekly alerts", OptionsPage::BehaviorMoreSettings, OptionsPage::AlarmThresholdsMore},
+    {OptionsPage::AlarmThresholdsMore, "Weekly alerts", OptionsPage::Alarms, OptionsPage::None},
     {OptionsPage::IdleOptions, "Idle display", OptionsPage::BehaviorMore, OptionsPage::None},
     {OptionsPage::CodyOptions, "Personalization", OptionsPage::Menu, OptionsPage::None},
     {OptionsPage::ThemesFirst, "Cody themes", OptionsPage::CodyOptions, OptionsPage::ThemesSecond},

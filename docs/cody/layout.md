@@ -103,10 +103,10 @@ no typewriter timing or character audio.
 | Connections actions | 54-pixel glyphs at (148,219) and (318,219), with 140 × 158 touch areas |
 | WhatsApp setup | Text action at (93,330,280,40); opt-in experimental builds show pairing and connection state. |
 | Check relay, when configured | Text-only footer at (123,376,220,42). The latest check replaces the Connections hint at y=136. |
-| Options and category rows | Up to four rows at x=93, width 280, height 56, y=130/188/246/304. Destinations and settings use flat rows with semantic icons and separators. |
+| Options and category rows | Up to four rows at x=93, width 280, height 56, y=130/188/246/304. Destinations and settings use flat rows with semantic icons. |
 | BOOT quick menu | Five separate icon-and-label targets for Settings, Notifications, Counters, About and Codex. About and Codex share the bottom row. |
 | Options menu | Swipe between pages or tap the right chevron to advance. Page marks show the current position. |
-| Restart / factory reset confirmation | Cancel at (93,250,280,56), confirmation at (93,310,280,56); both use icon-and-separator rows |
+| Restart / factory reset confirmation | Cancel at (93,250,280,56), confirmation at (93,310,280,56); both use icon-and-label rows |
 | Ordinary single action | (113,352,240,72) |
 | Numbered reply / pending-question rows | (73,256,320,60) and (73,328,320,60) |
 | Question-list hint | (99,394,268,25), separate from the wide content slot |
@@ -119,7 +119,7 @@ page marks below the rows. Each page centers its title above the first row.
 The right chevron advances through those pages and is absent on Extras.
 Section headings use a distinctive pixel font;
 long destination labels are ellipsized on one line. Destinations and settings share
-flat icon-and-divider rows. Behavior and Display show the canonical setting
+flat icon-and-label rows. Behavior and Display show the canonical setting
 value on the second line. Actions such as About, Replay intro, Read aloud
 and Retry use the same rows. Restart and factory reset retain separate confirmation
 screens; their choices are admitted only after a complete released touch.
@@ -152,7 +152,19 @@ The **Save time** row shows the complete time that will be saved. Minutes have
 one-minute precision and a window may cross midnight. While enabled, start and
 end must differ; equal saved values can be edited while disabled but cannot be
 enabled. Existing timezone and the other endpoint are preserved. The **Alarms**
-page shows the weekly allowance levels that trigger an enabled alert.
+page enables weekly allowance alerts and offers five editable thresholds, split
+across two pages. Tap minus or plus beside a threshold to decrease or
+increase it by one percentage point. Values range from 0% to 100% and stay
+in descending order; defaults are 70%, 50%, 20%, 10% and 5%. The alert shows
+the current remaining allowance rather than the threshold. Once presented,
+a threshold stays acknowledged for that weekly period while Cody remains
+running, even if the allowance fluctuates. Restarting Cody may show it again.
+
+Under **Preferences > Behavior**, swipe past **Alerts & voice** to **Credits**.
+Open **Credit budget**, then choose a place and adjust its digit. **Save budget**
+applies the reference. Back discards the edit. A value of zero hides the
+percentage Counter until a new positive budget is saved. The setting accepts
+whole credits up to 999,999.
 
 Saved PC uses a link glyph above the title, an explicit PC-name-unavailable
 caption, and the canonical configured Wi-Fi name. The current link projection has no
@@ -164,10 +176,19 @@ screen explains that the Wi-Fi settings are kept before presenting **Keep** and
 from completed removal.
 The network label does not infer persistent storage from configured credentials.
 
-An amber heading marks a question that needs attention. The notice names the
-question and offers Open question, or Open questions when more than one is
-pending. The choice view keeps the question and its source context above the
-rows. Reply rows contain one numbered line, with at most two visible rows. A vertical
+On the device, an incoming event occupies the round display above the current
+view. A question first shows a large amber question mark and **New question**.
+The announcement advances automatically to the full prompt and choices. Selecting
+a choice opens its review. **Send reply** starts delivery. Only confirmed receipt
+opens **Delivered to Codex**, which closes automatically. Informational events
+have an explicit **Got it** action. Closing the interrupt reveals the retained
+page and scroll position, including the same counter. A later event waits for
+the return frame before taking over the display.
+
+Selecting an unread item in Notifications opens the same presentation as a new arrival.
+Back returns to the list with its position and the item's read state preserved. The
+choice view keeps the prompt and originating chat above the rows. Each reply has
+one numbered line, with at most two visible rows. A vertical
 swipe opens the page containing the third reply. Long row captions show an
 explicit ellipsis; the tap opens their complete canonical label and description,
 without sending anything. Review uses an unframed, read-only area at
@@ -178,14 +199,14 @@ to the first page after the last. The last page alone shows the separate
 replays text audio. Orientation, source changes and hidden controls cancel
 uncompleted gestures.
 
-The pending-question view shows the owner's pending count and up to two
+The Studio queue preview shows the owner's pending count and up to two
 canonical question titles. Selecting
 another request asks the event owner for that source and shows `Opening question...`
 until its actual event arrives. The retained question can reopen immediately;
 neither selection nor Back answers or dismisses a request. Opaque request IDs
 remain internal. Queue counts and entries come from the authenticated owner.
 
-`Reply on its way` retains the question and transport status above a single
+The Studio preview `Reply on its way` retains the question and transport status above a single
 read-only `Confirming delivery` line at y=320. While online and without a reported
 delivery error, that line breathes in electric blue on a 1.6-second cycle. The
 firmware animation uses pausable scene time and 50 ms color steps; it changes
@@ -224,21 +245,30 @@ The Notifications title stays centered above the list and its status. When both
 sources confirm an empty inbox, Cody appears in full above **You're all caught up**. Incomplete data and action
 failures keep their status visible. There is no divider above an empty list.
 
-List selection and incoming events use one shared detail projection. It shows
-the complete admitted originating title first, then the distinct body, project,
-optional speech status, transport state and check failures when provided.
+List selection and incoming unread items share the same detail presentation.
+For a ready reply, the originating chat name wraps across two lines. If the
+second line overflows, it scrolls to the end. The first page announces
+**Codex replied** and shows the user's original text under **Your message**.
+The preview has five lines of text, or four alongside a connection status. One upward swipe
+opens **Codex replied** with the answer from the same turn, including when
+the original message spans several pages. Further swipes show the rest of the
+available answer, the rest of the message and distinct source details such as
+the project. Truncated previews direct the user to Codex for the full text.
+An absent message or reply has its own unavailable caption. **Got it** is
+available on both pages while the PC is connected. Other informational
+events show their action, message and source, with reported status and check failures.
 The five-line read-only area is (73,191,320,134), with rows at y=196..300.
 Swipe vertically to page; a tap in that area advances and wraps to page one.
 Long origins remain complete across pages; IDs never become captions. Missing
 origin titles are explicit. Speech failures never replace the originating title.
-`Reply ready` means a reply is available, not that the task or its checks passed.
 
-Questions offer `Choose a reply`. A tap on a numbered choice opens its full
-answer and explanation. **Send reply** submits the reviewed choice. Once the
-recipient confirms delivery, **Delivered to Codex** shows the selected answer
-and the original question. Other pending notices offer `Mark as
-read` in the separate action slot (113,352,240,72). Read dismissal requires the
-authenticated owner's confirmation. Back leaves a detail unread. Native PC
+A tap on a numbered choice opens its full answer and explanation. **Send reply**
+submits the reviewed choice. Once the recipient confirms delivery, **Delivered
+to Codex** shows the selected answer. An unread informational notice offers
+**Got it** as a centered 120 by 40 pixel button within its 240 by 72 touch area. A remote read completes
+after confirmation for that message from its authenticated owner. **Back** from
+a history detail preserves the read state. A previously read local item displays
+**Read**. Native PC
 permissions still require a decision on the computer; reading their notification
 does not grant permission. Offline details retain their source and show their
 actual unavailable/error state, with remote actions disabled. Local details use
@@ -246,7 +276,7 @@ the same read-only paging and explicit read language without requiring a PC;
 an evicted selected record is identified instead of being replaced. Terminal question
 outcomes retain their expired, cancelled, rejected or unconfirmed captions.
 
-Optional character reactions are short cues for retained events. An eligible
+The Studio character-reaction preview illustrates a retained event. An eligible
 cue shows the event title above the animated character and a brief origin on a
 readable card layered over its lower edge. **Tap Cody to read** appears just
 below the card. A single tap opens the detail for the same retained event.
@@ -292,7 +322,7 @@ outside the tile. A tap on the code reveals status and perimeter temporarily.
 The arrow or a right swipe returns to the previous screen after any owned
 pairing session finishes cancelling. Status reappears on touch or measured motion.
 The compact status shows battery fill, Wi-Fi strength and current Codex app presence. When Counter mode is off, Cody remains full-size on Home;
-when enabled, Counter mode presents its three data pages instead.
+when enabled, Counter mode presents its data pages instead.
 
 The offline recovery entry uses this same menu and preserves both the Bluetooth
 and local network setup paths. The dark canvas, amber offline glyph and
@@ -495,6 +525,21 @@ Swipe between enabled statistics pages. The open page and the selected history
 range remain in place if data expires. Each page then shows its stale or
 unavailable state. In **BOOT → Counters**, the right
 chevron advances through the available pages and disappears on the last one.
+Weekly limit reset, Context, Model and the balance pages come first. Codex
+limits, Today, Last 7 days, Token history, Credits and Codex account follow
+in the same carousel when their data is available. Credits includes reset
+vouchers. Tap the interval on Token history to change its range.
+Remaining credits shows the latest reported finite balance, including zero, or the explicit unlimited state.
+A fresh observation carries an **Updated** age. A missing field or a disconnected PC shows the last
+observed balance with **Last seen** and its age. With no earlier balance, the page shows
+**Waiting for first balance**. A retained value with no usable clock after restart shows **age unknown**.
+An update to another field preserves the age of this balance.
+The percentage page appears only when a positive Credit budget is configured.
+The budget is the 100% reference. The readout and its 16 dots represent the
+remaining share, up to 100%. The dots light from the right, with red and amber
+at low balances. A retained finite balance can also show its budget percentage with its original age;
+an unlimited balance or a missing first observation has no numeric percentage. Disabling the budget while that page
+is selected returns to Remaining credits.
 Double-tap the content of a Counter page to pin it. A mint pin beside the status
 icons marks the saved page. The brief confirmation explains that a second
 double tap unpins it. On the pinned page, ordinary swipes leave the page in
@@ -523,6 +568,11 @@ single status occupy that area when it has no duration. Limits centers a single
 reported window, and Credits centers the balance if voucher data is unavailable. Last 7 Days labels
 partial coverage and distinguishes a measured zero from a missing day.
 
+Credits shows the balance and voucher count with their independent observation ages.
+When either field is missing, its previous reading is labelled **Last seen**. The
+list of expiry dates requires a current voucher observation. Weekly and short
+limits, the reset countdown and daily totals also show the age of the displayed value.
+
 Credits places **Reset Vouchers** below the balance, with a 38 x 22 gold ticket
 at the right. The viewport holds three complete numbered rows and moves one row
 per vertical swipe when there are multiple vouchers. A slim position mark stays
@@ -540,10 +590,11 @@ account counter, preferring lifetime tokens to a daily bucket. Provider lag
 can shift when these changes are observed. The grid appears only when the
 selected range contains a real point. In other cases a clock glyph and the
 collection, stale or missing state occupy the plot area. Context measurements
-are separate from the account series. On **Context**, the bar represents the
-occupied share of the chat window, matching the Home arc. Remaining tokens
-are the main value. **Used** and **Capacity** report the current window, with
-**Chat total** shown independently when its cumulative counter is current.
+are separate from the account series. **Context** shows the followed chat's remaining
+tokens. The bar fills with the remaining share, and the line beneath it gives the
+percentage left and window capacity. A previous window is labeled **Tokens left at
+last update**. **Chat total** appears when the cumulative count is the only current
+measurement.
 
 ## System information
 

@@ -74,8 +74,9 @@ def checked(operation, error):
 class NativeTransaction:
     # self: Per-link owner, serialized by the endpoint lock.
     # Raises loader errors or MemoryError; the generated firmware DLL is mandatory.
-    def __init__(self):
-        self.api = load_runtime_library()
+    # api: Optional validated device runtime already rendering this native simulator process.
+    def __init__(self, api=None):
+        self.api = api if api is not None else load_runtime_library()
         signatures = {
             "create": ([], C.c_void_p), "destroy": ([C.c_void_p], None),
             "event": ([C.c_void_p, C.c_char_p, C.c_char_p, C.c_uint32, C.c_char_p, C.c_int64], C.c_int32),

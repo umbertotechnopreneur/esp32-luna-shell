@@ -211,15 +211,43 @@ bool validCodexChoiceId(const char *value)
     return false;
 }
 
+// bytes: Authenticated private display trailer, including both declared lengths.
+// length: Exact count of decrypted bytes.
+// candidate: Owner-held ReplyReady scratch. Validation precedes writing either excerpt.
+// Exception: Returns an error for unknown flags, invalid lengths or non-printable text.
+esp_err_t decodeCodexReplyPreview(const uint8_t *bytes, size_t length, CodexEventPayload &candidate)
+{
+    if (bytes == nullptr || candidate.kind != CodexEventKind::ReplyReady) return ESP_ERR_INVALID_ARG;
+    if (length < 4 || length > kCodexPreviewWireBytes) return ESP_ERR_INVALID_SIZE;
+    const uint8_t flags = bytes[0];
+    const size_t prompt = bytes[1], reply = bytes[2];
+    if (prompt > kCodexPreviewBytes || reply > kCodexPreviewBytes || 3 + prompt + reply != length)
+        return ESP_ERR_INVALID_SIZE;
+    if (flags > 3 || (!prompt && (flags & 1U)) || (!reply && (flags & 2U)))
+        return ESP_ERR_INVALID_ARG;
+    for (size_t i = 3; i < length; ++i)
+        if (bytes[i] < 32 || bytes[i] > 126) return ESP_ERR_INVALID_ARG;
+    auto *preview = new (&candidate.private_preview) CodexReplyPreview{};
+    std::memcpy(preview->prompt_preview, bytes + 3, prompt);
+    std::memcpy(preview->reply_preview, bytes + 3 + prompt, reply);
+    preview->prompt_truncated = (flags & 1U) != 0;
+    preview->reply_truncated = (flags & 2U) != 0;
+    candidate.has_reply_preview = true;
+    return ESP_OK;
+}
+
 // hex: Complete lowercase hex payload; callers authenticate the envelope first.
 // length: Exact bounded input count; an odd or oversized value is rejected.
 // candidate: Untrusted scratch; its partial contents are never a valid snapshot.
+// encrypted_reply: Worker scratch for independently authorized speech.
+// encrypted_preview: Worker scratch admitted only for a negotiated display envelope.
 // Exception: Returns the original bounded reader error or INVALID_ARG for semantic failures.
 esp_err_t decodeCodexEventPayload(const char *hex, size_t length, CodexEventPayload &candidate,
-    CodexEncryptedReply *encrypted_reply)
+    CodexEncryptedReply *encrypted_reply, CodexEncryptedPreview *encrypted_preview)
 {
     candidate = {};
     if (encrypted_reply != nullptr) *encrypted_reply = {};
+    if (encrypted_preview != nullptr) *encrypted_preview = {};
     if (hex == nullptr || length == 0 || length > 3456 || length % 2 != 0) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -229,12 +257,14 @@ esp_err_t decodeCodexEventPayload(const char *hex, size_t length, CodexEventPayl
     if (!reader.byte(version) || !reader.byte(kind)) {
         return reader.error;
     }
-    if ((version != 4 && version != 5 && version != 6) || kind < static_cast<uint8_t>(CodexEventKind::Notice) ||
+    if ((version != 4 && version != 5 && version != 6 && version != 7) || kind < static_cast<uint8_t>(CodexEventKind::Notice) ||
         kind > static_cast<uint8_t>(CodexEventKind::ReplyReady)) {
         return ESP_ERR_INVALID_ARG;
     }
     candidate.kind = static_cast<CodexEventKind>(kind);
     if (version == 6 && candidate.kind != CodexEventKind::Notice) return ESP_ERR_INVALID_ARG;
+    if (version == 7 && (candidate.kind != CodexEventKind::ReplyReady || encrypted_preview == nullptr))
+        return ESP_ERR_INVALID_ARG;
     if (version == 5 && (candidate.kind != CodexEventKind::ReplyReady || encrypted_reply == nullptr)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -322,7 +352,16 @@ esp_err_t decodeCodexEventPayload(const char *hex, size_t length, CodexEventPayl
         }
     }
     if (!reader.text(candidate.origin_title, false) || !reader.text(candidate.status, false)) return reader.error;
-    if (version == 5) {
+    if (version == 7) {
+        if (!reader.word(encrypted_preview->length)) return reader.error;
+        if (encrypted_preview->length < 4 || encrypted_preview->length > kCodexPreviewWireBytes)
+            return ESP_ERR_INVALID_SIZE;
+        for (auto &value : encrypted_preview->nonce) if (!reader.byte(value)) return reader.error;
+        for (size_t i = 0; i < static_cast<size_t>(encrypted_preview->length) + 16U; ++i)
+            if (!reader.byte(encrypted_preview->ciphertext[i])) return reader.error;
+    }
+    if (version == 5 || (version == 7 && reader.offset < length)) {
+        if (encrypted_reply == nullptr) return ESP_ERR_INVALID_ARG;
         if (!reader.word(encrypted_reply->segment_index) || !reader.word(encrypted_reply->segment_count) ||
             !reader.word(encrypted_reply->length)) return reader.error;
         if (encrypted_reply->segment_count == 0 || encrypted_reply->segment_count > 64 ||

@@ -135,7 +135,7 @@ static bool contains(const CODY2D::CapsuleControl &control, CODY2D::Point point)
 // first_column: Logical x origin of the tile.
 // detail: Optional prepared value or secondary status.
 // show_caption: False when the caller supplies the primary caption through its scrolling viewport.
-// Exception: Returns the original icon, caption, detail or separator drawing error.
+// Exception: Returns the original icon, caption or detail drawing error.
 static esp_err_t draw(const CODY2D::CapsuleControl &control, uint16_t icon_size,
     CODY2D::Surface strip, uint16_t first_row, uint16_t first_column, const CODY2D::TextLine &detail = {},
     bool show_caption = true)
@@ -154,14 +154,7 @@ static esp_err_t draw(const CODY2D::CapsuleControl &control, uint16_t icon_size,
     if (error == ESP_OK && detail.valid) {
         error = CODY2D::draw_text_rows(detail, detail.text.length, strip, first_row, first_column);
     }
-    if (error == ESP_OK) {
-        const auto &bounds = control.bounds;
-        const CODY2D::CapsuleControl divider{
-            {static_cast<uint16_t>(bounds.x + kTextInset), static_cast<uint16_t>(bounds.y + bounds.height - 2U),
-             static_cast<uint16_t>(bounds.width - kTextInset), 2}, {}, Theme::chrome_row_separator,
-             Theme::chrome_row_separator, true};
-        error = CODY2D::draw_capsule_rows(divider, strip, first_row, first_column);
-    }
+
     return error;
 }
 };

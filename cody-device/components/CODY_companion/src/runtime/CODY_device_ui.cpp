@@ -34,6 +34,7 @@
 #include "CODY_status_overlay.hpp"
 #include "LUNASHELL_audio_controls.h"
 #include "CODY_onboarding.hpp"
+#include "CODY_interrupt.hpp"
 #include "CODY_page_marks.hpp"
 #include "CODY_settings.hpp"
 #include "CODY_settings_service.hpp"
@@ -122,7 +123,7 @@ constexpr uint32_t kWorkerStackBytes = 12288;
 enum class Layer : uint8_t {
     Branding, Birth, Mascot, Animation, Message, Scene, Dashboard, AboutLink, Voice, Diagnostics,
     VoucherWarning, Events, CurrentTurn, CodexBrowser, Screensaver, Blank, Audio, Surprise, Counter, UsageAlarm, BootMenu, EventCody, ThirdParty, Prices,
-    CodyNow, VoiceTools
+    CodyNow, VoiceTools, Interrupt
 };
 enum class Command : uint8_t { Ready = 1, Sleep, Wake, Shutdown, ShutdownFailed };
 enum class ActivityPage : uint8_t { Events, CurrentTurn, Statistics };
@@ -207,6 +208,9 @@ uint64_t heading_key(const CODY::StyledTitle &heading)
 struct RuntimeSettingsProjection {
     LUNASHELL::CodyOptionsObservation audio_options{};
     esp_err_t audio_options_error = ESP_ERR_NOT_FINISHED;
+    // Serialized display-owner scratch in the persistent runtime allocation.
+    // Refreshes never reuse a prior value when the canonical read fails.
+    LUNASHELL::CodyOptionsObservation options_scratch{};
     bool counter_mode_enabled = false;
     bool counter_mode_valid = false;
     esp_err_t counter_mode_error = ESP_ERR_NOT_FINISHED;
@@ -295,7 +299,7 @@ struct UiState : CODY::DeviceUiModel {
     uint32_t boot_menu_revision = 0;
     int64_t boot_menu_animation_tick = -1;
     uint8_t counter_page = 0;
-    uint8_t counter_mask = 0;
+    uint16_t counter_mask = 0;
     LUNASHELL::CodyCounterPin counter_pin = LUNASHELL::CodyCounterPin::None;
     CODY2D::Point counter_tap_point{};
     int64_t counter_pressed_at_us = 0;
@@ -312,9 +316,21 @@ struct UiState : CODY::DeviceUiModel {
     int64_t audio_refresh_retry_us = 0;
     CODY::StatusCaption settings_retry_notice{};
     CODY::StatusCaption settings_music_notice{};
-    CODY::StatusCaption whatsapp_notice{};
-    uint32_t whatsapp_seen = 0;
-    int64_t whatsapp_notice_until_us = 0;
+    FrameView interrupt_frame{};
+    CODY::Notification interrupt_candidate{};
+    Layer interrupt_origin_layer = Layer::Blank;
+    uint64_t interrupt_origin_heading = 0;
+    int64_t interrupt_heading_started_us = 0;
+    int64_t interrupt_opened_us = -1;
+    char last_interrupt_request[33]{};
+    char selected_interrupt_request[33]{};
+    int64_t interrupt_selection_deadline_us = 0;
+    uint32_t interrupt_touch_revision = 0;
+    bool interrupt_touch_owned = false;
+    bool interrupt_touch_valid = false;
+    bool interrupt_was_open = false;
+    bool interrupt_return_pending = false;
+    int64_t next_interrupt_at_us = 0;
     bool whatsapp_resume_attempted = false;
     CODY::StatusOverlay status{};
     CODY::StatusOverlay retired_status{};
@@ -471,6 +487,13 @@ std::atomic<esp_err_t> s_terminal_error{ESP_OK};
 struct StudioMailbox {
     std::mutex mutex;
     std::condition_variable changed;
+    std::mutex chat_receipt_mutex;
+    uint32_t chat_route = 0;
+    uint64_t opened_chat = 0;
+    uint64_t followed_chat = 0;
+    uint32_t activity_page = 0;
+    uint32_t chat_row_count = 0;
+    std::array<uint64_t, 3> chat_rows{};
     CodyHostStudioCase request{};
     CodyHostStudioRouteRequest route_request{};
     CodyHostStudioWorkerRequest worker_request{};
@@ -592,6 +615,23 @@ void close_usage_alarm(DeviceRuntime &ui)
     ui.character.animation_preview.manual_needs_compose = false;
     (void)CODY::set_pixel_demo_viewport(ui.character.animation_preview, kMuseViewport);
     invalidate();
+}
+
+// ui: Display owner of the pending usage notice.
+// notice: Latest canonical observation matching the active alert identity.
+// Exception: None; the bounded title fits the fixed display buffer.
+void update_usage_alarm_notice(DeviceRuntime &ui, const CODY::UsageAlarmNotice &notice)
+{
+    const bool changed = ui.character.usage_alarm_notice.remaining_basis_points != notice.remaining_basis_points;
+    ui.character.usage_alarm_notice = notice;
+    const unsigned whole = notice.remaining_basis_points / 100U;
+    const unsigned fraction = notice.remaining_basis_points % 100U;
+    if (fraction == 0) {
+        std::snprintf(ui.character.usage_alarm_title, sizeof(ui.character.usage_alarm_title), "WEEKLY %u%%", whole);
+    } else {
+        std::snprintf(ui.character.usage_alarm_title, sizeof(ui.character.usage_alarm_title), "WEEKLY %u.%02u%%", whole, fraction);
+    }
+    if (changed) invalidate();
 }
 
 // ui: Display owner of the optional event overlay; underlying navigation is retained.
@@ -987,9 +1027,30 @@ void set_audio_demand(bool enabled)
     }
 }
 
-constexpr uint8_t kCounterPageCount = 3;
-constexpr std::array<LUNASHELL::CodyCounterPin, kCounterPageCount> kCounterPins{
-    LUNASHELL::CodyCounterPin::WeeklyReset, LUNASHELL::CodyCounterPin::Context, LUNASHELL::CodyCounterPin::Model};
+using CounterPin = LUNASHELL::CodyCounterPin;
+constexpr std::array kCounterPins{CounterPin::WeeklyReset, CounterPin::Context, CounterPin::Model,
+    CounterPin::RemainingCredits, CounterPin::RemainingCreditsPercentage,
+    CounterPin::Limits, CounterPin::Today, CounterPin::LastSevenDays, CounterPin::TokenHistory,
+    CounterPin::Credits, CounterPin::Account};
+constexpr uint8_t kCounterPageCount = static_cast<uint8_t>(kCounterPins.size());
+static_assert(kCounterPageCount <= 16, "The Counter visibility mask holds at most 16 pages");
+
+// page: Stable Counter identity whose content may use the shared statistics renderer.
+// Exception: None. Model and the two balance readouts have their own presentation.
+constexpr std::optional<WidgetScreen> counter_statistics_screen(CounterPin page)
+{
+    switch (page) {
+    case CounterPin::WeeklyReset: return WidgetScreen::Reset;
+    case CounterPin::Context: return WidgetScreen::Context;
+    case CounterPin::Limits: return WidgetScreen::Limits;
+    case CounterPin::Today: return WidgetScreen::Today;
+    case CounterPin::LastSevenDays: return WidgetScreen::LastSevenDays;
+    case CounterPin::TokenHistory: return WidgetScreen::TokenHistory;
+    case CounterPin::Credits: return WidgetScreen::Credits;
+    case CounterPin::Account: return WidgetScreen::Account;
+    default: return std::nullopt;
+    }
+}
 constexpr int64_t kCounterDoubleTapUs = 450000;
 constexpr int64_t kCounterPressUs = 240000;
 constexpr int64_t kCounterPinNoticeUs = 2300000;
@@ -1072,7 +1133,7 @@ void observe_counter_tap(DeviceRuntime &ui, int64_t now_us, CODY2D::Point point)
 // step: Direction of the tap or swipe.
 // wrap: Whether a swipe may cycle through either end of the sequence.
 // Exception: None. Returns the current page when no destination is available.
-uint8_t adjacent_counter_page(uint8_t page, uint8_t available, WidgetStep step, bool wrap)
+uint8_t adjacent_counter_page(uint8_t page, uint16_t available, WidgetStep step, bool wrap)
 {
     const int direction = step == WidgetStep::Next ? 1 : -1;
     for (int distance = 1; distance < kCounterPageCount; ++distance) {
@@ -1084,8 +1145,19 @@ uint8_t adjacent_counter_page(uint8_t page, uint8_t available, WidgetStep step, 
     return page;
 }
 
+// ui: Display owner lending its persistent options scratch.
+// Returns the configured whole-credit budget from the canonical options observation.
+// An absent, disabled or failed preference does not admit the percentage page.
+uint32_t read_counter_credit_budget(DeviceRuntime &ui)
+{
+    auto &options = ui.settings.options_scratch;
+    const auto error = DeviceSnapshotService::instance().readCodyOptionsObservation(options);
+    return error == ESP_OK && options.preferences.credit_budget_error == ESP_OK ?
+        options.preferences.credit_budget : 0U;
+}
+
 // ui: Retains the selected counter page and its canonical dashboard projections.
-// frame: Receives only quota, active-context or model information.
+// frame: Receives the selected Counter content and its admitted navigation.
 // now_us: Current monotonic time for freshness and countdown.
 // Exception: Returns the original projection or rendering failure.
 esp_err_t prepare_counter_view(DeviceRuntime &ui, FrameView &frame, int64_t now_us)
@@ -1094,6 +1166,41 @@ esp_err_t prepare_counter_view(DeviceRuntime &ui, FrameView &frame, int64_t now_
     const auto &data = ui.model.dashboard;
     frame.layer = Layer::Counter;
     frame.back = ui.state.menu_child == CODY::BootMenuAction::Counters ? Target::ReturnToBootMenu : Target::None;
+    const auto budget = read_counter_credit_budget(ui);
+    const auto available = CODY::available_device_statistics(data, ui.state.widgets.visibility, now_us);
+    ui.state.counter_mask = 0;
+    for (uint8_t index = 0; index < kCounterPageCount; ++index) {
+        const auto page = kCounterPins[index];
+        const auto statistics = counter_statistics_screen(page);
+        if (page == CounterPin::RemainingCreditsPercentage && budget == 0) continue;
+        // Keep the selected page readable as its data becomes stale or unavailable.
+        if (statistics && page != CounterPin::WeeklyReset && page != CounterPin::Context &&
+            index != ui.state.counter_page && page != ui.state.counter_pin &&
+            !CODY::widget_visible(available, *statistics)) continue;
+        ui.state.counter_mask |= static_cast<uint16_t>(1U << index);
+    }
+    const auto percentage = counter_start_page(CounterPin::RemainingCreditsPercentage);
+    if (budget == 0 && ui.state.counter_page == percentage) {
+        ui.state.counter_page = counter_start_page(CounterPin::RemainingCredits);
+    }
+    if (frame.back == Target::ReturnToBootMenu &&
+        adjacent_counter_page(ui.state.counter_page, ui.state.counter_mask, WidgetStep::Next, false) != ui.state.counter_page) {
+        frame.next = Target::CounterNextPage;
+    }
+    ui.state.counter_model_background = CODY::ModelBackground::None;
+    const auto page = kCounterPins[ui.state.counter_page];
+    if (const auto screen = counter_statistics_screen(page)) {
+        CODY::project_device_statistics_calendar(ui.model.dashboard, *screen, ui.state.interval);
+        const auto vouchers = *screen == WidgetScreen::Credits
+            ? CODY::project_device_voucher_list(ui.model, ui.state.voucher_first_row) : CODY::VoucherList{};
+        return CODY::prepare_device_dashboard(ui.state.view, frame.presentation, *screen,
+            ui.state.interval, data, now_us, vouchers);
+    }
+    if (page == CounterPin::RemainingCredits || page == CounterPin::RemainingCreditsPercentage) {
+        return CODY::prepare_device_credit_counter(ui.state.view, frame.presentation, data,
+            page == CounterPin::RemainingCreditsPercentage ? budget : 0);
+    }
+    if (page != CounterPin::Model) return ESP_ERR_INVALID_STATE;
     CODY::PanelInputs inputs{};
     const auto error = CODY::project_companion_panel_inputs(data.context.link, data.context.technical,
         now_us, data.context.firmware_version, inputs);
@@ -1101,23 +1208,6 @@ esp_err_t prepare_counter_view(DeviceRuntime &ui, FrameView &frame, int64_t now_
     const bool active = inputs.activity == CODY::PanelValueState::Current && inputs.chat_id[0] != '\0';
     const bool model_current = active && inputs.model_state == CODY::PanelValueState::Current &&
         inputs.model[0] != '\0' && std::strlen(inputs.model) < sizeof(ui.state.counter_model_name);
-    // Keep the three destinations stable as observations arrive or expire.
-    // Each destination renders its own unavailable or stale state.
-    ui.state.counter_mask = (1U << kCounterPageCount) - 1U;
-    if (frame.back == Target::ReturnToBootMenu &&
-        adjacent_counter_page(ui.state.counter_page, ui.state.counter_mask, WidgetStep::Next, false) != ui.state.counter_page) {
-        frame.next = Target::CounterNextPage;
-    }
-    ui.state.counter_model_background = CODY::ModelBackground::None;
-    if (ui.state.counter_page == 0) {
-        CODY::project_device_statistics_calendar(ui.model.dashboard, WidgetScreen::Reset, ui.state.interval);
-        return CODY::prepare_device_dashboard(ui.state.view, frame.presentation, WidgetScreen::Reset,
-            ui.state.interval, data, now_us, CODY::VoucherList{});
-    }
-    if (ui.state.counter_page == 1) {
-        return CODY::prepare_device_dashboard(ui.state.view, frame.presentation, WidgetScreen::Context,
-            ui.state.interval, data, now_us, CODY::VoucherList{});
-    }
     const char *band = active && inputs.cost_state == CODY::PanelValueState::Current
         ? CODY::cost_band_text(inputs.cost_band) : "Rate unavailable";
     auto result = CODY::prepare_device_message(ui.state.view, frame.presentation, "Model",
@@ -1389,7 +1479,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         !ui.state.diagnostics && !ui.character.animation_active && !ui.character.usage_alarm_active && !ui.character.event_cody_active && !ui.state.boot_menu_open &&
         !ui.state.audio_open && !voice_busy &&
         ui.model.vouchers.warning_expiry == 0 &&
-        !CODY::device_effects_require_attention(ui.character.effects) && ui.state.battery_banner.sequence == 0 &&
+        ui.state.battery_banner.sequence == 0 &&
         !(!ui.state.mascot_home && ui.state.widgets.selected_screen == WidgetScreen::About &&
           ui.state.info_page == CODY::InfoPage::ProjectLink);
     CODY::update_screensaver(ui.state.screensaver, saver_eligible,
@@ -1400,7 +1490,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         return CODY::prepare_screensaver(ui.state.screensaver, ui.model.dashboard.hardware.clock,
             ui.state.view.screensaver, frame.presentation.content);
     }
-    if (ui.character.animation_active && (ui.settings.counter_mode_enabled || voice_busy || CODY::device_effects_require_attention(ui.character.effects) ||
+    if (ui.character.animation_active && (ui.settings.counter_mode_enabled || voice_busy ||
         ui.state.battery_banner.sequence != 0 || ui.state.diagnostics)) {
         ui.character.animation_active = false;
         CODY::reset_muse_animation(0);
@@ -1537,7 +1627,8 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
     }
     const bool browser_child = ui.state.browser_destination != CODY::CodexBrowserDestination::None;
     if (!browser_child && ui.state.codex_browser.route != CODY::CodexBrowserRoute::Closed &&
-        (ui.state.menu_child == CODY::BootMenuAction::Codex || CODY::onboarding_codex_tools_active())) {
+        (ui.state.menu_child == CODY::BootMenuAction::Codex || ui.state.menu_child == CODY::BootMenuAction::Events ||
+         CODY::onboarding_codex_tools_active())) {
         if (ui.state.codex_browser.route == CODY::CodexBrowserRoute::CodyNow) {
             frame.layer = Layer::CodyNow;
             frame.back = Target::CodexBrowserBack;
@@ -1561,12 +1652,15 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         !browser_child && (ui.state.boot_section == BootSection::Counters ||
         (ui.state.boot_section == BootSection::Default && ui.settings.counter_mode_enabled)) && !ui.state.about_from_options &&
         CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active()) {
+        if (ui.model.vouchers.warning_expiry != 0 && voucher_attention_allowed) {
+            frame.layer = Layer::VoucherWarning;
+            frame.back = Target::VoucherDismiss;
+            return CODY::prepare_device_voucher_warning(ui.state.view, frame.presentation, ui.model);
+        }
         return prepare_counter_view(ui, frame, now_us);
     }
-    const bool mascot_waking = ui.character.pixel_demo.elapsed_us < CODY::kPixelDemoWakingUs;
     if (ui.state.mascot_home && !connection_lost && !browser_child &&
-        CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active() &&
-        (mascot_waking || !CODY::device_effects_require_attention(ui.character.effects))) {
+        CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active()) {
         frame.layer = Layer::Mascot;
         ui.character.pixel_demo.manual = false;
         ui.character.pixel_demo.override_background = false;
@@ -1915,7 +2009,10 @@ esp_err_t render(const FrameView &frame, bool force = false,
     auto &old = ui.state.retired;
     const auto &view = frame.presentation;
     const auto revision = LUNASHELL_display_runtime_content_revision();
-    const auto screen = ui.state.widgets.selected_screen;
+    const auto counter_screen = frame.layer == Layer::Counter
+        ? counter_statistics_screen(kCounterPins[ui.state.counter_page]) : std::nullopt;
+    const auto screen = frame.layer == Layer::Counter ? counter_screen.value_or(WidgetScreen::Device)
+        : ui.state.widgets.selected_screen;
     const bool qr_view = frame.layer == Layer::AboutLink ||
         (frame.layer == Layer::Scene && CODY::onboarding_qr_visible());
     const auto *qr_scene = frame.layer == Layer::Scene && qr_view ? ui.state.scene.definition : nullptr;
@@ -1936,13 +2033,13 @@ esp_err_t render(const FrameView &frame, bool force = false,
         (CODY::onboarding_first_run_active() || frame.guide_mascot || frame.waiting_mascot));
     const bool retrying_settings = ui.state.birth_request.error != ESP_OK || ui.state.setup_request.error != ESP_OK;
     const bool failed_music_settings = ui.state.music_request.error != ESP_OK;
-    const bool notice_allowed = !qr_view && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
+    const bool notice_allowed = !qr_view && frame.layer != Layer::Interrupt && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
         frame.layer != Layer::Birth && frame.layer != Layer::Surprise && frame.layer != Layer::Screensaver;
     const bool pin_notice = frame.layer == Layer::Counter && now_us < ui.state.counter_pin_notice_until_us;
     const uint8_t settings_notice = !notice_allowed ? 0 : retrying_settings ? 1 : failed_music_settings ? 2 :
-        now_us < ui.state.whatsapp_notice_until_us ? 3 : pin_notice ? ui.state.counter_pin_notice : 0;
+        pin_notice ? ui.state.counter_pin_notice : 0;
     const bool pin_visible = frame.layer == Layer::Counter && counter_page_pinned(ui);
-    const bool setup_visible = !onboarding_chrome && setup_pending && frame.layer != Layer::Blank &&
+    const bool setup_visible = !onboarding_chrome && setup_pending && frame.layer != Layer::Interrupt && frame.layer != Layer::Blank &&
         frame.layer != Layer::Branding && frame.layer != Layer::Birth && frame.layer != Layer::Screensaver &&
         frame.layer != Layer::Surprise;
     const uint8_t setup_opacity = setup_visible ? (qr_view ? qr_opacity : 255) : 0;
@@ -1950,17 +2047,18 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const bool show_connection = (frame.layer == Layer::Dashboard && screen != WidgetScreen::Device &&
         !(screen == WidgetScreen::About && ui.state.info_page == CODY::InfoPage::VibeWare)) ||
         frame.layer == Layer::VoucherWarning;
-    const bool show_perimeter_status = frame.layer != Layer::Blank && frame.layer != Layer::Branding && frame.layer != Layer::Birth &&
+    const bool show_perimeter_status = frame.layer != Layer::Interrupt && frame.layer != Layer::Blank && frame.layer != Layer::Branding && frame.layer != Layer::Birth &&
         frame.layer != Layer::Screensaver && frame.layer != Layer::Mascot && frame.layer != Layer::Animation && frame.layer != Layer::UsageAlarm && frame.layer != Layer::EventCody &&
         frame.layer != Layer::Surprise &&
         (!qr_view || qr_opacity != 0);
-    const auto saved_epoch = frame.layer == Layer::Dashboard && !frame.statistics_unavailable
+    const auto saved_epoch = (frame.layer == Layer::Dashboard || counter_screen) && !frame.statistics_unavailable
         ? CODY::device_saved_page_epoch(ui.model.dashboard, screen) : 0;
     const auto chrome_error = CODY::prepare_device_chrome(ui.state.view.chrome, ui.model.dashboard, show_connection, saved_epoch);
     if (chrome_error != ESP_OK) return chrome_error;
     const auto &chrome = ui.state.view.chrome;
     const bool mascot_home = frame.layer == Layer::Mascot;
-    const bool battery_notice_allowed = (mascot_home || frame.layer == Layer::Counter ||
+    const bool battery_notice_allowed = (mascot_home ||
+        (frame.layer == Layer::Counter && screen != WidgetScreen::Credits) ||
         (frame.layer == Layer::Dashboard && screen != WidgetScreen::About && screen != WidgetScreen::Credits &&
          view.content.bottom_action_bounds.empty())) && settings_notice == 0;
     const int64_t charging_started_us = ui.character.effects.charging_started_us;
@@ -1976,7 +2074,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     // The clock-only screensaver and the status icons follow separate visibility rules.
     const uint8_t interaction_opacity = ui.state.navigation.opacity(now_us);
     const uint8_t status_opacity = !status_surface_visible || frame.layer == Layer::Screensaver ? 0 :
-        qr_view ? std::min(qr_opacity, interaction_opacity) : interaction_opacity;
+        frame.layer == Layer::Interrupt ? 255 : qr_view ? std::min(qr_opacity, interaction_opacity) : interaction_opacity;
     const bool show_status = status_opacity != 0;
     if (show_status) {
         const auto &data = ui.model.dashboard;
@@ -1988,8 +2086,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
         (show_status && !CODY::status_overlay_equal(ui.state.status, ui.state.retired_status));
     // Settings are read only from the canonical observation. A failed or invalid
     // preference does not invent an enabled ring or alter status/battery alerts.
-    static_assert(sizeof(LUNASHELL::CodyOptionsObservation) <= 256U);
-    LUNASHELL::CodyOptionsObservation options{};
+    auto &options = ui.settings.options_scratch;
     const auto options_error = DeviceSnapshotService::instance().readCodyOptionsObservation(options);
     const bool quota_ring = options_error == ESP_OK && options.preferences.assistant_quota_ring_valid &&
         options.preferences.assistant_quota_ring_error == ESP_OK && options.preferences.assistant_quota_ring_enabled;
@@ -2001,7 +2098,8 @@ esp_err_t render(const FrameView &frame, bool force = false,
         battery.data_valid && !battery.data_stale && battery.last_error == ESP_OK &&
         battery.level_percent_valid && battery.level_percent >= 0 && battery.level_percent <= 100;
     const int8_t battery_percent = battery_current ? static_cast<int8_t>(battery.level_percent) : -1;
-    const auto model_background = frame.layer == Layer::Counter && ui.state.counter_page == 2
+    const auto model_background = frame.layer == Layer::Counter &&
+        kCounterPins[ui.state.counter_page] == CounterPin::Model
         ? ui.state.counter_model_background : CODY::ModelBackground::None;
     CODY::DamageRect startup_animation_bounds{};
     const bool startup_animation_changed = frame.layer == Layer::Scene &&
@@ -2033,7 +2131,10 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const bool same_heading = key == old.heading_key && same_bounds(heading_bounds, old.heading_bounds);
     const bool same_heading_route = old.valid && old.layer == frame.layer && old.screen == screen &&
         (frame.layer != Layer::Scene || ui.state.completed_scene.definition == ui.state.scene.definition);
-    const auto heading_started_us = same_heading && same_heading_route ? old.heading_started_us : ui.state.awake_us;
+    const bool returning_heading = ui.state.interrupt_return_pending && frame.layer == ui.state.interrupt_origin_layer &&
+        key != 0 && key == ui.state.interrupt_origin_heading;
+    const auto heading_started_us = returning_heading ? ui.state.interrupt_heading_started_us :
+        same_heading && same_heading_route ? old.heading_started_us : ui.state.awake_us;
     const auto heading_width = CODY::TitleStyleDetail::width(heading.text.length, heading.scale);
     const bool heading_scrolls = heading_width > slot.width;
     const auto heading_offset = CODY::styled_title_scroll_offset(heading_width, slot.width,
@@ -2274,11 +2375,10 @@ esp_err_t render(const FrameView &frame, bool force = false,
                 error = CODY::draw_status_overlay_rows(ui.state.status, status_opacity, background, strip, row, left);
             }
             if (error == ESP_OK && pin_visible) draw_counter_pin(strip, row, left);
-            if (error == ESP_OK && frame.layer != Layer::Birth && frame.layer != Layer::Surprise && !qr_view)
+            if (error == ESP_OK && frame.layer != Layer::Interrupt && frame.layer != Layer::Birth && frame.layer != Layer::Surprise && !qr_view)
                 error = CODY::draw_device_chrome(chrome, strip, row, left,
                     settings_notice == 1 ? &ui.state.settings_retry_notice :
                     settings_notice == 2 ? &ui.state.settings_music_notice :
-                    settings_notice == 3 ? &ui.state.whatsapp_notice :
                     settings_notice == 4 ? &ui.state.counter_pinned_notice :
                     settings_notice == 5 ? &ui.state.counter_unpinned_notice :
                     settings_notice == 6 ? &ui.state.counter_pin_failed_notice : nullptr);
@@ -2363,8 +2463,25 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old = {frame.layer, screen, frame_revision, view.content.revision, power_notice.sequence,
         chrome.connection_revision, allowance, battery_percent, opacity, frame.connection_activity_phase,
         frame.statistics_unavailable, frame.back, frame.next, true};
-    old.voucher_bounds = frame.layer == Layer::Dashboard && screen == WidgetScreen::Credits &&
+    old.voucher_bounds = (frame.layer == Layer::Dashboard || frame.layer == Layer::Counter) &&
+        screen == WidgetScreen::Credits &&
         !frame.statistics_unavailable ? ui.state.view.account.voucher_bounds : CODY2D::Rect{};
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+    if (s_studio) {
+        std::lock_guard<std::mutex> lock(s_studio->chat_receipt_mutex);
+        const auto &browser = ui.state.codex_browser;
+        const bool chat_page = frame.layer == Layer::CodexBrowser && (browser.route == CODY::CodexBrowserRoute::Chats ||
+            browser.route == CODY::CodexBrowserRoute::ChatActivity);
+        s_studio->chat_route = chat_page ? static_cast<uint32_t>(browser.route) : 0;
+        if (chat_page) {
+            s_studio->opened_chat = browser.route == CODY::CodexBrowserRoute::Chats ? 0 : browser.chat.value;
+            s_studio->followed_chat = browser.page.followed.value;
+            s_studio->activity_page = browser.page.page_index;
+            s_studio->chat_row_count = browser.page.count;
+            for (unsigned i = 0; i < browser.page.count; ++i) s_studio->chat_rows[i] = browser.page.rows[i].control.id;
+        }
+    }
+#endif
     old.voice_ribbon_at_us = frame.voice_ribbon_at_us;
     old.content_bounds = view.content.bounds;
     old.bottom_action_bounds = view.content.bottom_action_bounds;
@@ -2456,12 +2573,12 @@ Target target_at(CODY2D::Point point)
         return CODY::device_action_at(ui.state.view, point) == 1 ? Target::VoucherDismiss : Target::None;
     }
     if (layer == Layer::Dashboard && ui.state.retired.statistics_unavailable) return Target::None;
-    if (layer == Layer::Dashboard && ui.state.retired.screen == WidgetScreen::Credits) {
+    if ((layer == Layer::Dashboard || layer == Layer::Counter) && ui.state.retired.screen == WidgetScreen::Credits) {
         const auto &bounds = ui.state.retired.voucher_bounds;
         if (point.x >= bounds.x && point.x < bounds.x + bounds.width &&
             point.y >= bounds.y && point.y < bounds.y + bounds.height) return Target::VoucherScroll;
     }
-    if (layer == Layer::Dashboard && ui.state.retired.screen == WidgetScreen::TokenHistory &&
+    if ((layer == Layer::Dashboard || layer == Layer::Counter) && ui.state.retired.screen == WidgetScreen::TokenHistory &&
         CODY::hit_token_history_interval(ui.state.view.history, point)) return Target::Interval;
     if (layer == Layer::Voice || layer == Layer::VoiceTools || layer == Layer::Diagnostics ||
         (layer == Layer::Dashboard && ui.state.retired.screen == WidgetScreen::Device)) {
@@ -2507,11 +2624,26 @@ Target activate_events_gesture(DeviceRuntime &ui)
         !(page.rows[row].key == ui.state.touched_event) || !page.rows[row].current) return Target::None;
     const auto &event = page.rows[row];
     // Opening and closing the detail leaves the inbox cursor and its parent with this owner.
-    const auto error = event.key.origin == CODY::NotificationOrigin::Local ?
-        CODY::open_onboarding_local_notification(event.key.local_id) :
-        CODY::open_onboarding_notification(event.key.remote_id);
-    if (error == ESP_OK && event.key.origin == CODY::NotificationOrigin::Remote)
-        CODY::note_device_notification_opened(ui.character.effects, event.key.remote_id);
+    esp_err_t error = ESP_OK;
+    if (event.key.origin == CODY::NotificationOrigin::Local) {
+        if (event.read) {
+            error = CODY::open_onboarding_local_notification(event.key.local_id);
+        } else {
+            auto &item = ui.state.interrupt_candidate;
+            error = CODY::read_notification(event.key.local_id, item);
+            if (error == ESP_OK) error = CODY::open_local_interrupt(item, esp_timer_get_time(), true);
+            if (error == ESP_OK) {
+                ui.state.interrupt_was_open = true;
+            }
+        }
+    } else {
+        error = LUNASHELL_codex_event_select(event.key.remote_id);
+        if (error == ESP_OK) {
+            std::memcpy(ui.state.selected_interrupt_request, event.key.remote_id, sizeof(event.key.remote_id));
+            ui.state.interrupt_selection_deadline_us = esp_timer_get_time() + 5000000;
+            CODY::note_device_notification_opened(ui.character.effects, event.key.remote_id);
+        }
+    }
     ui.state.notification_action_error = error;
     invalidate();
     if (error != ESP_OK) ESP_LOGW(kTag, "Notification open failed (%s)", esp_err_to_name(error));
@@ -2607,8 +2739,11 @@ esp_err_t activate(Target target)
         return ESP_OK;
     }
     if (target == Target::CodexBrowserBack) {
-        const bool entered_from_boot = ui.state.menu_child == CODY::BootMenuAction::Codex;
+        const bool from_notifications = ui.state.menu_child == CODY::BootMenuAction::Events;
+        const bool entered_from_boot = from_notifications || ui.state.menu_child == CODY::BootMenuAction::Codex;
         if (layer == Layer::CodexBrowser || layer == Layer::CodyNow) {
+            if (from_notifications && ui.state.codex_browser.route == CODY::CodexBrowserRoute::Chats)
+                return return_to_boot_menu(ui);
             if (entered_from_boot && ui.state.codex_browser.route == CODY::CodexBrowserRoute::Hub) {
                 const auto previous = ui.state.codex_previous_menu_child;
                 if (previous == CODY::BootMenuAction::None) return return_to_boot_menu(ui);
@@ -2665,9 +2800,7 @@ esp_err_t activate(Target target)
                 if (error != ESP_OK) return error;
             }
             ui.state.browser_destination = destination;
-            if (destination == CODY::CodexBrowserDestination::Statistics) {
-                select_statistics();
-            } else if (destination == CODY::CodexBrowserDestination::CurrentTurn) {
+            if (destination == CODY::CodexBrowserDestination::CurrentTurn) {
                 ui.state.activity_page = ActivityPage::CurrentTurn;
                 ui.state.activity_navigation_sound_pending = true;
             } else {
@@ -2694,6 +2827,7 @@ esp_err_t activate(Target target)
         const int dy = ui.state.voucher_touch_last.y - ui.state.voucher_touch_start.y;
         if (std::abs(dy) >= 32 && std::abs(dy) > std::abs(dx)) {
             CODY::step_device_voucher(ui.model.vouchers, ui.state.voucher_first_row, dy < 0 ? WidgetStep::Next : WidgetStep::Previous);
+            invalidate();
         }
     }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -2861,6 +2995,8 @@ esp_err_t sample_touch()
     const esp_err_t read = LUNASHELL_touch_read_point(&sample);
     if (read == ESP_ERR_NOT_FOUND) return ESP_OK;
     if (read == ESP_ERR_INVALID_RESPONSE || read == ESP_ERR_TIMEOUT) {
+        if (ui.state.interrupt_touch_owned) ui.state.interrupt_touch_valid = false;
+        if (CODY::remote_interrupt_active()) CODY::cancel_remote_interrupt_touch();
         ui.state.pressed = false;
         ui.state.home_swipe_active = false;
         ui.state.qr_touch_active = false;
@@ -2877,9 +3013,32 @@ esp_err_t sample_touch()
     }
 #endif
     const bool was_pressed = ui.state.pressed;
-    if (!sample.pressed && !was_pressed) return ESP_OK;
+    if (!sample.pressed && !was_pressed && !ui.state.interrupt_touch_owned) return ESP_OK;
     const bool pressed_edge = sample.pressed && !was_pressed;
     ui.state.pressed = sample.pressed;
+    if (CODY::remote_interrupt_active() || ui.state.interrupt_touch_owned ||
+        (ui.state.retired.valid && ui.state.retired.layer == Layer::Interrupt)) {
+        if (pressed_edge && !ui.state.interrupt_touch_owned) {
+            ui.state.interrupt_touch_valid = ui.state.retired.valid && ui.state.retired.layer == Layer::Interrupt;
+            ui.state.interrupt_touch_owned = true;
+            ui.state.interrupt_touch_revision = ui.state.retired.display_revision;
+            LUNASHELL_power_manager_note_activity();
+        }
+        const bool current_frame = CODY::remote_interrupt_active() && ui.state.interrupt_touch_valid &&
+            ui.state.retired.valid && ui.state.retired.layer == Layer::Interrupt &&
+            ui.state.interrupt_touch_revision == LUNASHELL_display_runtime_content_revision() &&
+            ui.state.retired.display_revision == ui.state.interrupt_touch_revision;
+        if (sample.pressed) ui.state.last_pressed_point = {static_cast<int16_t>(sample.x), static_cast<int16_t>(sample.y)};
+        esp_err_t error = ESP_OK;
+        if (current_frame) error = CODY::touch_remote_interrupt(ui.state.last_pressed_point, sample.pressed);
+        else {
+            ui.state.interrupt_touch_valid = false;
+            CODY::cancel_remote_interrupt_touch();
+        }
+        if (!sample.pressed) ui.state.interrupt_touch_owned = false;
+        if (error != ESP_OK) ESP_LOGW(kTag, "Interrupt touch failed (%s)", esp_err_to_name(error));
+        return ESP_OK;
+    }
     // The contact can reveal chrome even while a new route or orientation
     // is awaiting its first frame. Action dispatch still uses the retired frame.
     if (sample.pressed || was_pressed) {
@@ -2980,6 +3139,7 @@ esp_err_t sample_touch()
             ui.state.widgets.selected_screen = WidgetScreen::About;
             ui.state.info_page = CODY::InfoPage::System;
         } else if (action == CODY::BootMenuAction::Events) {
+            CODY::open_chat_notifications(ui.state.codex_browser);
             ui.state.boot_section = BootSection::Events;
             ui.state.activity_page = ActivityPage::Events;
         } else if (action == CODY::BootMenuAction::Codex) {
@@ -3704,6 +3864,9 @@ esp_err_t apply_command(Command command)
         ui.state.audio_refresh_retry_us = 0;
     }
     if (command == Command::Sleep || command == Command::Shutdown) {
+        CODY::remote_interrupt_hidden();
+        // The contact that began before sleep owns its release even after the panel wakes.
+        ui.state.interrupt_touch_valid = false;
         if (ui.character.usage_alarm_active) close_usage_alarm(ui);
         if (ui.character.event_cody_active) close_event_cody(ui);
         if (ui.character.animation_active) CODY::reset_muse_animation(0);
@@ -3735,9 +3898,13 @@ esp_err_t apply_command(Command command)
         // session. Refresh before effects consume one-shot event identities.
         error = DeviceSnapshotService::instance().readVoiceObservation(ui.model.voice);
 #endif
-        if (error == ESP_OK) error = prepare_current_view(frame, esp_timer_get_time());
+        if (error == ESP_OK && CODY::remote_interrupt_active()) {
+            frame.layer = Layer::Interrupt;
+            error = CODY::prepare_remote_interrupt(frame.presentation.content);
+        } else if (error == ESP_OK) error = prepare_current_view(frame, esp_timer_get_time());
     }
     if (error == ESP_OK) error = render(frame, true, RenderAdmission::LifecycleHandoff);
+    if (error == ESP_OK && frame.layer == Layer::Interrupt) CODY::remote_interrupt_presented(esp_timer_get_time());
     if (error == ESP_OK && command == Command::Wake) {
         const LUNASHELL::VoiceSnapshot *voice = nullptr;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -3789,7 +3956,7 @@ esp_err_t prepare_offline_standby()
 // ui: Display owner holding the last retired layer and the authenticated notice observation.
 // frame_now_us: Monotonic time of that completed presentation.
 // Exception: No exceptions. An unavailable preference or origin leaves the notice in the inbox.
-void admit_event_cody(DeviceRuntime &ui, int64_t frame_now_us)
+[[maybe_unused]] void admit_event_cody(DeviceRuntime &ui, int64_t frame_now_us)
 {
     const auto &effects = ui.character.effects;
     if (effects.event_visual_sequence != ui.character.event_visual_seen) {
@@ -3845,32 +4012,153 @@ void admit_event_cody(DeviceRuntime &ui, int64_t frame_now_us)
     }
 }
 
+// ui: Display owner whose selected function stays in place underneath the interrupt.
+// now_us: Monotonic time for ticket deadlines and the pause after a retired return frame.
+// owns_frame: True when a modal or its first return frame owns this update.
+// Exception: Returns only actual presentation errors; an unavailable source leaves its events pending.
+esp_err_t advance_interrupt(DeviceRuntime &ui, int64_t now_us, bool &owns_frame)
+{
+    owns_frame = false;
+    auto &state = ui.state;
+    auto &effects = ui.character.effects;
+    auto &snapshots = DeviceSnapshotService::instance();
+    if (state.interrupt_was_open && !CODY::remote_interrupt_active()) {
+        state.interrupt_was_open = false;
+        state.interrupt_return_pending = true;
+    }
+    if (state.interrupt_return_pending) {
+        owns_frame = true;
+        // Time on a foreground message cannot make an interrupted counter or menu idle.
+        if (state.interrupt_opened_us >= 0) {
+            if (state.screensaver.phase == CODY::ScreensaverPhase::Waiting) {
+                const auto last = std::max(state.screensaver.eligible_since_us, state.screensaver_last_touch_us);
+                state.screensaver.eligible_since_us = now_us - std::max<int64_t>(0, state.interrupt_opened_us - last);
+            }
+            state.interrupt_opened_us = -1;
+        }
+        auto &original = state.interrupt_frame;
+        original = {};
+        const auto prepare_error = prepare_current_view(original, now_us);
+        if (prepare_error != ESP_OK) return prepare_error;
+        const auto error = render(original);
+        if (error == ESP_OK && state.retired.valid && state.retired.layer == original.layer) {
+            state.interrupt_return_pending = false;
+            state.next_interrupt_at_us = esp_timer_get_time() + 900000;
+            state.idle_eligible_since_us = -1;
+            state.last_active_us = now_us;
+        }
+        return error;
+    }
+    const bool active = CODY::remote_interrupt_active();
+    if (!active && (state.pressed || state.interrupt_touch_owned || state.asleep ||
+        now_us < state.next_interrupt_at_us || !state.retired.valid ||
+        state.retired.layer == Layer::Blank || state.retired.layer == Layer::Branding ||
+        state.retired.layer == Layer::Birth || state.retired.layer == Layer::Surprise ||
+        CODY::onboarding_restart_pending())) return ESP_OK;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    if (!active && (voice_visible(now_us) || s_boot_voice_requested.load(std::memory_order_acquire))) return ESP_OK;
+#endif
+    const bool selected_request = state.selected_interrupt_request[0] != '\0';
+    // A background notice stays in its inbox. The caller explicitly selects it to see the detail.
+    if (!active && !selected_request &&
+        (effects.event.kind != LUNASHELL::CodexEventKind::Question ||
+         effects.event.state != LUNASHELL::CodexEventState::Pending ||
+         std::strcmp(effects.event.request_id, state.last_interrupt_request) == 0)) return ESP_OK;
+    const auto event_error = snapshots.readCodexEventObservation(effects.event);
+    if (event_error != ESP_OK) effects.event.data_valid = false;
+    const auto &event = effects.event;
+    const auto link_error = snapshots.readCodexPresenceStatus(ui.model.dashboard.codex_presence);
+    const auto &presence = ui.model.dashboard.codex_presence;
+    const auto &link = presence.codex_link;
+    const bool online = link_error == ESP_OK && link.data_valid && !link.data_stale && link.last_error == ESP_OK &&
+        presence.codex_link_state == LUNASHELL::CodexLinkState::Connected;
+    if (online && event.data_valid && !event.data_stale &&
+        ((!active && event.state == LUNASHELL::CodexEventState::Pending) ||
+         (active && std::strcmp(event.request_id, state.last_interrupt_request) == 0))) {
+        // Continue confirmed completion audio using fresh hardware and voice observations.
+        ui.model.dashboard.hardware_error = snapshots.readHardwareStatus(ui.model.dashboard.hardware);
+        const LUNASHELL::VoiceSnapshot *voice = nullptr;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+        const auto voice_error = snapshots.readVoiceObservation(ui.model.voice);
+        if (voice_error == ESP_OK) voice = &ui.model.voice;
+#endif
+        (void)CODY::update_device_effects(effects, ui.model.dashboard.codex_presence, true,
+            ui.model.dashboard.hardware, ui.model.dashboard.hardware_error == ESP_OK, state.battery_banner, voice,
+            now_us, CODY::onboarding_saved_wifi_startup_offline(now_us));
+    }
+    if (active) {
+        const auto inbox_error = snapshots.readCodexInboxObservation(ui.model.inbox);
+        const auto error = CODY::update_remote_interrupt(event, online, now_us,
+            inbox_error == ESP_OK ? &ui.model.inbox : nullptr);
+        if (error != ESP_OK) ESP_LOGW(kTag, "Interrupt source update failed (%s)", esp_err_to_name(error));
+        if (!CODY::remote_interrupt_active()) {
+            state.interrupt_was_open = false;
+            state.interrupt_return_pending = true;
+            owns_frame = true;
+            return ESP_OK;
+        }
+    } else {
+        const bool selected_here = selected_request && std::strcmp(state.selected_interrupt_request, event.request_id) == 0;
+        if (selected_request && (!selected_here || event.state != LUNASHELL::CodexEventState::Pending) &&
+            now_us >= state.interrupt_selection_deadline_us) {
+            state.notification_action_error = ESP_ERR_TIMEOUT;
+            state.selected_interrupt_request[0] = '\0';
+            invalidate();
+        }
+        const bool pending = online && event.data_valid && !event.data_stale && event.last_error == ESP_OK &&
+            event.kind != LUNASHELL::CodexEventKind::None &&
+            event.state == LUNASHELL::CodexEventState::Pending && event.request_id[0] &&
+            (event.expires_at_us <= 0 || event.expires_at_us > now_us);
+        const bool needs_answer = event.kind == LUNASHELL::CodexEventKind::Question &&
+            std::strcmp(state.last_interrupt_request, event.request_id) != 0;
+        if (pending && (selected_here || needs_answer)) {
+            const auto error = CODY::open_remote_interrupt(event, now_us, selected_here);
+            if (error != ESP_OK) {
+                ESP_LOGW(kTag, "Open authenticated interrupt failed (%s)", esp_err_to_name(error));
+                return ESP_OK;
+            }
+            std::memcpy(state.last_interrupt_request, event.request_id, sizeof(state.last_interrupt_request));
+            if (selected_here) state.selected_interrupt_request[0] = '\0';
+        } else return ESP_OK;
+        CODY::cancel_onboarding_touch();
+        state.contact = Target::None;
+        state.home_swipe_active = false;
+        state.qr_touch_active = false;
+        state.counter_pressed_at_us = 0;
+        state.counter_tapped_at_us = 0;
+        state.interrupt_was_open = true;
+    }
+    owns_frame = true;
+    // The underlying scene, counter, browser, scroll cursor and shake navigation are deliberately not advanced.
+    state.last_active_us = now_us;
+    if (state.interrupt_opened_us < 0) {
+        state.interrupt_opened_us = now_us;
+        state.interrupt_origin_layer = state.retired.layer;
+        state.codex_browser.resume_activity_frame = state.retired.layer == Layer::CodexBrowser &&
+            state.codex_browser.route == CODY::CodexBrowserRoute::ChatActivity;
+        state.interrupt_origin_heading = state.retired.heading_key;
+        state.interrupt_heading_started_us = state.retired.heading_started_us;
+    }
+    auto &frame = state.interrupt_frame;
+    frame = {};
+    frame.layer = Layer::Interrupt;
+    const auto prepare_error = CODY::prepare_remote_interrupt(frame.presentation.content);
+    if (prepare_error != ESP_OK) return prepare_error;
+    const auto error = render(frame);
+    if (error == ESP_OK && state.retired.valid && state.retired.layer == Layer::Interrupt)
+        CODY::remote_interrupt_presented(esp_timer_get_time());
+    return error;
+}
+
 // now_us: One worker tick's monotonic sample time.
 // Exception: Returns a required acquisition, route or raster failure.
 esp_err_t update_and_draw(int64_t now_us)
 {
     auto &ui = *s_ui;
-    uint32_t whatsapp_sequence = 0;
-    int64_t whatsapp_received_us = 0;
-    const bool whatsapp_can_present = ui.state.retired.valid &&
-        ui.state.retired.layer != Layer::Blank && ui.state.retired.layer != Layer::Branding &&
-        ui.state.retired.layer != Layer::Birth && ui.state.retired.layer != Layer::Surprise &&
-        ui.state.retired.layer != Layer::Screensaver && !CODY::onboarding_qr_visible() &&
-        ui.state.birth_request.error == ESP_OK && ui.state.setup_request.error == ESP_OK &&
-        ui.state.music_request.error == ESP_OK;
-    if (CODY::read_whatsapp_message(whatsapp_sequence, whatsapp_received_us) == ESP_OK &&
-        whatsapp_sequence != ui.state.whatsapp_seen && whatsapp_can_present) {
-        ui.state.whatsapp_seen = whatsapp_sequence;
-        const int64_t whatsapp_now_us = esp_timer_get_time();
-        if (whatsapp_received_us > 0 && whatsapp_now_us >= whatsapp_received_us) {
-            ui.state.whatsapp_notice_until_us = whatsapp_now_us + 5000000;
-            lunashell_audio_cue_status_t status{};
-            const auto audio_error = CODY::notify_whatsapp_audio(status);
-            if (audio_error != ESP_OK) ESP_LOGW(kTag, "WhatsApp cue failed (%s)", esp_err_to_name(audio_error));
-            invalidate();
-        }
-    }
-    LUNASHELL::CodyOptionsObservation counter_options{};
+    bool interrupt_owns_frame = false;
+    const auto interrupt_error = advance_interrupt(ui, now_us, interrupt_owns_frame);
+    if (interrupt_error != ESP_OK || interrupt_owns_frame) return interrupt_error;
+    auto &counter_options = ui.settings.options_scratch;
     const auto counter_error = DeviceSnapshotService::instance().readCodyOptionsObservation(counter_options);
     synchronize_character_theme(ui);
     ui.settings.counter_mode_error = counter_error != ESP_OK ? counter_error :
@@ -3889,6 +4177,8 @@ esp_err_t update_and_draw(int64_t now_us)
     }
     if (counter_error == ESP_OK && counter_options.preferences.weekly_alarm_valid &&
         counter_options.preferences.weekly_alarm_error == ESP_OK &&
+        counter_options.preferences.weekly_alarm_thresholds_valid &&
+        counter_options.preferences.weekly_alarm_thresholds_error == ESP_OK &&
         (counter_options.preferences.weekly_alarm_enabled || ui.character.usage_alarm_state.weekly.initialized || ui.character.usage_alarm_active)) {
         const auto link_error = DeviceSnapshotService::instance().readCodexTechnicalObservation(ui.model.dashboard.context);
         const auto &link = ui.model.dashboard.context.link;
@@ -3896,8 +4186,7 @@ esp_err_t update_and_draw(int64_t now_us)
             !link.pending_pairing_present && !link.command_pending && link.paired_pc_id[0] != '\0' &&
             strnlen(link.paired_pc_id, sizeof(link.paired_pc_id)) < sizeof(link.paired_pc_id);
         if (link_error == ESP_OK && link.data_valid && !link.retained_link_present) {
-            ui.character.usage_alarm_state.weekly = {};
-            ui.character.usage_alarm_peer[0] = '\0';
+            // A transient link loss must not rearm already presented thresholds.
             if (ui.character.usage_alarm_active) close_usage_alarm(ui);
         } else if (peer_ready && std::strcmp(ui.character.usage_alarm_peer, link.paired_pc_id) != 0) {
             ui.character.usage_alarm_state.weekly = {};
@@ -3919,23 +4208,27 @@ esp_err_t update_and_draw(int64_t now_us)
             CODY::UsageAlarmNotice notice{};
             CODY::UsageAlarmOptions options{};
             options.enabled = counter_options.preferences.weekly_alarm_enabled;
+            std::copy(std::begin(counter_options.preferences.weekly_alarm_thresholds),
+                std::end(counter_options.preferences.weekly_alarm_thresholds), options.percentages);
             const auto alarm_error = CODY::observe_usage_alarms(ui.character.usage_alarm_state, options, weekly, clock, notice);
             if (alarm_error != ESP_OK) ESP_LOGE(kTag, "Weekly alarm observation failed (%s)", esp_err_to_name(alarm_error));
             if (notice.sequence != 0 && ui.character.event_cody_active) close_event_cody(ui);
             if (!options.enabled && ui.character.usage_alarm_active) close_usage_alarm(ui);
             if (ui.character.usage_alarm_active && !ui.character.usage_alarm_presented &&
                 notice.sequence != ui.character.usage_alarm_notice.sequence) close_usage_alarm(ui);
+            if (notice.sequence != 0 && ui.character.usage_alarm_active && !ui.character.usage_alarm_presented &&
+                notice.sequence == ui.character.usage_alarm_notice.sequence) {
+                update_usage_alarm_notice(ui, notice);
+            }
             const bool eligible_layer = ui.state.retired.valid && (ui.state.retired.layer == Layer::Mascot ||
                 ui.state.retired.layer == Layer::Dashboard || ui.state.retired.layer == Layer::Counter);
             if (alarm_error == ESP_OK && notice.sequence != 0 && !ui.character.usage_alarm_active && eligible_layer &&
                 !ui.state.asleep && !ui.state.pressed && !ui.character.animation_active && !ui.state.diagnostics && !ui.state.audio_open &&
                 !CODY::device_effects_require_attention(ui.character.effects) && ui.state.battery_banner.sequence == 0) {
-                ui.character.usage_alarm_notice = notice;
+                update_usage_alarm_notice(ui, notice);
                 ui.character.usage_alarm_active = true;
                 ui.character.usage_alarm_presented = false;
                 ui.character.usage_alarm_started_us = now_us;
-                std::snprintf(ui.character.usage_alarm_title, sizeof(ui.character.usage_alarm_title), "WEEKLY %u%%",
-                    static_cast<unsigned>(notice.threshold_percent));
                 auto &preview = ui.character.animation_preview;
                 preview.manual = true;
                 preview.manual_playing = true;
@@ -4144,7 +4437,6 @@ esp_err_t update_and_draw(int64_t now_us)
     FrameView frame{};
     error = prepare_current_view(frame, frame_now_us, navigation.motion_error);
     if (error == ESP_OK) error = render(frame);
-    if (error == ESP_OK) admit_event_cody(ui, frame_now_us);
     if (error == ESP_OK && ui.character.usage_alarm_active && !ui.character.usage_alarm_presented && ui.state.retired.valid &&
         ui.state.retired.layer == Layer::UsageAlarm) {
         CODY::acknowledge_usage_alarm(ui.character.usage_alarm_state, ui.character.usage_alarm_notice);
@@ -5800,8 +6092,6 @@ extern "C" esp_err_t CODY_companion_start(void)
         s_ui->state.settings_retry_notice);
     if (error == ESP_OK) error = CODY::prepare_status_caption(CODY::kBootSoundSettingsCaption, CODY::Theme::status_error,
         s_ui->state.settings_music_notice);
-    if (error == ESP_OK) error = CODY::prepare_status_caption("WhatsApp: new message", CODY::Theme::secondary_default,
-        s_ui->state.whatsapp_notice);
     if (error == ESP_OK) error = CODY::prepare_status_caption(CODY::ScreenText::kCounterPinned,
         CODY::Theme::primary_muted, s_ui->state.counter_pinned_notice);
     if (error == ESP_OK) error = CODY::prepare_status_caption(CODY::ScreenText::kCounterUnpinned,
@@ -5925,6 +6215,30 @@ esp_err_t validate_studio_request(const CodyHostStudioCase &request)
     if (error == ESP_OK) error = CODY::host_studio_statistics::validate(request);
     return error;
 }
+}
+
+// route: Receives the picker or activity route of the last confirmed render.
+// opened: Receives the displayed native chat identity, or zero in the picker.
+// followed: Receives the stored subscription from this device's last confirmed page.
+// page: Receives the visible zero-based page.
+// row_keys: Caller-owned buffer for the stable row identities in display order.
+// capacity: Number of row identities the caller can receive.
+// count: Receives the number of visible identities.
+// Exception: Returns NOT_FOUND while another layer owns the last retired frame.
+CODY_HOST_STUDIO_API esp_err_t cody_host_chat_view(uint32_t *route, uint64_t *opened, uint64_t *followed,
+    uint32_t *page, uint64_t *row_keys, uint32_t capacity, uint32_t *count)
+{
+    if (!s_studio || !route || !opened || !followed || !page || !row_keys || !count) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_studio->chat_receipt_mutex);
+    if (!s_studio->chat_route) return ESP_ERR_NOT_FOUND;
+    if (capacity < s_studio->chat_row_count) return ESP_ERR_INVALID_SIZE;
+    *route = s_studio->chat_route;
+    *opened = s_studio->opened_chat;
+    *followed = s_studio->followed_chat;
+    *page = s_studio->activity_page;
+    *count = s_studio->chat_row_count;
+    std::copy_n(s_studio->chat_rows.data(), *count, row_keys);
+    return ESP_OK;
 }
 
 // No parameters: exact request capacity for the current host-only ABI.

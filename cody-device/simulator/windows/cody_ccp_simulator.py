@@ -217,7 +217,9 @@ class SimulatorLink:
     # store: Dedicated simulator persistence owner.
     # clock: Monotonic source used for active code windows and presence freshness.
     # wall_clock: UTC source recording the original commissioning window for diagnostics.
-    def __init__(self, store: SimulatorStore, clock=time.monotonic, wall_clock=time.time) -> None:
+    # native_api: Use the very same native DLL as the full simulator display when supplied.
+    def __init__(self, store: SimulatorStore, clock=time.monotonic, wall_clock=time.time, native_api=None) -> None:
+        self._native_api = native_api
         self.store, self.clock, self.wall_clock = store, clock, wall_clock
         self.state = LinkState.INCOMPLETE if self.pending else LinkState.DISCOVERING if self.active else LinkState.UNPAIRED
         self.network_ready = self.store.document["network_configured"]
@@ -298,7 +300,7 @@ class SimulatorLink:
     # Raises loader/native errors; there is no alternate Python transition engine.
     def _native_transaction(self) -> NativeTransaction:
         if self._transaction is None:
-            self._transaction = NativeTransaction()
+            self._transaction = NativeTransaction(self._native_api)
         return self._transaction
 
     # self: Owner copying a decoded native DTO; no transaction rules are evaluated here.
@@ -1069,7 +1071,9 @@ class SimulatorLink:
 
 class SimulatorEndpoint:
     # self: Optional socket owner; construction performs no network or state-file access.
-    def __init__(self) -> None:
+    # native_api: Optional validated full device runtime that will display these transactions.
+    def __init__(self, native_api=None) -> None:
+        self._native_api = native_api
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._socket: socket.socket | None = None
@@ -1091,7 +1095,7 @@ class SimulatorEndpoint:
             # The two host credential services cannot open each other's records.
             state_directory = "cody-simulator-state-linux" if sys.platform == "linux" else "cody-simulator-state"
             store = SimulatorStore(simulator_artifacts_root() / state_directory / "device.json")
-            self._link = SimulatorLink(store)
+            self._link = SimulatorLink(store, native_api=self._native_api)
             self._socket = transport
             self._thread = threading.Thread(target=self._run, name="SIMULATED-Cody-CCP", daemon=True)
             self._thread.start()
@@ -1233,11 +1237,13 @@ class SimulatorEndpoint:
     # self: Simulator endpoint accepting only the user's explicit reviewed Send action.
     # choice_id: Stable semantic ID from the currently visible authenticated request.
     # Raises ValueError or the original transport/storage error, retained for the simulator UI.
-    def reply(self, choice_id: str) -> None:
+    def reply(self, choice_id: str, expected_id: str | None = None) -> None:
         with self._lock:
             if self._link is None or self._fatal_error is not None or self._socket is None:
                 raise RuntimeError("SIMULATED CCP endpoint is unavailable")
             try:
+                if expected_id is not None and self._link.snapshot().request_id != expected_id:
+                    raise ValueError("The displayed SIMULATED question has changed")
                 self._link.submit_reply(choice_id, self._socket.sendto)
             except (OSError, RuntimeError, ValueError) as error:
                 self._link.record_error("reply", error)

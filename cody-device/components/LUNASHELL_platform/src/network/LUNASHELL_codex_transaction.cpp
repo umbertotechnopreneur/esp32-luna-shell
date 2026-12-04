@@ -173,6 +173,14 @@ esp_err_t applyCodexEvent(CodexTransactionView current, const char *request_id,
             (current.payload.reply_segment_index != candidate->reply_segment_index &&
              candidate->reply_segment_index != current.payload.reply_segment_index + 1U)) return ESP_ERR_INVALID_RESPONSE;
     }
+    if (same && current.payload.has_reply_preview && candidate->has_reply_preview) {
+        const auto &previous = current.payload.replyPreview();
+        const auto &incoming = candidate->replyPreview();
+        if (previous.prompt_truncated != incoming.prompt_truncated || previous.reply_truncated != incoming.reply_truncated ||
+            std::strcmp(previous.prompt_preview, incoming.prompt_preview) != 0 ||
+            std::strcmp(previous.reply_preview, incoming.reply_preview) != 0) return ESP_ERR_INVALID_RESPONSE;
+    }
+    const bool preview_changed = same && current.payload.has_reply_preview != candidate->has_reply_preview;
     const bool explicit_handoff = current.state == CodexEventState::Pending &&
         current.payload.selected_id[0] == '\0' &&
         state == CodexEventState::Pending && current.selection_request_id[0] != '\0' &&
@@ -205,7 +213,8 @@ esp_err_t applyCodexEvent(CodexTransactionView current, const char *request_id,
         current.payload.reply_segment_count != candidate->reply_segment_count);
     const bool speech_advanced = speech_changed && current.payload.kind == CodexEventKind::ReplyReady &&
         candidate->reply_speech[0] != '\0' && candidate->reply_segment_index > current.payload.reply_segment_index;
-    effect.changed = !same || queue_changed || metadata_changed || speech_changed || (!keep_reply && state != current.state);
+    effect.changed = !same || queue_changed || metadata_changed || speech_changed || preview_changed ||
+        (!keep_reply && state != current.state);
     effect.wake = !same && state == CodexEventState::Pending;
     if (!same) {
         current.payload = *candidate;
@@ -216,6 +225,13 @@ esp_err_t applyCodexEvent(CodexTransactionView current, const char *request_id,
         if (metadata_changed) {
             std::memcpy(current.payload.origin_title, candidate->origin_title, sizeof(current.payload.origin_title));
             std::memcpy(current.payload.status, candidate->status, sizeof(current.payload.status));
+        }
+        if (preview_changed) {
+            if (candidate->has_reply_preview) current.payload.setReplyPreview(candidate->replyPreview());
+            else {
+                current.payload.private_preview = {};
+                current.payload.has_reply_preview = false;
+            }
         }
         if (speech_changed) {
             std::memset(current.payload.reply_speech, 0, sizeof(current.payload.reply_speech));

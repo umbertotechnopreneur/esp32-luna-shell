@@ -7,6 +7,10 @@
 
 namespace CODY {
 
+// numerator: Measured used or remaining tokens from a coherent window.
+// denominator: Positive capacity. scale: Small positive display scale, at most the display width.
+uint16_t scale_context_count(uint64_t numerator, uint64_t denominator, uint16_t scale);
+
 enum class CompanionPanel : uint8_t { Home = 0, Activity = 1, ModelContext = 2, SessionLink = 3, ChatActivity = 4 };
 enum class PanelValueState : uint8_t { Unavailable = 0, Current = 1, Stale = 2, Invalid = 3 };
 

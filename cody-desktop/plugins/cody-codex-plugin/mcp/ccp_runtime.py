@@ -761,7 +761,7 @@ QUESTION_ROUTING_CONTEXT = (
 )
 
 
-# No parameters: discards private contents and emits only supported static question-routing context.
+# No parameters: sends bounded display excerpts to the local owner and emits only static hook context.
 # Raises ValueError, OSError or RuntimeError for malformed input or failed event delivery.
 def run_hook() -> int:
     emitted_ns = time.monotonic_ns()

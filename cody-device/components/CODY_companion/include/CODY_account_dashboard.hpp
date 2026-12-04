@@ -4,6 +4,7 @@
 
 #include "CODY2D_controls.hpp"
 #include "CODY_chat_title_view.hpp"
+#include "CODY_counter_reading.hpp"
 #include "CODY_scene.hpp"
 
 namespace LUNASHELL {
@@ -16,7 +17,9 @@ struct CodexWeeklyLimitSnapshot;
 
 namespace CODY {
 
-enum class AccountDashboardPage : uint8_t { QuotaWindows, Today, LastSevenDays, Credits, Account };
+enum class AccountDashboardPage : uint8_t {
+    QuotaWindows, Today, LastSevenDays, Credits, Account, RemainingCredits, RemainingCreditsPercentage
+};
 
 // observation: Canonical chat/turn-coherent technical projection.
 // now_us: Monotonic time for the original source lease.
@@ -73,6 +76,7 @@ struct AccountDashboardPresentation {
     const CODY2D::MonoFont *body_font = nullptr;
     int64_t account_at_us = 0;
     int64_t weekly_at_us = 0;
+    CounterReading account_reading{}, weekly_reading{}, voucher_reading{};
     int64_t utc_day = -1;
     uint64_t context_remaining = 0;
     uint64_t context_capacity = 0;
@@ -90,6 +94,7 @@ struct AccountDashboardPresentation {
     uint8_t credit_tile_count = 0;
     uint16_t credit_tile_top = 0;
     uint16_t credit_percent_tenths = UINT16_MAX;
+    uint32_t credit_budget = 0;
     int8_t voucher_timezone = -1;
     bool voucher_offset_valid = false;
     int16_t voucher_offset_minutes = 0;
@@ -111,12 +116,14 @@ static_assert(sizeof(AccountDashboardPresentation) <= 2560,
 // content: Receives the central native content without lateral navigation controls.
 // saved: Explicit historical source for a disconnected device, or null for live data.
 // vouchers: Optional live expiry window for Credits; never sourced from saved data.
+// credit_budget: Whole credits corresponding to 100% on Remaining credits percentage.
 // Exception: Returns the original native text or drawing preparation error.
 esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     const LUNASHELL::CodexAccountSnapshot &account, const LUNASHELL::CodexWeeklyLimitSnapshot &weekly,
     const LUNASHELL::ClockSnapshot &clock, const CODY2D::MonoFont &title_font,
     const CODY2D::MonoFont &body_font, AccountDashboardPresentation &presentation, SceneContent &content,
-    const LUNASHELL::CodexSavedSnapshot *saved = nullptr, const VoucherList &vouchers = {});
+    const LUNASHELL::CodexSavedSnapshot *saved = nullptr, const VoucherList &vouchers = {},
+    uint32_t credit_budget = 0);
 
 // observation: Canonical chat/turn-coherent technical data with independent measurement validity.
 // title_font: Immutable native headline and numeric glyphs.

@@ -384,7 +384,7 @@ esp_err_t prepare_metadata(ResetCountdownPresentation &presentation, const Reset
 {
     const char *status = nullptr;
     switch (view.status) {
-    case ResetCountdownStatus::Unavailable: status = "Weekly limit unavailable"; break;
+    case ResetCountdownStatus::Unavailable: status = "Waiting for first limit"; break;
     case ResetCountdownStatus::TimeUnavailable: status = "Device time unavailable"; break;
     case ResetCountdownStatus::Stale: status = "Weekly limit out of date"; break;
     case ResetCountdownStatus::Elapsed:
@@ -416,7 +416,7 @@ esp_err_t prepare_metadata(ResetCountdownPresentation &presentation, const Reset
     if (date < 0 || static_cast<size_t>(date) >= sizeof(line)) { return ESP_ERR_INVALID_SIZE; }
     esp_err_t error = add_caption(presentation, Typography::secondary(), line, {73, 314, 320, 26}, kMuted);
     if (error != ESP_OK) { return error; }
-    if (view.status == ResetCountdownStatus::Elapsed) { return ESP_OK; }
+    if (view.status == ResetCountdownStatus::Elapsed && !view.saved) { return ESP_OK; }
 
     const unsigned basis_points = fields.remaining_basis_points;
     if (!view.saved && basis_points == 0) {
@@ -442,7 +442,7 @@ bool same_view(const ResetCountdownView &left, const ResetCountdownView &right)
     return left.status == right.status && left.remaining_seconds == right.remaining_seconds &&
         left.previous_seconds == right.previous_seconds && left.flip_progress == right.flip_progress &&
         left.local_time == right.local_time && left.utc_offset_minutes == right.utc_offset_minutes &&
-        left.saved == right.saved &&
+        left.saved == right.saved && left.reading == right.reading &&
         a.year == b.year && a.month == b.month && a.day == b.day && a.hour == b.hour &&
         a.minute == b.minute && a.remaining_basis_points == b.remaining_basis_points;
 }
@@ -495,6 +495,11 @@ esp_err_t prepare_reset_countdown(const ResetCountdownView &view,
     const bool has_duration = view.status == ResetCountdownStatus::Active || view.status == ResetCountdownStatus::Elapsed;
     if (error == ESP_OK && has_duration) { error = prepare_tiles(presentation, view, title_font, body_font); }
     if (error == ESP_OK) { error = prepare_metadata(presentation, view, body_font); }
+    if (error == ESP_OK && view.reading.origin != CounterReading::Origin::Waiting) {
+        char age[32]{};
+        format_counter_age(view.reading, age);
+        error = add_caption(presentation, body_font, age, {73, 368, 320, 25}, kMuted);
+    }
     if (error != ESP_OK) { return countdown_result("prepare countdown", error); }
     presentation.view = view;
     ++presentation.revision;

@@ -56,6 +56,11 @@ esp_err_t publish_notification(NotificationType type, const char *source, const 
 // Exception: Returns unsupported on hosts without the firmware owner.
 esp_err_t read_notifications(uint16_t offset, NotificationsPage &result);
 
+// after_id: Last local arrival already presented by this display owner, or zero.
+// result: Receives the oldest retained unread record after that ID, or an empty record.
+// Exception: Returns NOT_SUPPORTED on hosts without a local notification owner.
+esp_err_t next_unread_notification(uint32_t after_id, Notification &result);
+
 // id: Exact stable nonzero ID; row indices cannot identify a notification.
 // result: Receives only that record, or an empty record on failure.
 // Exception: Returns invalid input, not found after eviction, or unsupported host.

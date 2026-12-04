@@ -22,6 +22,24 @@ namespace codex_presence {
 constexpr uint64_t kTransportTtlUs = 8000000;
 constexpr uint64_t kSourceLeaseUs = 60000000;
 
+// connected: The current association already authenticated a READY.
+// previous_profile: Profile offered with that authenticated nonce.
+// unanswered: FINDs sent since the last authenticated READY.
+// During discovery alternate signed formats so a legacy PC can still connect.
+constexpr bool find_profile(bool connected, bool previous_profile, uint32_t unanswered)
+{
+    return connected ? previous_profile : unanswered % 2 == 0;
+}
+
+// One FIND and its endpoint-bound challenge. A retry sends the original signed bytes.
+struct FindExchange {
+    int64_t retry_at = 0, deadline = 0;
+    bool attempted = false, retransmitted = false, ready = false, committed = false;
+
+    bool current(int64_t now) const { return retry_at > 0 && now < deadline; }
+    bool retry_due(int64_t now) const { return current(now) && now >= retry_at && !attempted && !ready; }
+};
+
 // presence: Owner projection; original receipt, source age and sequence remain evidence.
 // error: Actual source, transport, lifecycle or clock failure; never successful closure.
 // Returns true only when the public state changes.

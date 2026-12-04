@@ -60,6 +60,7 @@ function Get-DeviceToolCatalog([ValidateSet('checks','generators')][string]$Grou
             'cody-runtime' = @{ Category = 'Cody and simulators'; Emoji = '🤖'; Description = 'Native response, demo, statistics and original boot-cue checks.' }
             'cody-studio' = @{ Category = 'Cody and simulators'; Emoji = '🖥️'; Description = 'Studio contracts and optional native, audio, Tk, isolated atlas and inventory-linked PDF checks.' }
             'cody-usage-alarms' = @{ Category = 'Cody and simulators'; Emoji = '🔔'; Description = 'Host contract for weekly usage thresholds, freshness and acknowledgement.' }
+            'cody-preferences' = @{ Category = 'Cody and simulators'; Emoji = '⚙️'; Description = 'Host contract for persisted Cody preferences and storage failures.' }
             'cody-voice-ui' = @{ Category = 'Cody and simulators'; Emoji = '🤖'; Description = 'Production recording gestures, native ribbon raster and synthetic preview.' }
             'cody-voice-input' = @{ Category = 'Cody and simulators'; Emoji = '🎵'; Description = 'Production voice owner and authenticated receiver contracts on the host.' }
             'cody-audio-setup' = @{ Category = 'Cody and simulators'; Emoji = '🎵'; Description = 'Isolated native audio installation, persistence and failed-probe boundaries.' }

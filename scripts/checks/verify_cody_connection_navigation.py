@@ -342,6 +342,22 @@ def exercise(directory, mode):
     def heading(image):
         return image.crop((85, 86, 381, 116)).tobytes()
 
+    def renew_notice_peer():
+        heartbeat = device.api.cody_host_studio_notice_heartbeat
+        heartbeat.argtypes, heartbeat.restype = [], ctypes.c_int
+        error = heartbeat()
+        if error:
+            raise AssertionError(f"The simulated PC heartbeat failed ({error:#x})")
+
+    def assert_notices_unread(*request_ids):
+        inspect = device.api.cody_host_studio_notice_unread
+        inspect.argtypes, inspect.restype = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint8)], ctypes.c_int
+        for request_id in request_ids:
+            unread = ctypes.c_uint8()
+            error = inspect(request_id.encode("ascii"), ctypes.byref(unread))
+            if error or not unread.value:
+                raise AssertionError(f"Notice {request_id} is missing from the unread inbox ({error:#x})")
+
     # image: Completed native frame. Caption regions exclude the artwork and changing perimeter ring.
     # Returns the five caption masks separately, retaining native geometry and text placement.
     def menu_labels(image):
@@ -595,6 +611,80 @@ def exercise(directory, mode):
             raise AssertionError("A new touch did not restore the status icons in Preferences")
         print(f"Status icons faded after ten idle seconds, returned on fresh motion and touch, and ignored "
               f"old readings and sensor noise. Native screenshots: {directory}", flush=True)
+        return
+    if mode == "--interrupt-counter":
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
+        navigate((233, 407), "companion-idle")
+        first_page = heading(device.frame()[0])
+        swipe((330, 233), (130, 233))
+        time.sleep(1.25)
+        later_page = heading(capture("01-later-counter"))
+        if later_page == first_page:
+            raise AssertionError("The Counter did not leave its initial page")
+
+        snapshot = device.read_snapshot()
+        snapshot["network"] = {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48}
+        device.apply_snapshot(snapshot)
+        time.sleep(1.4)
+        device.prepare_notice_source()
+        time.sleep(0.8)
+        origin, _ = device.frame()
+        if heading(origin) != later_page:
+            raise AssertionError("The simulated PC connection changed the selected Counter")
+        origin.save(directory / "02-origin.png")
+        pin = (318, 38, 338, 62)
+
+        def restored(image):
+            return (heading(image) == later_page and
+                    image.crop(pin).tobytes() == origin.crop(pin).tobytes())
+
+        def verify_silent(name, request_id):
+            # Observe every sampled frame across foreground admission and the next UI refresh.
+            deadline = time.monotonic() + 1.6
+            while time.monotonic() < deadline:
+                image, _ = device.frame()
+                if not restored(image):
+                    image.save(directory / f"{name}-unexpected.png")
+                    raise AssertionError("An informational arrival interrupted the selected Counter")
+                time.sleep(0.04)
+            capture(name)
+            expected = {"request_id": request_id, "unread": True, "selected": False}
+            if device.notice_state() != expected:
+                raise AssertionError("A background notice was opened or consumed on the Counter")
+
+        first = device.publish_notice()
+        verify_silent("03-counter-after-first-notice", first)
+        second = device.publish_notice(matching_title=True)
+        if not second or first == second:
+            raise AssertionError("The two informational notices need distinct source identities")
+        verify_silent("04-counter-after-second-notice", first)
+        assert_notices_unread(first, second)
+        renew_notice_peer()
+
+        # The source probe exposes the currently projected record. Open the actual inbox
+        # and inspect both distinct records to verify neither silent arrival was consumed.
+        device.boot()
+        time.sleep(1.3)
+        tap((151, 236))
+        time.sleep(1.3)
+        tap((233, 370))
+        time.sleep(1.3)
+        capture("05-both-unread-in-notifications")
+        for index, identity in enumerate((first, second)):
+            renew_notice_peer()
+            tap((233, 183 + index * 78))
+            time.sleep(1.3)
+            if device.notice_state() != {"request_id": identity, "unread": True, "selected": True}:
+                raise AssertionError("A silent notification did not preserve its exact unread record")
+            tap(back_edge)
+            time.sleep(1.3)
+            assert_notices_unread(first, second)
+        print(f"Both informational arrivals left the same Counter and pin visible. Both records "
+              f"remained unread until opened from Notifications. Native screenshots: {directory}", flush=True)
+        return
+    if mode == "--live-chat-flow":
+        from cody_live_chat_flow import exercise_live_chat_flow
+        exercise_live_chat_flow(device, directory, navigate, capture, tap, swipe, CODEX_CHOICE_NOT_NOW)
         return
     if mode == "--live-counters":
         from cody_live_counter_flow import exercise_live_counters
@@ -1324,10 +1414,16 @@ def exercise(directory, mode):
         device.prepare_notice_source()
         tap((151, 236))
         time.sleep(1.3)
-        empty = capture("02-notifications-empty")
-        if menu_labels(empty) == menu_labels(menu):
-            raise AssertionError("BOOT Notifications did not open the native inbox")
+        picker = capture("02-active-chats-picker")
+        if menu_labels(picker) == menu_labels(menu):
+            raise AssertionError("BOOT Notifications did not open the active chat picker")
+        tap((233, 370))  # Other notices, below the chat rows.
+        time.sleep(1.3)
+        empty = capture("02-other-notices-empty")
+        if heading(empty) == heading(picker):
+            raise AssertionError("Other notices did not open the native inbox")
 
+        renew_notice_peer()
         notice_id = device.publish_notice()
         if device.notice_state() != {"request_id": notice_id, "unread": True, "selected": False}:
             raise AssertionError("The seeded PC did not publish one unread notice")
@@ -1345,6 +1441,7 @@ def exercise(directory, mode):
 
         detail_bodies = []
         for row, expected_id in enumerate((notice_id, matching_id)):
+            renew_notice_peer()
             tap((233, 183 + row * 78))
             time.sleep(1.4)
             detail = capture(f"04-notice-{row + 1}-detail")
@@ -1355,15 +1452,21 @@ def exercise(directory, mode):
             tap(back_edge)
             time.sleep(1.2)
             listed_again = capture(f"05-notice-{row + 1}-back-to-list")
-            if heading(listed_again) != heading(listed) or device.notice_state() != expected_state:
-                raise AssertionError(f"Back from row {row + 1} failed to return with the same notice unread")
+            if heading(listed_again) != heading(listed) or device.notice_state()["selected"]:
+                raise AssertionError(f"Back from row {row + 1} failed to release the selection and return to the list")
+            assert_notices_unread(notice_id, matching_id)
         if detail_bodies[0] == detail_bodies[1]:
             raise AssertionError("The two exact notice IDs did not show different detail bodies")
         swipe((184, 260), (298, 260))
         time.sleep(1.3)
-        returned_menu = capture("06-notifications-swipe-back-to-menu")
+        returned_picker = capture("06-notifications-back-to-chat-picker")
+        if heading(returned_picker) != heading(picker):
+            raise AssertionError("Other notices did not return to the originating chat picker")
+        tap(back_edge)
+        time.sleep(1.3)
+        returned_menu = capture("06-picker-back-to-menu")
         if menu_labels(returned_menu) != menu_labels(menu):
-            raise AssertionError("Notifications did not return to the same BOOT menu")
+            raise AssertionError("The active chat picker did not return to the same BOOT menu")
 
         tap(BOOT_ABOUT)
         time.sleep(1.3)
@@ -1421,14 +1524,17 @@ def exercise(directory, mode):
                 context = capture_mirrored_arrows("counters-context")
                 tap(next_edge)
                 time.sleep(1.2)
-                model = capture("counters-model")
-                headings = tuple(map(heading, (child, context, model)))
-                if len(set(headings)) != 3:
-                    raise AssertionError("Next did not traverse Weekly limit reset, Context and Model in offline Counters")
-                if model.crop((413, 218, 438, 248)).convert("L").getextrema()[1] > 64:
-                    raise AssertionError("Last Counters page still drew a right arrow in its side slot")
+                model = capture_mirrored_arrows("counters-model")
+                tap(next_edge)
+                time.sleep(1.2)
+                credits = capture("counters-remaining-credits")
+                headings = tuple(map(heading, (child, context, model, credits)))
+                if len(set(headings)) != 4:
+                    raise AssertionError("BOOT Counters did not reach Remaining credits after Model")
+                if credits.crop((413, 218, 438, 248)).convert("L").getextrema()[1] > 64:
+                    raise AssertionError("Remaining credits was not the last page with the default zero budget")
                 assert_inert(next_edge)
-                if heading(device.frame()[0]) != headings[2]:
+                if heading(device.frame()[0]) != headings[3]:
                     raise AssertionError("A right-edge touch wrapped the last Counters page")
                 device.touch(True, 164, 299)
                 time.sleep(0.16)
@@ -1436,12 +1542,12 @@ def exercise(directory, mode):
                 time.sleep(0.16)
                 device.touch(False, 0, 0)
                 time.sleep(1.2)
-                if heading(device.frame()[0]) != headings[1]:
-                    raise AssertionError("Counters no longer accepts the existing right swipe to Context")
+                if heading(device.frame()[0]) != headings[2]:
+                    raise AssertionError("A right swipe did not return from Remaining credits to Model")
                 tap(next_edge)
                 time.sleep(1.2)
-                if heading(device.frame()[0]) != headings[2]:
-                    raise AssertionError("Counters Next did not reappear on Context after a swipe")
+                if heading(device.frame()[0]) != headings[3]:
+                    raise AssertionError("Counters Next did not reappear on Model after a swipe")
             if title == "settings":
                 tap((356, 217))  # The label is on the left. The whole Display row must accept the tap.
                 time.sleep(1.2)
@@ -1475,6 +1581,42 @@ def exercise(directory, mode):
             if menu_labels(returned) != expected:
                 raise AssertionError(f"Back from {title} did not restore all five BOOT menu labels")
             print(f"BOOT menu -> {title} -> BOOT menu via touch passed", flush=True)
+        # Confirm that statistics join the same carousel as soon as their source is available.
+        from cody_live_counter_flow import LiveCounters
+
+        snapshot = device.read_snapshot()
+        snapshot["network"] = {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48}
+        now = int(time.time())
+        snapshot["clock"] = {"epoch_seconds": now, "utc_offset_minutes": 0}
+        device.apply_snapshot(snapshot)
+        offer = device.api.cody_host_studio_publish_live_counters
+        offer.argtypes, offer.restype = [ctypes.POINTER(LiveCounters), ctypes.c_size_t], ctypes.c_int
+        counters = LiveCounters(
+            context_used=100, context_capacity=1000, cumulative_tokens=-1, usage_age_ms=0,
+            weekly_remaining_bps=7500, weekly_reset_epoch=now + 3600, weekly_age_ms=0,
+            credits_milliunits=27000, reset_vouchers=2, credits_age_ms=0, chat_id=b"1" * 64,
+        )
+        if offer(ctypes.byref(counters), ctypes.sizeof(counters)):
+            raise AssertionError("Could not publish synthetic limits and Credits to the local simulator")
+        tap((316, 236))
+        time.sleep(1.2)
+        captions = set()
+        for page in range(6):
+            frame = capture(f"combined-counters-{page + 1:02}")
+            captions.add(heading(frame))
+            if page < 5:
+                if offer(ctypes.byref(counters), ctypes.sizeof(counters)):
+                    raise AssertionError("Could not refresh the simulated Counter observations")
+                tap(next_edge)
+                time.sleep(1.2)
+        if len(captions) != 6:
+            raise AssertionError("Counters did not reach Codex limits and Credits after Remaining credits")
+        if frame.crop((337, 252, 375, 274)).getbbox() is None:
+            raise AssertionError("Credits did not display the reset voucher ticket in Counters")
+        tap(back_edge)
+        time.sleep(1.3)
+        if menu_labels(device.frame()[0]) != expected:
+            raise AssertionError("Back from the moved statistics did not return to BOOT")
         print(f"Menu navigation passed. Native screenshots: {directory}", flush=True)
         return
     if mode == "--settings-extras":
@@ -1655,6 +1797,11 @@ def exercise(directory, mode):
             raise AssertionError("The Codex menu painted artwork beside the centered heading")
         if menu_labels(hub) == labels or hub_heading in (heading(menu), counter_page):
             raise AssertionError("Codex did not open its hub in Counter mode")
+
+        tap((180, 382))  # Former Statistics footer; the offline hub has no saved chat.
+        time.sleep(1.25)
+        if heading(device.frame()[0]) != hub_heading:
+            raise AssertionError("The removed Statistics footer still opens a page")
 
         seen_headings = {hub_heading}
         for name, point in (("cody-now", (233, 179)), ("chats", (233, 229)),
@@ -1879,12 +2026,12 @@ def main():
     if arguments not in ([], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
-                         ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
+                         ["--live-chat-flow"], ["--live-counters"], ["--interrupt-counter"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
         raise ValueError("Run without arguments for recovery, or choose --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
-                         "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
-                         "--codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "
+                         "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-chat-flow, --live-counters, "
+                         "--interrupt-counter, --codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "
                          "--test-voice-host-output, --event-playback, "
                          "--event-playback-host-output, or --notification-quiet-audio")
     # Repeat in isolated native workers when two paths need independent owner state.
@@ -1904,7 +2051,7 @@ def main():
         directory.mkdir(parents=True)
         with (directory / "native.log").open("wb") as stream:
             worker = subprocess.run([sys.executable, "-B", __file__, "--worker", str(directory), *case],
-                                    cwd=ROOT, stderr=stream, timeout=120, check=False)
+                                    cwd=ROOT, stderr=stream, timeout=900 if case == ["--live-chat-flow"] else 120, check=False)
         if worker.returncode:
             log = (directory / "native.log").read_text(encoding="utf-8", errors="replace")
             raise RuntimeError(f"Native navigation failed in {directory}\n{log[-3000:]}")
