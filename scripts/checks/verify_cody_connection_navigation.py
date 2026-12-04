@@ -649,13 +649,39 @@ def exercise(directory, mode):
         time.sleep(1.25)
         if heading(capture("04-boot-menu-opens-pinned-counter")) != heading(context):
             raise AssertionError("BOOT Counters did not open the pinned page")
+
+        device.boot()
+        time.sleep(1.3)
+        pinned_menu = capture("04a-boot-from-pinned-counter")
+        labels = menu_labels(pinned_menu)
+        if not all(any(label) for label in labels):
+            raise AssertionError("Pin blocked the BOOT menu")
+        tap(BOOT_CODEX)
+        time.sleep(1.4)
+        codex = capture("04b-codex-from-pinned-counter")
+        if menu_labels(codex) == labels or heading(codex) in (heading(context), heading(pinned_menu)):
+            raise AssertionError("Pin blocked opening the Codex hub from BOOT")
+        tap(back_edge)
+        time.sleep(1.4)
+        if menu_labels(capture("04c-back-from-codex-to-boot")) != labels:
+            raise AssertionError("Codex Back did not restore BOOT over the pinned Counter")
+        tap(back_edge)
+        time.sleep(1.4)
+        if heading(capture("04d-back-to-pinned-context")) != heading(context):
+            raise AssertionError("Returning from Codex did not restore the pinned Counter page")
+        swipe((325, 235), (140, 235))
+        time.sleep(1.1)
+        if heading(capture("04e-pin-still-active-after-codex")) != heading(context):
+            raise AssertionError("The Codex visit cleared the Counter pin")
+
         double_tap_counter()
         capture("05-counter-unpin-confirmation")
         swipe((325, 235), (140, 235))
         time.sleep(1.25)
         if heading(capture("06-swipe-after-unpin")) == heading(context):
             raise AssertionError("The second double tap did not unlock Counter navigation")
-        print(f"Double-tap Pin, BOOT Counters and double-tap Unpin passed. Native screenshots: {directory}",
+        print(f"Counter pin survived BOOT, the Codex hub and Back. Double-tap Unpin restored navigation. "
+              f"Native screenshots: {directory}",
               flush=True)
         return
     if mode == "--battery-events":
