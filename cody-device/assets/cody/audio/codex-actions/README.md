@@ -6,9 +6,9 @@
 
 # Cody boot and Codex action sounds
 
-The original Codex selection lists nine recordings from the owner's purchased local SFX
-archive. Only transformed Cody cues are versioned in this bank. Original source recordings
-stay read-only outside the repository. `source-selection.json` records their
+The Codex selection lists nine original recordings from the owner's sound library.
+The selected source masters are retained under [source-masters](../source-masters/);
+the external originals remain unchanged. `source-selection.json` records their
 relative paths, SHA-256 identities, chosen windows, pitch, filters, envelopes,
 mix gains and provenance. The generated manifest retains exact transformations,
 PCM hashes, durations and digital levels.
@@ -19,7 +19,7 @@ six versioned recording-lifecycle WAVs and two synthesized battery variants.
 The generator uses the same rounded-note envelope for the three battery tones.
 The 32 additional Muse clips include three for each manga symbol and two each
 for joy, fear, sadness and crying. The versioned WAVs in `muse/`
-retain the precise purchased master paths, hashes, offsets and processing in
+retain the precise source master paths, hashes, offsets and processing in
 their [selection](muse/selection.json). The compiled table occupies 965,170
 bytes of PCM. Its inputs and exact compiled sample hashes are listed in the
 [manifest](generated/manifest.json).
@@ -116,11 +116,8 @@ Codex view; observers must correlate cue and request sequence.
 
 ## Rights and review
 
-The owner confirmed perpetual commercial-use source licences on 2026-10-04 and
-requested this selection on 2026-10-10. This records the owner's statement;
-licence documents were not found in the inspected archive, whose PDFs are
-package indexes. Package terms remain authoritative. Repository licensing does
-not relicense the original sample packs.
+On 2026-12-04 the owner confirmed that the selected source masters are in the
+public domain. Source paths and hashes remain recorded for attribution and provenance.
 
 Asset generation and the authorized native/runtime host checks are complete.
 The integrated Debug wake-word firmware built with eight jobs and was flashed

@@ -1,9 +1,13 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\boot-hello\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/boot-hello/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Boot greeting auditions
 
-Three short vocal candidates from the read-only local SFX archive, shaped with
-ffmpeg. These are pseudolanguage experiments, not verified English "hey"/"hi"
+Three short vocal candidates from the original recordings under
+[source-masters](../source-masters/), shaped with ffmpeg. These are pseudolanguage experiments, not verified English "hey"/"hi"
 recordings. The owner previously selected C (`cody-hello-murmur`) for the boot cue;
 A (`cody-hello-chatter`), B (`cody-hello-gurble`) and the original chime remain
 available. Perceived intelligibility and device acoustics still need listening.
@@ -52,13 +56,9 @@ are unchanged. An ordinary software-standby wake does not repeat the boot cue.
 Busy typewriter microclicks keep their existing nonblocking drop policy while
 the boot sound owns the codec. No extra decoder or audio worker is introduced.
 
-On 2026-10-04 the owner confirmed that the source SFX packages were purchased
-with perpetual licences including commercial use. This is owner-confirmed
-provenance, not an independent inspection of the licence documents. The selected
-derived PCM/WAV and matching manifest can be checkpointed as Cody assets;
-the earlier precautionary commit/distribution block is removed. Package terms
-remain authoritative, and repository licensing does not relicense the external
-source sample packs. The source archive remains read-only.
+The owner confirmed on 2026-12-04 that the selected source masters are in the
+public domain. Original source paths, sample hashes and derived PCM identities
+remain recorded for provenance.
 
 Local asset preparation does not establish playback, perceived loudness or
 successful deployment.
@@ -66,3 +66,7 @@ successful deployment.
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\boot-hello\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/boot-hello/README.md`

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "archive_root": "C:/Users/umber/OneDrive/Archivio/Dixion/Sfx",
+  "archive_root": "cody-device/assets/cody/audio/source-masters",
   "sample_rate_hz": 22050,
   "target_peak_dbfs": -9.0,
   "chime_gap_ms": 100,
   "original_chime_sha256": "6b42c10b4308df88f22549176824029491f16d275018002fbe89bf316ad0786d",
   "licensing": {
-    "status": "owner_confirmed_perpetual_commercial",
-    "scope": "On 2026-10-04 the owner confirmed purchased perpetual licences including commercial use for the source SFX packages.",
-    "restriction": "Use Cody assets under the purchased package terms; repository licensing does not relicense the external source sample packs."
+    "status": "owner_confirmed_public_domain",
+    "scope": "The owner confirmed on 2026-12-04 that the selected source audio masters are in the public domain.",
+    "restriction": "The original master recordings are retained under the project audio assets with their source provenance."
   },
   "cues": [
     {

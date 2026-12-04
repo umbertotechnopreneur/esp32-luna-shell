@@ -1,3 +1,7 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\model-cost\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/model-cost/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Expensive model notification
@@ -6,8 +10,8 @@ The short plink comes from **Kenney, Interface Sounds 1.0**, `Audio/pluck_001.og
 distributed under **CC0-1.0**. The [original pack](https://kenney.nl/assets/interface-sounds)
 and its download were checked on 2026-10-14. The exact selected source and the
 pack's license are retained in `source/`; `source-selection.json` pins source
-and archive SHA-256 identities. This CC0 source has its own license boundary,
-independent of the purchased recordings used by other Cody sounds.
+and archive SHA-256 identities. This CC0 source keeps its own license and
+attribution alongside the asset.
 
 Generate through the public CLI:
 
@@ -32,3 +36,7 @@ or successful audible delivery.
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\model-cost\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/model-cost/README.md`

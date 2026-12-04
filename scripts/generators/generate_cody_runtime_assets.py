@@ -132,7 +132,7 @@ def main():
             output.writeframes(pcm)
     (generated / "manifest.json").write_text(json.dumps(manifest, indent=2) + '\n', encoding="utf-8")
     print(f"Generated runtime settings and boot cues: {generated}")
-    print("SFX commercial-use licence is owner-confirmed; device playback remains unverified.")
+    print("The owner confirmed the selected source masters are public domain; device playback remains unverified.")
 
 
 if __name__ == '__main__':

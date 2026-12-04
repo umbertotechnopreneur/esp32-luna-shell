@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--archive-root", type=Path)
     args = parser.parse_args()
     selection = json.loads((ASSETS / "source-selection.json").read_text(encoding="utf-8"))
-    archive = (args.archive_root or Path(selection["archive_root"])).resolve(strict=True)
+    archive = (args.archive_root or ROOT / selection["archive_root"]).resolve(strict=True)
     sources = {}
     for identity, authored in selection["sources"].items():
         path = (archive / authored["path"]).resolve(strict=True)

@@ -14,7 +14,7 @@
 #
 # VBWR E
 
-"""Render private Cody listening candidates from a read-only local SFX archive."""
+"""Render Cody listening candidates from retained local source masters."""
 
 import argparse
 from array import array
@@ -195,7 +195,7 @@ def write_candidate(output_path, pcm_bytes):
         output.writeframes(pcm_bytes)
 
 
-# archive_root: Explicit external source root, with no output files written there.
+# archive_root: Explicit local source root, with no output files written there.
 # Raises RuntimeError for invalid selection metadata or missing source recordings.
 def generate_candidates(archive_root):
     selection_bytes = SELECTION_PATH.read_bytes()
@@ -290,7 +290,7 @@ def generate_candidates(archive_root):
             os.replace(output_path, OUTPUT_ROOT / output_path.name)
     print(f"Rendered 10 local candidates: {OUTPUT_ROOT}")
     print(f"Preview storage: {preview_bytes} bytes; all audio: {preview_bytes + audition_bytes} bytes")
-    print("SFX perpetual commercial-use licence is owner-confirmed; listening review remains pending.")
+    print("The owner confirmed that the selected source masters are public domain; listening review remains pending.")
 
 
 # No parameters: expose archive selection through the repository device dispatcher.
@@ -299,7 +299,7 @@ def main():
     parser.add_argument("--archive-root", type=Path)
     arguments = parser.parse_args()
     selection = json.loads(SELECTION_PATH.read_text(encoding="utf-8"))
-    archive_root = arguments.archive_root or Path(selection["archive_root"])
+    archive_root = arguments.archive_root or ROOT / selection["archive_root"]
     generate_candidates(archive_root)
 
 

@@ -83,7 +83,7 @@ def generate(archive_root=None):
         for candidate in stage.iterdir():
             os.replace(candidate, OUTPUT / candidate.name)
     print(f"Prepared {len(selection['cues'])} private greeting auditions: {OUTPUT}")
-    print("SFX perpetual commercial-use licence is owner-confirmed; device playback remains unverified.")
+    print("The owner confirmed the selected source masters are public domain; device playback remains unverified.")
 
 
 # No parameters: expose local audio preparation through the public device dispatcher.

@@ -288,7 +288,7 @@ def main():
     parser.add_argument("--archive-root", type=Path)
     arguments = parser.parse_args()
     selection = load_selection()
-    archive = (arguments.archive_root or Path(selection["archive_root"])).resolve(strict=True)
+    archive = (arguments.archive_root or ROOT / selection["archive_root"]).resolve(strict=True)
     sources = {}
     for identity, authored in selection["sources"].items():
         path = (archive / authored["path"]).resolve(strict=True)

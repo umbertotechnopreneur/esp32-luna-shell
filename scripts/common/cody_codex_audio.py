@@ -16,7 +16,7 @@
 
 """Strict source selection and immutable authored Cody action cue loading."""
 
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 import hashlib
 import json
 import math
@@ -62,8 +62,8 @@ def fields(value, names, label):
 
 
 # No parameters: loads the read-only source selection without decoding any sound.
-# Archive provenance may name either host platform; loading generated PCM never
-# requires access to the original archive or rewrites its recorded location.
+# The source root is repository-relative; loading generated PCM never requires
+# access to the original masters or rewrites their recorded location.
 # Raises ValueError or OSError for invalid/ambiguous authoring or a failed read.
 def load_selection():
     selection = json.loads(SELECTION.read_text(encoding="utf-8"), object_pairs_hook=unique_mapping)
@@ -71,9 +71,8 @@ def load_selection():
     if type(selection["schema_version"]) is not int or selection["schema_version"] != 1:
         raise ValueError("Cody action audio: unsupported schema")
     archive = selection["archive_root"]
-    if (not isinstance(archive, str) or not archive or "\0" in archive or
-            not (PurePosixPath(archive).is_absolute() or PureWindowsPath(archive).is_absolute())):
-        raise ValueError("Cody action audio: archive_root must be an absolute path")
+    if archive != "cody-device/assets/cody/audio/source-masters":
+        raise ValueError("Cody action audio: archive_root must identify the project audio masters")
     fields(selection["licensing"], ("status", "scope", "restriction"), "licensing")
     if any(not isinstance(value, str) or not value.strip() for value in selection["licensing"].values()):
         raise ValueError("Cody action audio: licensing values must be explicit text")
@@ -161,7 +160,7 @@ def load_boot_cue(identity, sample_rate_hz):
             hashlib.sha256(pcm).hexdigest() != entry["pcm_sha256"]):
         raise ValueError("Cody action audio: generated boot PCM identity mismatch")
     return pcm, {
-        "origin": "selected licensed samples transformed into Cody boot-rise",
+        "origin": "selected source masters transformed into Cody boot-rise",
         "selection_sha256": selection["selection_sha256"],
         "cue": identity,
         "layers": entry["layers"],

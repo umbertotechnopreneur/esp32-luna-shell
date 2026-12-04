@@ -14,13 +14,13 @@
 #
 # VBWR E
 
-"""Shared read-only SFX authoring and exact private Cody greeting preparation."""
+"""Shared read-only SFX authoring and exact Cody greeting preparation."""
 
 from array import array
 import hashlib
 import json
 import math
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -90,9 +90,8 @@ def validate_selection(selection):
     if type(selection["sample_rate_hz"]) is not int or selection["sample_rate_hz"] != SAMPLE_RATE:
         raise RuntimeError("Boot greetings require the explicit 22050 Hz shared codec rate")
     archive = selection["archive_root"]
-    if (not isinstance(archive, str) or not archive or "\0" in archive or
-            not (PurePosixPath(archive).is_absolute() or PureWindowsPath(archive).is_absolute())):
-        raise RuntimeError("Boot greeting archive_root requires an explicit absolute path")
+    if archive != "cody-device/assets/cody/audio/source-masters":
+        raise RuntimeError("Boot greeting archive_root must identify the project audio masters")
     bounded_number(selection["target_peak_dbfs"], "target_peak_dbfs", -18, -6)
     gap = selection["chime_gap_ms"]
     if type(gap) is not int or not 50 <= gap <= 300:
@@ -240,7 +239,7 @@ def source_hash(source):
 
 # selection: Strict catalog returned by load_selection, including stable text provenance.
 # cue_id: One exact authored candidate identity, never an index or guessed fallback.
-# archive_root: Optional external archive directory; None uses the authored absolute root.
+# archive_root: Optional external archive directory; None uses the repository audio masters.
 # Raises RuntimeError for unsafe paths or mismatched source/rendered identities.
 # Raises original filesystem/process failures; archive and firmware assets remain read-only.
 def render_selected_greeting(selection, cue_id, archive_root=None):
@@ -250,7 +249,7 @@ def render_selected_greeting(selection, cue_id, archive_root=None):
     cue = next((candidate for candidate in selection["cues"] if candidate["id"] == cue_id), None)
     if cue is None:
         raise RuntimeError(f"Unknown selected boot greeting: {cue_id!r}")
-    archive = Path(selection["archive_root"] if archive_root is None else archive_root).resolve(strict=True)
+    archive = (ROOT / selection["archive_root"] if archive_root is None else Path(archive_root)).resolve(strict=True)
     if not archive.is_dir():
         raise RuntimeError(f"Boot greeting archive is not a directory: {archive}")
     source = (archive / cue["source"]).resolve(strict=True)

@@ -16,7 +16,7 @@ The baseline follows the working copy of `main` at `03c4b3cc` on 3 December. The
 
 | Unit counted | Baseline | Updated | How to read it |
 | --- | ---: | ---: | --- |
-| Audio files under `cody-device/assets` | 115 | 115 | 60 WAV, 54 raw PCM16LE and 1 OGG, totalling 2,848,659 bytes. 110 belong to Cody, two to general boot and three to Leg Edition. The four new audition excerpts reside under local artifacts. |
+| Audio files under `cody-device/assets` in the 3 December inventory | 115 | 115 | 60 WAV, 54 raw PCM16LE and 1 OGG, totalling 2,848,659 bytes. 110 belong to Cody, two to general boot and three to Leg Edition. The four new audition excerpts reside under local artifacts. |
 | Distinct waveforms among Cody's 54 raw PCM files | 53 | 53 | WAV and raw usually carry the same samples. The raw `boot-rise` and `cody-eyes_open` files also match each other. |
 | Those raw waveforms with an ordinary device trigger | 24 | **28** | The recording-enabled variants reach 25 and 34 respectively. Two additional battery waveforms in the updated application bank are generated directly into C++ and fall outside this raw-file count. |
 | Entries in the compiled application sound bank | 19 | **34** | Nine added battery/network cues and six added recording cues. |
@@ -24,7 +24,7 @@ The baseline follows the working copy of `main` at `03c4b3cc` on 3 December. The
 | Sound IDs with recording enabled | 29 | **40** | Previously, sending used `Running`. The six lifecycle cues now each have a dedicated trigger. |
 | Sound IDs with recording and the WhatsApp experiment | 30 | **41** | The experiment contributes one incoming-message chime. |
 | Clips available for manual Studio audition | 26 | **41** | Studio lists all 34 application clips plus seven pet/onboarding clips. This includes clips with no active automatic Muse producer. |
-| Purchased master recordings behind ordinary device cues | 11 | **11** | The original Codex/pet recipes use 12 distinct masters in total. The twelfth serves `Editing`. The first-boot melody is original synthesis. |
+| Source master recordings behind ordinary device cues | 11 | **11** | The original Codex/pet recipes use 12 distinct masters in total. The twelfth serves `Editing`. The first-boot melody is original synthesis. |
 
 The compiled application table grew from 220,800 to 338,240 bytes of PCM. The six pet clips contribute 196,160 bytes and the first-boot melody 147,200 bytes. Combined payload grew from **564,160 to 681,600 bytes**, an increase of **117,440 bytes** before descriptors, local waveform arrays and code. The five application clips available for manual audition without an automatic producer in either current Muse variant are `Editing`, `Running`, `Paused`, `ConnectionLost` and `ConnectionRestored`. [Cody component and embedding rules](../../cody-device/components/CODY_companion/CMakeLists.txt) · [Compiled sample table](../../cody-device/assets/cody/audio/codex-actions/generated/codex_audio_assets.cpp) · [Source and synthesis for added cues](../../scripts/generators/generate_cody_codex_sfx.py) · [Studio audition list](../../cody-device/simulator/windows/cody_studio_audio.py)
 
@@ -66,7 +66,11 @@ That table accounts for all **17** ordinary IDs in the original Codex bank. The 
 
 The repository also contains the general Luna boot render and its Sony *Soft Chime* master, verified byte-for-byte against the archive. Leg Edition has three original motion WAVs and synthesizes matching cues on demand. The desktop plugin's incoming voice WAVs are user recordings. These assets belong to other playback paths and contribute no IDs to the ordinary Cody totals. [General boot assets](../../cody-device/assets/sfx/) · [Leg Edition motion cues](../../cody-device/assets/leg-edition/sfx/README.md) · [Desktop recording receiver](../../cody-desktop/plugins/cody-codex-plugin/mcp/ccp_voice_input.py)
 
-## Inside the purchased Sfx folder
+## Inside the original Sfx folder
+
+On 4 December the owner confirmed that the selected masters are in the public
+domain. The original recordings referenced by the current selections are now
+also retained under [source-masters](../../cody-device/assets/cody/audio/source-masters/).
 
 The supplied folder contains 7,139 files, including **6,583 audio files occupying 47,000,628,740 bytes (43.77 GiB)**. The format counts are 6,580 WAV, 2 OGG and 1 MP3. The other 556 files include project/session files, sampler programs and caches. The inventory found no ZIP, RAR or 7z containers. Each row in the local CSV identifies one audio file by its path relative to the supplied Sfx folder. File counts include any copies and derived material. [Filterable archive inventory](../../artifacts/audio/cody-sfx-library.csv)
 

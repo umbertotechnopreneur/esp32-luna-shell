@@ -1,11 +1,15 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\gentle-sfx\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/gentle-sfx/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Cody gentle SFX listening candidates
 
 Ten short excerpts from the local SONY Loops archive: one eye-close candidate
-and nine presence/activity variations. The source archive remains read-only.
-This folder contains selection metadata only; no source or rendered audio is
-versioned here, and no playback is connected to the firmware.
+and nine presence/activity variations. The selected originals are retained under
+[source-masters](../source-masters/). This folder contains selection metadata;
+no playback is connected to the firmware.
 
 Generate through the repository's public entry point:
 
@@ -48,13 +52,14 @@ no automatic triggers have been implemented.
 
 ## Source rights
 
-On 2026-10-04 the owner confirmed that the source packages were purchased with
-perpetual licences including commercial use. This records the owner's statement,
-not an independent inspection of the licence documents; the previous precautionary
-asset-commit block is removed. Use selected Cody assets under the package terms.
-Repository licensing does not relicense the external source sample packs.
-These ten candidates still require a listening review and have no firmware trigger.
+The owner confirmed on 2026-12-04 that the selected source masters are in the
+public domain. These ten candidates still require a listening review and have no
+firmware trigger.
 
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\audio\gentle-sfx\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/audio/gentle-sfx/README.md`
