@@ -1,10 +1,14 @@
+> **File name** `design-system.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\design-system.md`<br>
+> **Path relative to the repository root** `docs/cody/design-system.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Cody design system
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-11-11 · **Updated:** 2026-11-12 · **Revision:** 1.0
+**Author:** Umberto Giacobbi · **Created:** 2026-11-11 · **Updated:** 2026-12-04 · **Revision:** 1.3
 
 This is the shared visual and interaction language for the native Cody device
 UI and its Studio preview. Apply it to new screens and to revisions of existing
@@ -23,15 +27,12 @@ shared dashboard roles for secondary metrics, positive states, tracks,
 separators, attention and errors. The indexed artwork palette remains an
 asset-format concern.
 
-Screen titles share the pixel-arcade glyphs and violet treatment of the
-**SET UP WI-FI** screen. When a title exceeds its viewport, keep its font and
+Use the shared pixel glyphs and violet title gradient seen on **Set up Wi-Fi**. Write headings in sentence case and retain the spelling of names such as Wi-Fi and GitHub. When a title exceeds its viewport, keep its font and
 size and scroll it horizontally, pausing at each end. Center titles that fit.
 Pass the complete title and its admitted viewport to the renderer. Reserve
 room for adjacent icons and QR quiet zones when defining that viewport.
 Subtitles use a consistent, smaller glyph treatment.
-General body text uses the shared system font; measurements, codes and values
-that require aligned columns use the shared monospace font. These four roles
-must be chosen by meaning rather than by a screen's identity. Reserve status
+Use the proportional system face for a row title and the smaller proportional face for its source, hint or value. Keep the existing icon aligned with the row. Set measurements and codes in monospace where aligned digits help the reader. Reserve status
 colors for actual state and errors. Keep dynamic labels readable; never truncate
 an identity without a way to inspect the full value.
 
@@ -41,12 +42,15 @@ open until their scrolling, status and layout behavior can be verified.
 
 ## Menus and navigation
 
-Actions use text without filled cards, gradient backgrounds or borders. Keep
-existing action icons before their captions and retain their complete touch
+Ordinary actions use text without filled cards, gradient backgrounds or borders.
+The primary retry on the Codex connection error has a filled background. The
+shared Back and Next control uses a vertical mint-to-ice-blue capsule and a
+dark chevron facing the destination. Both directions use the same control.
+Keep existing action icons before their captions and retain their complete touch
 areas. When an additional icon would improve an action, ask the owner before
 adding it. Unavailable and selected actions remain visually distinguishable.
 
-Settings and other menus use flat rows with a semantic icon at the left, a
+Settings and Wi-Fi use the same flat row control with an icon, a primary
 label, an optional value beneath it, and a thin separator. The whole row is the
 touch target. Selected and unavailable states remain distinguishable without
 changing the row's meaning. Settings actions, retries and confirmation choices
@@ -59,27 +63,40 @@ Swipe down from the top status area to return Home, subject to the existing
 pairing and pending-operation exit rules. Keep a Back control only for a real
 parent route and preserve its full touch bounds.
 
-Wi-Fi networks follow the same row language. Display real scan results, allow
-horizontal paging, and preserve access to the full selected SSID. Do not invent
-network or signal observations in Studio.
+Wi-Fi rows give the network name first, followed by the strength of its observed signal in everyday words. Display an unknown signal explicitly. Allow horizontal paging and preserve access to the full selected network name and access-point details.
+The selected network admits a filled primary action. **Enter password** opens
+the keyboard and **Connect** opens the confirmation for an open network.
+**Scan for networks** remains a separate text action.
+
+The Wi-Fi keyboard uses a light, inset text field and raised pastel keys.
+Each character has a filled face, a dark label and a distinct touch area.
+Keep the controls for changing modes and deleting in the same row across pages.
+Reserve the bottom chord for the mint **Connect** button. The field shows
+the typed password and scrolls horizontally as it fills.
 
 ## Setup, QR and device information
 
-First-run, guide, waiting and character-led error views use a fixed multicolor
-perimeter as decoration, not a measure of progress. QR pages reveal that
+First-run, guide, waiting and character-led error views use a decorative pastel
+perimeter in mint, apricot, lavender and ice blue. QR pages reveal that
 perimeter only with the temporary chrome. Elsewhere the violet setup animation
 indicates setup has not yet completed; it clears when both Wi-Fi and the Codex
 connection are observed connected. Later disconnects do not restore the
 first-run indicator. Factory reset restores first-run behavior.
 
 QR screens prioritize a title and a readable code with its complete quiet zone.
-A tap temporarily reveals status and perimeter chrome; a right swipe returns
-through the actual prior route, including pairing cleanup when applicable.
+Tap the code to reveal status and the perimeter. Tap the left arrow or swipe
+right to return through the prior route, including pairing cleanup when applicable.
 
-**Settings > Device > About** opens the existing System, Memory,
+Settings opens on **Preferences**, followed by **Device & help** and **Extras**. Put everyday choices first. Use ordinary verbs for actions, such as **Read aloud** for speech and **Link your PC** for the Codex connection. Keep detailed network identifiers in the selected network view.
+
+**Settings > Device & help > About** opens the existing System, Memory,
 Firmware, VibeWare and project QR pages. Hardware data must come from the
 canonical snapshot and must retain unavailable, stale and error states.
 
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `design-system.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\design-system.md`<br>
+> **Path relative to the repository root** `docs/cody/design-system.md`

@@ -1,74 +1,130 @@
+> **File name** `navigation.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\navigation.md`<br>
+> **Path relative to the repository root** `docs/cody/navigation.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Getting around Cody
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-11-13 · **Revision:** 1.0
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-04 · **Revision:** 1.5
 
-Cody is designed to feel at home on your desk. Here is a quick tour of the experience represented in the current source. Availability and exact screens depend on the build, device and connection.
+## Open the menu and move around
 
-## Start and connect
+| To… | Do this |
+| --- | --- |
+| Open Settings, Notifications, Counters, About or Codex | Press **BOOT** once, then tap the item. |
+| Go to the previous page | Tap the blue and lavender arrow on the left edge. It stays visible while you can go back. |
+| See another page in a group | Tap the right arrow when it appears, or swipe sideways. Dots show your position in groups that have them. |
+| Return Home | Swipe down from the top edge. Finish or cancel any active pairing first. |
+| See the controls again | Tap the screen once after they fade. |
+| Sleep or wake Cody | Press **PWR** once. Hold it for three seconds to request power off. |
 
-On startup, the VibeWare floppy animation welcomes you. On a fresh setup the birth introduction is followed by Welcome and Let's connect. Choose Wi-Fi setup or Later to continue offline. A successful Wi-Fi setup shows its result and Continue before the guide. The guide covers buttons, touch, Sofia when supported, connections, the optional Codex connection and a final All set page. Swipe or use the lateral controls to move between guide pages; Skip tour moves to the Codex choice. The current guide page is saved before moving, so the tour resumes there after a restart. Before a connection or offline choice is saved, a restart returns to Welcome. Quick guide in Settings reopens the tour without changing the first-run decision. The project QR is also available in About. The tour and its artwork are source changes awaiting build and physical verification.
+The standard build also opens Settings when you hold **BOOT** for two seconds. Builds with voice input use that hold for voice instead.
 
-At first boot, a one-time 4.6-second melody accompanies the floppy animation. The last frame remains visible while an admitted melody finishes; muted, quiet-hour and unavailable-audio states do not hold the screen for an unplayed cue. The one-time choice is persisted before playback is requested. Subsequent cold starts retain the existing startup ding. Sound and quiet-hour preferences still apply, and physical playback remains unverified.
+## Connect Wi-Fi and your PC
 
-Home can show the saved Counter mode or Cody; Counter mode is enabled by default when there is no saved preference. With Counter mode off, Cody cycles through showcase poses. Those poses are a playful preview, not a claim about a real task or sensor.
+1. On a new Cody, follow **Welcome** to set up Wi-Fi, or choose **Later** to use Cody offline. To connect later, press **BOOT** and choose **Settings** → **Connections**.
+2. Choose **Wi-Fi**. On **Set up Wi-Fi**, tap **Choose a network** and select the network name. For a protected network, tap **Enter password**, type the password and tap **Connect**. For an open network, tap **Connect** to open the confirmation. **Scan for networks** refreshes the list. To use your phone, tap **Use Bluetooth**, choose your phone type and follow the prompts. Scan the pairing QR inside the Espressif app.
+3. To receive updates from Codex, connect the PC and Cody to the same local network. Under **Connections**, choose **Codex** and use the code shown on Cody to pair with the PC plugin. Wait for confirmation before leaving the pairing flow. [PC pairing instructions](../../cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody)
 
-A short **BOOT** press opens the menu for Settings, Notifications, Counters and About. Holding it for two seconds opens Options in builds without voice input, or requests voice input in builds that include it. **PWR** puts Cody in standby or wakes it; holding it for three seconds requests power off. Swipe across pages to explore, or swipe down from the top status area to return Home. Controls fade after inactivity and reappear on touch or detected motion.
+If **Connection failed** says **Connect Wi-Fi first**, tap **Try again** to open Wi-Fi setup. You can also tap the left arrow to return to the choice you came from.
 
-Choose **Connections** to set up Wi-Fi and link Codex. Offline recovery opens the same Wi-Fi choice with Cody. The guide offers a local network list and Bluetooth setup, with QR screens for the app and pairing. Scan the pairing QR inside the Espressif app. Follow the device prompts and keep the PC and Cody on the appropriate network. The [pairing quickstart](cody-ccp-pairing-quickstart-a5-v1.pdf) and [PC plugin guide](../../cody-desktop/plugins/cody-codex-plugin/README.md) have the details.
+When Wi-Fi drops during an established connection on the mascot Home,
+**Wi-Fi disconnected** offers **Choose a network** to scan right away. Back
+from the network list returns to the message. Back again returns to Home.
+If Wi-Fi stays available and the PC stops responding, Cody shows
+**Connection lost**. Open Codex on the PC and tap **Try again** to reuse the
+saved pairing. The left arrow returns to Home while offline.
+
+On the password keypad, tap a letter once to enter it. The field shows each
+character as you type and scrolls to keep the newest characters visible.
+The alphabet has two pages, **a–m** and **n–z**. Use the page arrow to switch
+between them. You can also switch case, enter numbers, or open the symbols
+pages for punctuation and spaces. Use the delete key to correct the last
+character. **Connect** uses the password. **Back** discards the draft and
+returns to the network list.
+
+```mermaid
+flowchart LR
+    Origin["Tour or Connections"] -->|Link the PC while offline| Error["Connection failed"]
+    Error -->|Left arrow| Origin
+    Error -->|Try again while offline| WiFi["Set up Wi-Fi"]
+    WiFi -->|Left arrow| Error
+    WiFi -->|Network connected| PC["Continue connecting to Codex"]
+    Error -->|Try again after Wi-Fi returns| PC
+```
+
+On an app-download or Bluetooth setup QR, tap the left arrow or swipe right to go back. Leaving the Bluetooth pairing QR closes that pairing attempt. Tapping the code briefly shows status. In the tour, tap the project QR to reveal the forward arrow. In **About**, the project QR opens Cody’s GitHub repository on your phone.
+
+Cody remembers the tour page once setup has been chosen. To see the tour again, open **Settings**, swipe to **Device & help** and choose **Replay tutorial**. **Back to settings** on the last page returns to **Device & help**.
+
+## Read a notification or answer a question
+
+Press **BOOT** and open **Notifications**. Tap a row to read the message. Its title identifies the event and the line below identifies the chat or source when available. Swipe vertically or tap the text to read further.
+
+Back from a detail opened in the list returns to that list position. Back from
+**Notifications** returns to the screen that opened it, including the same
+statistics page when you arrived from the dashboard.
+
+- **Informational messages.** Choose **Mark as read** when you are finished. Going back leaves the message unread. Take any requested PC approval on the computer.
+- **Questions.** Open the question, choose a reply and review the full answer. Tap **Send reply**, then wait for delivery confirmation. Going back before sending lets you choose a different answer.
+
+Cody can show local messages while your PC is offline. Press **BOOT** → **Codex** to open the hub, including when **Counter mode** is on. **Cody now** shows the followed chat and the current Codex activity. **View details** opens the turn, including the available command. Back returns to Cody now and then to the hub. Choose **Chats** to browse chats, **Active tools** for simultaneous calls, or **Notifications** for questions and updates. Saving a chat bookmarks it on Cody. Closing BOOT returns to the page you were viewing.
+
+In **Counters**, tap the right arrow or swipe to advance through the available pages. **Weekly limit reset** shows when your weekly allowance renews.
+
+Double-tap the center of a Counter page to pin it. The confirmation tells you
+how to unpin it with another double tap. Swipe stays on the pinned page.
+The arrows and the BOOT menu still let you open other pages. Opening
+**Counters** again brings you back to your pin.
+
+Under **Codex** → **Statistics**, **Credits** presents the remaining balance
+and any reported reset vouchers. The percentage and its light strip need an
+explicit reference total for that balance. Studio can supply a reference in
+a labeled synthetic case.
 
 ## Dashboard and Options
 
-Explore connection settings, display and behavior preferences, device information and available Codex views. The screens depend on current data and settings. Missing or stale information is identified instead of being presented as live. The [navigation map](device-navigation-map-a4.pdf) gives you the bigger picture.
+Press **BOOT** → **Settings** to open **Preferences**. Swipe through the three pages,
+or tap the right arrow to advance when it is visible.
 
-In **Behavior > Idle display**, choose whether inactivity returns to Cody or
-Counters, set the delay, enable optional event reactions and select a parallax
-level. The globe screensaver and power standby keep their own policies. Under
-**Cody > Themes**, choose one of eight character palettes. The Device pages
-include Third party and a small OpenRouter model-price selector; its prices are
-indicative OpenRouter API rates, not Codex subscription credits.
+| Page | What you can do |
+| --- | --- |
+| **Preferences** | Connect to a network or PC, change the display and sounds, or choose a character theme under **Cody**. |
+| **Device & help** | Replay the tutorial, open About, restart the device or request a factory reset. |
+| **Extras** | View third-party credits and look up model prices. |
 
-The Codex hub offers Chats, Activity, Notifications and Statistics when the
-connected source provides them. Saving a chat on Cody is a local bookmark; it
-does not change the chat followed on the PC. Activity shows the observed current
-operation as an icon and brief label; labels that exceed their space end in `...`.
-Missing live data is shown on the selected page rather than moving you elsewhere.
+In **Model prices**, tap the right arrow or swipe left when another page is
+available. Swipe right for the previous list page. Back from a model returns to
+the same list page. Back from the list returns to **Extras**. The detail shows
+separate input and output prices in USD per million tokens.
 
-Notifications keeps questions and unread replies, PC approval notices, checks,
-pull requests, local messages and other notices together. Local records are
-available without a PC; their 32-entry RAM history keeps read rows until
-overflow or device restart and reports dropped records. PC notices retain their
-own broker lifecycle. Each row separates the event type
-from its originating chat. Tap a row for the same complete detail used by an
-incoming notification. Swipe vertically or tap the text area to read its pages.
-Going Back keeps the notice unread; use **Mark as read** for informational
-notices, and wait for confirmation. An optional character reaction points to
-the same retained event, so its short animation is not the only chance to find it.
-Offline or saved information is identified, with remote actions unavailable.
+Under **Behavior**, swipe to **Wake & idle** to set what appears after a pause. On **Alerts & voice**, choose **Quiet hours** to set a period of silence or **Read aloud** for voice settings supported by your build.
+On **Read aloud**, turn on **Sounds** before tapping **Test voice**.
 
-For a question, choose **Choose a reply**, review the complete choice and
-explicitly send your answer. A request or pending send is not proof of delivery.
-Native PC approvals still happen on the computer; reading their notice on Cody
-does not approve them. The Notifications and Activity refactor is implemented
-in source and still needs separately authorized build and device acceptance.
+In **About**, use the right arrow to go through **System**, **Memory**, **Firmware**, **VibeWare** and the project QR. The last page has a left arrow to go back. On **System**, Back returns to the BOOT menu or **Device & help**, depending on where you opened About.
 
-Sounds follow the device settings and quiet hours. Voice features vary by build: the default lightweight profile does not acquire microphone input, and the wake-word option does not itself enable Codex dictation. The [voice notes](runtime.md#one-way-voice-input-source-increment) explain the distinction.
+## Check the battery
 
-## Manage the connection
+The battery icon and perimeter show the latest available level. At 50% you
+can keep reading or handling a notification. When the battery is low, Cody asks
+you to plug it in. A short reaction confirms that charging has started. The
+current Home or Counter page stays in place.
 
-A saved Wi-Fi network and paired PC can reconnect when available. Wi-Fi and the authenticated Codex connection are separate: being online does not necessarily mean the PC is connected. For recovery, follow the action shown on screen. Replacing or forgetting a paired PC requires explicit confirmation; forgetting it on Cody does not revoke the PC's own record.
+## Recover a connection or restart
 
-Restart and factory reset are different choices. Restart keeps saved settings; factory reset asks for confirmation and clears Cody's saved setup and preferences. Follow the prompts carefully.
+When Cody shows Wi-Fi connected but the PC is missing, check that the paired PC is on the same network and its plugin is running. A saved PC can reconnect when it becomes available. Re-pair when you want to replace the association.
 
-## Native text entry
+**Restart device** keeps saved settings. **Factory reset** asks you to confirm before clearing Cody's saved setup and preferences. Forgetting a PC on Cody leaves the PC's own record in place.
 
-Where offered, local Wi-Fi entry lets you choose a network and enter its credentials on the device. Keep passwords private. Exact controls and admission rules live in the [onboarding source](../../cody-device/components/CODY_companion/src/scenes/CODY_onboarding.cpp).
-
-See the [screen catalog](screen-catalog.md) for original screen IDs and retained designs, and [open work](../../TODO.md) for outstanding verification.
+For build-specific details, see [notifications](notifications.md), [voice input](runtime.md#one-way-voice-input-source-increment) and the [screen catalog](screen-catalog.md).
 
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `navigation.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\navigation.md`<br>
+> **Path relative to the repository root** `docs/cody/navigation.md`
