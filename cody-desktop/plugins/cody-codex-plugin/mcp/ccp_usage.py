@@ -138,6 +138,7 @@ class NativeUsageReader:
         self.header_end = 0
         self.bootstrap_position = None
         self.bootstrap_records = []
+        self.bootstrap_has_count = False
         self.bootstrap_carry = b""
         self.bootstrap_oversized = False
         self.bootstrapped = False
@@ -199,8 +200,10 @@ class NativeUsageReader:
                 # Repeated start metadata for the same native identity carries
                 # neither new model configuration nor a usage observation.
                 return
+            if (not next_turn or next_turn != self.native_turn or self.context is None
+                    or self.context[0] != payload.get("model")):
+                self.sample = None
             self.native_turn = next_turn
-            self.sample = None
             self.context = None
             if kind == "turn_context" and self.native_turn == turn:
                 checkout_identity(payload.get("cwd", ""))
@@ -314,6 +317,13 @@ class NativeUsageReader:
                 self.bootstrap_oversized = False
                 if record is None:
                     continue
+                if record["type"] == "event_msg" and record["payload"].get("type") == "token_count":
+                    # Counts are complete observations, never deltas. During a
+                    # reverse scan only the newest measured count can survive
+                    # replay to the tail; keep lifecycle/model boundaries too.
+                    if self.bootstrap_has_count or not isinstance(record["payload"].get("info"), dict):
+                        continue
+                    self.bootstrap_has_count = True
                 self.bootstrap_records.append(record)
                 self.bootstrap_metadata_bytes += len(json.dumps(record))
                 if len(self.bootstrap_records) > RECORD_LIMIT or self.bootstrap_metadata_bytes > METADATA_LIMIT:
@@ -321,6 +331,11 @@ class NativeUsageReader:
                 if record.get("type") == "session_meta":
                     raise UsageSourceError("Native usage bootstrap crosses a second session identity")
                 if record.get("type") == "turn_context":
+                    # A repeated context in the selected turn can follow its
+                    # last measured count. Read back to a count and a context
+                    # that owns it, or to the preceding turn's boundary.
+                    if record["payload"].get("turn_id") == turn and not self.bootstrap_has_count:
+                        continue
                     for observation in reversed(self.bootstrap_records):
                         self.consume(observation, session, cwd, turn)
                     self.bootstrap_records.clear()
@@ -419,7 +434,10 @@ class NativeUsageReader:
                     self.offset += len(chunk)
                     self.feed(chunk, session, cwd, turn)
                 # Never expose an earlier window while catching up to newer native events.
-                if self.offset < stat.st_size or self.pending or self.discarding:
+                # At EOF, an unfinished line already classified as a response
+                # or other ignored item cannot change this turn's measurement.
+                # Unknown partial metadata and unread bytes still withhold it.
+                if self.offset < stat.st_size or self.pending:
                     return None, None
             if self.native_turn != turn:
                 return None, None

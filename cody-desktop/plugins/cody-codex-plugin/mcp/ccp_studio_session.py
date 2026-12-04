@@ -13,7 +13,7 @@ from ccp_account_limits import FRESH_SECONDS, read_allowance_windows
 from ccp_activity import ACTIVITY_LEASE_SECONDS, MAX_ACTIVE_TOOLS, TOOL_PHASES
 from ccp_codex_hooks import tool_kind
 from ccp_chat_title import NativeChatTitleReader, TitleState
-from ccp_studio_command import SHELL_TOOLS, shell_command_label, tool_script_command_label
+from ccp_studio_command import SHELL_TOOLS, is_public_cody_build_line, shell_command_label, tool_script_command_label
 from ccp_studio_telemetry import empty_observation
 from ccp_tool_labels import tool_display_kind, tool_display_label
 from ccp_usage import METADATA_LIMIT, NativeUsageReader, UsageSourceError, metadata_record, resolved_native_path, safe_usage_error
@@ -186,19 +186,15 @@ class SessionTelemetry:
             if len(self.tools) >= MAX_ACTIVE_TOOLS:
                 self.tools_complete = False
                 return
-            command = build_action = None
+            command = None
             if tag == b"function_call" and name in SHELL_TOOLS:
-                command = shell_command_label(name, payload.get("arguments"))
-                if command == "device.ps1 build":
-                    build_action = shell_command_label(name, payload.get("arguments"), show_cody_build_line=True)
+                command = shell_command_label(name, payload.get("arguments"), show_public_arguments=True)
             elif tag == b"custom_tool_call" and name == "functions.exec":
-                script = payload.get("input")
-                command = tool_script_command_label(script)
-                if command == "device.ps1 build":
-                    build_action = tool_script_command_label(script, show_cody_build_line=True)
-            label = command or tool_display_label(name)
+                command = tool_script_command_label(payload.get("input"), show_public_arguments=True)
+            action = command or tool_display_label(name)
+            label = "device.ps1 build" if command and is_public_cody_build_line(command) else action
             kind = tool_kind("exec_command" if command else name)
-            self.tools[call_id] = (label, TOOL_PHASES[kind].value, build_action or label,
+            self.tools[call_id] = (label, TOOL_PHASES[kind].value, action,
                                    tool_display_kind(name, command=TOOL_PHASES[kind].value == "running"))
         self.phase = next(reversed(self.tools.values()))[1] if self.tools else "working"
         self.activity_at = self.usage.observed_at(stamp)

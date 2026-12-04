@@ -166,6 +166,18 @@ class StudioSessionTests(unittest.TestCase):
                          ("running", "device.ps1 check", ["device.ps1 check"]))
         self.assertNotIn("private", json.dumps(result))
 
+    # self: Local journal that includes an active shell call with a private solution path.
+    # Raises AssertionError if the public flags disappear or a private operand reaches either label.
+    def test_public_shell_switches_match_the_active_journal_call(self):
+        script = "text(await tools.exec_command(" + json.dumps({
+            "cmd": 'dotnet test "E:/PRIVATE-PROJECT/test.sln" --no-restore', "workdir": "E:/PRIVATE-FOLDER"
+        }) + "));"
+        self.append("response_item", {"type": "custom_tool_call", "name": "exec", "input": script, "call_id": "test"})
+        result = SessionTelemetry(THREAD).read()
+        self.assertEqual((result["action"], result["active_tools"]),
+                         ("dotnet test --no-restore", ["dotnet test --no-restore"]))
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
     # The current-action view preserves the exact public Cody build invocation and owns its lifetime.
     def test_cody_build_action_preserves_public_arguments(self):
         command = (r".\Scripts\device.ps1  build -Board waveshare-esp32s3-touch-amoled-1.75c"

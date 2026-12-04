@@ -1120,12 +1120,17 @@ const char *compaction_text(const LUNASHELL::CodexTechnicalObservation &observat
 
 // observation: Current followed-chat and technical metadata.
 // now_us: Monotonic time used to qualify the metrics and compaction.
+// Returns false when the projection fails or no tracked chat or measurements are known.
 bool context_dashboard_has_data(const LUNASHELL::CodexTechnicalObservation &observation, int64_t now_us)
 {
     PanelInputs inputs{};
     if (project_companion_panel_inputs(observation.link, observation.technical, now_us,
             observation.firmware_version, inputs) != ESP_OK) return false;
-    return (inputs.capacity.state == PanelValueState::Current && inputs.capacity.value > 0) ||
+    // The first measurement can arrive after the hook selects this chat.
+    const bool tracked = inputs.chat_id[0] != '\0' &&
+        (inputs.activity == PanelValueState::Current || inputs.activity == PanelValueState::Stale);
+    return tracked ||
+        (inputs.capacity.state == PanelValueState::Current && inputs.capacity.value > 0) ||
         (inputs.compaction != LUNASHELL::CodexCompactionState::None &&
          inputs.compaction != LUNASHELL::CodexCompactionState::Stale);
 }
@@ -1263,14 +1268,21 @@ esp_err_t prepare_context_dashboard(const LUNASHELL::CodexTechnicalObservation &
     return prepare_projected_context(observation, inputs, now_us, title_font, body_font, presentation, content);
 }
 
-// Arguments and returned errors follow the declaration in CODY_account_dashboard.hpp.
+// observation: Aged link and technical snapshots from the same device owner.
+// inputs: Already correlated fields and their individual validity states.
+// now_us: Monotonic clock for the chat title and its genuine observation age.
+// title_font: Native headline and numeric glyphs.
+// body_font: Native detail glyphs.
+// presentation: Display-owned prepared account panel until the frame retires.
+// content: Receives the draw callback for the current Context page.
+// Exception: Returns the original title, geometry or text preparation error.
 esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &observation,
     const PanelInputs &inputs, int64_t now_us, const CODY2D::MonoFont &title_font,
     const CODY2D::MonoFont &body_font, AccountDashboardPresentation &presentation, SceneContent &content)
 {
     esp_err_t error = ESP_OK;
     SourceState capacity_state = metric_state(inputs.capacity);
-    if (capacity_state == SourceState::Current && inputs.capacity.value == 0) {
+    if ((capacity_state == SourceState::Current || capacity_state == SourceState::Stale) && inputs.capacity.value == 0) {
         capacity_state = SourceState::Invalid;
     }
     const SourceState used_state = metric_state(inputs.used);
@@ -1280,12 +1292,32 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
         remaining_state = SourceState::Invalid;
     } else if (capacity_state == SourceState::Stale || used_state == SourceState::Stale) {
         remaining_state = SourceState::Stale;
-    } else if (inputs.context_coherent && capacity_state == SourceState::Current && used_state == SourceState::Current) {
-        remaining_state = inputs.used.value > inputs.capacity.value ? SourceState::OverLimit : SourceState::Current;
-        if (remaining_state == SourceState::Current) { remaining = inputs.capacity.value - inputs.used.value; }
     }
-    const uint64_t capacity = capacity_state == SourceState::Current ? inputs.capacity.value : 0;
-    const bool chat_total_valid = inputs.cumulative.state == PanelValueState::Current;
+    // A measured pair keeps its original age. A new owner, compaction or
+    // invalid projection cannot reuse the previous chart's numeric fields.
+    const bool last_measured = inputs.context_coherent && capacity_state == SourceState::Stale && used_state == SourceState::Stale &&
+        inputs.used.value <= inputs.capacity.value && !inputs.counters_pending;
+    const bool current_pair = inputs.context_coherent && capacity_state == SourceState::Current && used_state == SourceState::Current;
+    if (current_pair) {
+        remaining_state = inputs.used.value > inputs.capacity.value ? SourceState::OverLimit : SourceState::Current;
+    }
+    if (remaining_state == SourceState::Unavailable) {
+        if (inputs.activity == PanelValueState::Invalid || inputs.link == PanelValueState::Invalid) {
+            remaining_state = SourceState::Invalid;
+        } else if (!inputs.connected && inputs.activity != PanelValueState::Current) {
+            remaining_state = SourceState::Disconnected;
+        } else if (inputs.activity == PanelValueState::Stale) {
+            remaining_state = SourceState::Stale;
+        } else if (inputs.activity == PanelValueState::Current && inputs.chat_id[0] != '\0') {
+            remaining_state = SourceState::Pending;
+        }
+    }
+    const bool show_window = remaining_state == SourceState::Current || last_measured;
+    if (show_window) { remaining = inputs.capacity.value - inputs.used.value; }
+    const bool show_capacity = capacity_state == SourceState::Current || last_measured;
+    const uint64_t capacity = show_capacity ? inputs.capacity.value : 0;
+    const bool chat_total_valid = inputs.cumulative.state == PanelValueState::Current ||
+        (last_measured && inputs.cumulative.state == PanelValueState::Stale);
     const uint64_t chat_total = chat_total_valid ? inputs.cumulative.value : 0;
     const char *compaction = compaction_text(observation, inputs);
     const auto &activity = observation.link.activity;
@@ -1323,17 +1355,18 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
     presentation.compaction_label = compaction;
 
     char count[32]{};
-    if (remaining_state == SourceState::Current) { format_grouped_count(remaining, count); }
+    if (show_window) { format_grouped_count(remaining, count); }
     error = add_caption(presentation, title_font, "Context", kHeadline, kCyan);
     if (error == ESP_OK) { error = add_rule(presentation, 125); }
-    if (remaining_state == SourceState::Current) {
-        if (error == ESP_OK) { error = add_system_detail(presentation, "Tokens left in this chat", 154, kWhite); }
-        if (error == ESP_OK) { error = add_hero(presentation, count, {73, 177, 320, 64}, 2, kCyan); }
+    if (show_window) {
+        if (error == ESP_OK) { error = add_system_detail(presentation,
+            last_measured ? "Tokens left at last update" : "Tokens left in this chat", 154, last_measured ? kGold : kWhite); }
+        if (error == ESP_OK) { error = add_hero(presentation, count, {73, 177, 320, 64}, 2, last_measured ? kMuted : kCyan); }
         if (error == ESP_OK) { error = add_caption(presentation, Typography::secondary(), "Window used", {73, 225, 320, 19}, kMuted); }
         if (error == ESP_OK) { error = add_bar(presentation, {93, 247, 280, 7}, kDarkTrack, kDarkTrack); }
         const auto used_ratio = static_cast<double>(inputs.used.value) / static_cast<double>(capacity);
         const auto width = static_cast<uint16_t>(used_ratio * 280.0);
-        const uint16_t fill = used_ratio >= 0.85 ? Theme::status_error :
+        const uint16_t fill = last_measured ? kMuted : used_ratio >= 0.85 ? Theme::status_error :
             used_ratio >= 0.65 ? kGold : kCyan;
         if (error == ESP_OK && width != 0) { error = add_bar(presentation, {93, 247, width, 7}, fill, fill); }
     } else {
@@ -1341,27 +1374,29 @@ esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &
         // its own hook provenance and remains visible when independently known.
         const char *message = remaining_state == SourceState::Stale ? "Context data is stale" :
             remaining_state == SourceState::Invalid ? "Invalid context data" :
+            remaining_state == SourceState::Disconnected ? "Codex disconnected" :
+            remaining_state == SourceState::Pending ? "Waiting for token count" :
             remaining_state == SourceState::OverLimit ? "Context over limit" : "Context data unavailable";
         const uint16_t top = capacity_state == SourceState::Current || compaction != nullptr ? 178 : 207;
         if (error == ESP_OK) { error = add_detail(presentation, message, top, kWhite); }
     }
-    if (capacity_state == SourceState::Current) {
+    if (show_capacity) {
         if (error == ESP_OK) { error = add_rule(presentation, 259); }
-        if (error == ESP_OK && remaining_state == SourceState::Current) {
+        if (error == ESP_OK && show_window) {
             error = add_context_count(presentation, "Used", inputs.used.value, 271);
         }
         if (error == ESP_OK) {
             error = add_context_count(presentation, "Capacity", capacity,
-                remaining_state == SourceState::Current ? 302 : 282);
+                show_window ? 302 : 282);
         }
     }
     if (error == ESP_OK && chat_total_valid) {
         error = add_context_count(presentation, "Chat total", chat_total,
-            capacity_state == SourceState::Current ? 332 : 276);
+            show_capacity ? 332 : 276);
     }
     if (error == ESP_OK && compaction != nullptr) {
-        const uint16_t top = chat_total_valid && capacity_state == SourceState::Current ? 359 :
-            capacity_state == SourceState::Current ? 335 : chat_total_valid ? 309 : 259;
+        const uint16_t top = chat_total_valid && show_capacity ? 359 :
+            show_capacity ? 335 : chat_total_valid ? 309 : 259;
         error = add_rule(presentation, top);
         if (error == ESP_OK) {
             error = add_system_detail(presentation, compaction, static_cast<uint16_t>(top + 5U),

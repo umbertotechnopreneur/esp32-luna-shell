@@ -35,7 +35,7 @@ from typing import Any
 import ccp_server as ccp
 from ccp_pricing import PriceCache
 from ccp_subscription_catalog import SubscriptionCatalog
-from ccp_codex_hooks import decode_hook, hook_metadata, unique_hook_object
+from ccp_codex_hooks import decode_hook, hook_metadata, require_id, unique_hook_object
 from ccp_repository import read_branch
 from ccp_security import RejectionReporter, configure_runtime_logging
 from ccp_presence import AppState
@@ -768,7 +768,14 @@ def run_hook() -> int:
     raw = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
     if len(raw) > 16 * 1024 * 1024:
         raise ValueError("CCP hook input exceeds its bound")
-    event = hook_metadata(json.loads(raw, object_pairs_hook=unique_hook_object))
+    payload = json.loads(raw, object_pairs_hook=unique_hook_object)
+    event = hook_metadata(payload)
+    if payload.get("agent_id") is not None:
+        # A delegated turn can share its parent's session ID. Its prompt and
+        # completion must not replace the user's selected turn or its counters.
+        require_id(payload["agent_id"], "agent_id")
+        sys.stdout.write("{}\n")
+        return 0
     event["emitted_ns"] = emitted_ns
     # Reject malformed field values before any filesystem access or IPC.
     native = decode_hook(event, emitted_ns)

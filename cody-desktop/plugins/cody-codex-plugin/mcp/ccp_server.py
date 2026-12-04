@@ -70,9 +70,11 @@ ACCOUNT_DETAILS_FIELDS = ("short_reset", "short_remaining", "short_minutes", "an
 SUBSCRIPTION_FIELDS = ("plan_label", "plan_icon", "plan_price")
 VOUCHER_FIELDS = ("series", "available", "expiries", "age")
 PBKDF2_ITERATIONS = 50_000
-SERVER_VERSION = "0.7.6"
+SERVER_VERSION = "0.7.8"
 LIVENESS_TIMEOUT_SECONDS = 10.0
 PC_ALERT_CAPABILITY_WAIT_SECONDS = 1.6
+PROJECTION_RETRY_SECONDS = 0.35
+MAX_PROJECTION_SENDS = 3
 MAX_PREVIOUS_AUDIO_NONCES = 8
 CHALLENGE_TIMEOUT_SECONDS = 2.0
 MAX_DISCOVERY_OFFERS = 16
@@ -129,6 +131,29 @@ class CommitChallenge:
     observed_at: float
     challenge: str
     find_fields: dict[str, str]
+    projection_capable: bool = False
+
+
+@dataclass
+class ProjectionPacket:
+    payload: bytes
+    expected_receipt: str
+    attempts: int = 0
+    applied: bool = False
+
+
+@dataclass
+class ProjectionFlight:
+    nonce: str
+    key: bytes
+    source: tuple[str, int]
+    created: float
+    next_retry: float
+    capable: bool
+    expected_ready: str
+    chat: str
+    revision: str
+    parts: dict[str, ProjectionPacket]
 
 
 @dataclass(frozen=True)
@@ -750,6 +775,8 @@ class CompanionResponder:
         )
         self._commit_challenges: dict[tuple[str, str, int], CommitChallenge] = {}
         self._event_peers: dict[str, EventPeer] = {}
+        self._projection_peers: dict[str, ProjectionFlight] = {}
+        self._projection_lock = threading.Lock()
         self._event_lock = threading.Lock()
         self.app_presence = AppPresence()
         self._account_usage = AccountUsageReader()
@@ -824,6 +851,7 @@ class CompanionResponder:
             try:
                 self._state_wire.tick(time.monotonic())
                 self._flush_deferred_events()
+                self._retry_projections(time.monotonic())
             except (OSError, RuntimeError, ValueError) as error:
                 self._report_rejection("state transfer", str(error))
             try:
@@ -861,6 +889,9 @@ class CompanionResponder:
             return
         if kind == "REPLY":
             self._accept_reply(fields, source)
+            return
+        if kind == "PROJACK":
+            self._accept_projection_receipt(fields, source)
             return
         if kind == "EVENTACK":
             self._accept_event_ack(fields, source)
@@ -1017,8 +1048,7 @@ class CompanionResponder:
             ]
             activity_values = [value for _, value in activity_fields]
             activity_proof = make_proof(link_key, "activity-v3", *activity_values)
-            payload = encode_datagram("ACTIVITY", activity_fields + [("proof", activity_proof)])
-            self._socket.sendto(payload, source)
+            activity_payload = encode_datagram("ACTIVITY", activity_fields + [("proof", activity_proof)])
 
             technical_fields = {
                 "device": fields["device"],
@@ -1028,10 +1058,20 @@ class CompanionResponder:
             }
             technical_values = [technical_fields[name] for name in TECHNICAL_FIELDS]
             technical_proof = make_proof(link_key, "technical-v2", *technical_values)
-            payload = encode_datagram(
+            technical_payload = encode_datagram(
                 "TECH", list(zip(TECHNICAL_FIELDS, technical_values)) + [("proof", technical_proof)]
             )
-            self._socket.sendto(payload, source)
+            parts = {}
+            for part, payload, tag in (("activity", activity_payload, activity_proof),
+                                       ("tech", technical_payload, technical_proof)):
+                receipt = make_proof(link_key, "projection-ack-v1", fields["device"], fields["pc"],
+                                     fields["nonce"], part, tag)
+                parts[part] = ProjectionPacket(payload, receipt)
+            self._start_projection(challenge, activity["chat"], activity["revision"], parts)
+        else:
+            # A current handshake without activity withdraws delivery permission for the old poll.
+            with self._projection_lock:
+                self._projection_peers.pop(fields["device"], None)
         if with_events and retained.active is not None and hmac.compare_digest(link_key, retained.active):
             # The old active link remains usable during commissioning. A candidate
             # receives interactions only after COMMITTED proves durable promotion.
@@ -1073,6 +1113,105 @@ class CompanionResponder:
                 except (OSError, ValueError, RuntimeError) as error:
                     self._resets.fail_send(request.request_id, error)
                     raise
+
+    # challenge: Endpoint authenticated for this heartbeat.
+    # chat: Identity projected by both immutable payloads, including the empty sentinel.
+    # revision: Activity revision from the same locked observation as TECH.
+    # parts: Signed datagrams in ACTIVITY then TECH order, each with its expected device receipt.
+    # Raises OSError on a send error; an ambiguous send consumes one attempt.
+    def _start_projection(self, challenge: CommitChallenge, chat: str, revision: str,
+                          parts: dict[str, ProjectionPacket]) -> None:
+        device = challenge.find_fields["device"]
+        now = time.monotonic()
+        with self._projection_lock:
+            previous = self._projection_peers.get(device)
+            same_peer = (previous is not None and previous.source == challenge.source
+                         and hmac.compare_digest(previous.key, challenge.key)
+                         and 0 <= now - previous.created < LIVENESS_TIMEOUT_SECONDS)
+            if same_peer and previous.nonce == challenge.nonce:
+                return
+            ready = make_proof(challenge.key, "projection-ack-v1", device, self._state.pc_id,
+                               challenge.nonce, "ready", "-")
+            capable = challenge.projection_capable or bool(same_peer and previous.capable)
+            self._projection_peers[device] = ProjectionFlight(challenge.nonce, challenge.key, challenge.source,
+                now, now + PROJECTION_RETRY_SECONDS, capable, ready, chat, revision, parts)
+            for packet in parts.values():
+                packet.attempts += 1
+                self._socket.sendto(packet.payload, challenge.source)
+
+    # fields: Signed device receipt for one exact published packet or its opt-in capability.
+    # source: Must match the current authenticated UDP endpoint including port.
+    # Raises ValueError on stale, retired, malformed or unauthenticated receipts.
+    def _accept_projection_receipt(self, fields: dict[str, str], source: tuple[str, int]) -> None:
+        if (set(fields) != {"device", "pc", "nonce", "part", "proof"} or fields["pc"] != self._state.pc_id
+                or any(HEX_PATTERNS[name].fullmatch(fields[name]) is None
+                       for name in ("device", "pc", "nonce", "proof"))
+                or fields["part"] not in {"ready", "activity", "tech"}):
+            raise ValueError("CCP projection receipt fields are invalid")
+        device, part = fields["device"], fields["part"]
+        now = time.monotonic()
+        # UDP may reorder the optional capability ahead of COMMITTED. Retain the hint on the challenge
+        # only; it cannot authorize any outbound projection or an applied receipt before confirmation.
+        identity = (device, source[0], source[1])
+        challenge = self._commit_challenges.get(identity)
+        if (part == "ready" and challenge is not None and challenge.nonce == fields["nonce"]
+                and 0 <= now - challenge.observed_at <= CHALLENGE_TIMEOUT_SECONDS):
+            expected = make_proof(challenge.key, "projection-ack-v1", device, fields["pc"],
+                                  fields["nonce"], part, "-")
+            if not hmac.compare_digest(expected, fields["proof"]):
+                raise ValueError("CCP projection capability authentication failed")
+            self._commit_challenges[identity] = replace(challenge, projection_capable=True)
+            return
+        with self._projection_lock:
+            peer = self._projection_peers.get(device)
+            if (peer is None or source != peer.source or peer.nonce != fields["nonce"]
+                    or not 0 <= now - peer.created < LIVENESS_TIMEOUT_SECONDS):
+                raise ValueError("CCP projection receipt has no current delivery")
+            expected = peer.expected_ready if part == "ready" else peer.parts[part].expected_receipt
+            if not hmac.compare_digest(expected, fields["proof"]):
+                raise ValueError("CCP projection receipt authentication failed")
+            active = self._state.retained_keys(device).active
+            if active is None or not hmac.compare_digest(active, peer.key):
+                raise ValueError("CCP projection receipt association was retired")
+            peer.capable = True
+            if part != "ready":
+                if not peer.parts[part].attempts:
+                    raise ValueError("CCP projection receipt precedes its publication")
+                peer.parts[part].applied = True
+
+    # now: Monotonic socket-worker time; a fresh handshake supersedes the previous pair.
+    # Raises OSError on an ambiguous UDP failure after charging the attempt.
+    def _retry_projections(self, now: float) -> None:
+        with self._projection_lock:
+            for device, peer in list(self._projection_peers.items()):
+                if not 0 <= now - peer.created < LIVENESS_TIMEOUT_SECONDS:
+                    del self._projection_peers[device]
+                    continue
+                if not peer.capable or now < peer.next_retry:
+                    continue
+                due = [part for part in peer.parts.values() if not part.applied and part.attempts < MAX_PROJECTION_SENDS]
+                if not due:
+                    continue
+                active = self._state.state_active_key(device)
+                if active is None or not hmac.compare_digest(active[0], peer.key):
+                    del self._projection_peers[device]
+                    continue
+                peer.next_retry = now + PROJECTION_RETRY_SECONDS
+                for packet in due:
+                    packet.attempts += 1
+                    self._send_state_packet(packet.payload, peer.source, device, active[1])
+
+    # device: Retained identity whose latest heartbeat is being reported.
+    # Returns snapshot-owner acknowledgement only. A receipt cannot prove display scanout.
+    def projection_delivery(self, device: str) -> dict[str, Any]:
+        with self._projection_lock:
+            peer = self._projection_peers.get(device)
+            if peer is None or not 0 <= time.monotonic() - peer.created < LIVENESS_TIMEOUT_SECONDS:
+                return {"status": "unavailable"}
+            return {"status": "supported" if peer.capable else "unconfirmed",
+                    "chat": peer.chat, "revision": peer.revision,
+                    "parts": {name: {"applied": part.applied, "attempts": part.attempts}
+                              for name, part in peer.parts.items()}}
 
     # device_id: Confirmed recipient of exactly one EVENT for the current nonce.
     # supports_pc_alert: This exact nonce has authenticated the v6 capability.
@@ -2272,6 +2411,8 @@ def call_tool(service: CcpService, name: str, arguments: dict[str, Any]) -> dict
              "notifications_error": service.notifications_error,
              "app_presence": service.responder.app_presence_status(),
              "clock_setup": service.responder.clock.setup_status(),
+             "projection_delivery": {item["device_id"]: service.responder.projection_delivery(item["device_id"])
+                                     for item in devices},
              "activity": {item["device_id"]: activity for item in devices},
              "technical": {item["device_id"]: technical for item in devices}},
             f"CCP retains {len(devices)} Cody pairing record(s).",

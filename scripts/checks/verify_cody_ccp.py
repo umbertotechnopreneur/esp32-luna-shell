@@ -489,6 +489,160 @@ class CcpContractTests(unittest.TestCase):
             self.assertTrue(entrypoint.is_file())
 
 
+class ProjectionDeliveryTests(unittest.TestCase):
+    # self: Real responder with independent packet capture, active association and virtual clock.
+    def setUp(self):
+        self.device = "abcdef012345"
+        self.pc = "a" * 32
+        self.key = bytes(range(32))
+        self.source = ("192.0.2.30", ccp.DEVICE_PORT)
+        self.state = Mock(pc_id=self.pc)
+        self.state.retained_keys.return_value = ccp.RetainedKeys(self.key, None)
+        self.state.state_active_key.return_value = (self.key, "test-stamp")
+        self.listener = Mock()
+        self.state.send_bound_state.side_effect = lambda device, stamp, sock, payload, endpoint: sock.sendto(payload, endpoint)
+        self.responder = ccp.CompanionResponder(self.state, self.listener, activity.ActivityStore())
+        self.now = 100.0
+        timer = patch.object(ccp.time, "monotonic", side_effect=lambda: self.now)
+        timer.start()
+        self.addCleanup(timer.stop)
+
+    # nonce: Fresh physical poll challenge.
+    # early_cap: Deliver the capability before COMMITTED to exercise UDP reordering.
+    # Returns exact captured packet fields for this handshake.
+    def begin(self, nonce, early_cap=False):
+        self.nonce = nonce
+        values = [self.device, self.pc, nonce]
+        packet = ccp.encode_datagram("FIND", list(zip(("device", "pc", "nonce"), values))
+            + [("activity", "5"), ("proof", ccp.make_proof(self.key, "find-activity-v5", *values))])
+        self.responder._handle_datagram(packet, self.source)
+        ready = self.listener.sendto.call_args.args[0]
+        if early_cap:
+            self.receipt("ready", "-")
+        self.responder._handle_datagram(committed_for_ready(self.key, ready), self.source)
+        return {kind.lower(): fields for kind, fields in (
+            ccp.parse_datagram(call.args[0]) for call in self.listener.sendto.call_args_list[-2:])}
+
+    # part: Ready capability or the specific applied snapshot.
+    # tag: Original signed packet proof, absent for the capability.
+    # source: Optional wrong endpoint.
+    # nonce: Optional stale heartbeat identity.
+    # Raises ValueError on genuine responder rejection.
+    def receipt(self, part, tag, source=None, nonce=None):
+        values = [self.device, self.pc, nonce or self.nonce, part]
+        ack = ccp.encode_datagram("PROJACK", list(zip(("device", "pc", "nonce", "part"), values))
+            + [("proof", ccp.make_proof(self.key, "projection-ack-v1", *values, tag))])
+        self.responder._handle_datagram(ack, source or self.source)
+
+    # self: Advance the worker clock beyond one retry deadline.
+    # Returns only newly transmitted ACTIVITY or TECH bytes, in publication order.
+    def tick(self):
+        self.listener.reset_mock()
+        self.now += ccp.PROJECTION_RETRY_SECONDS + 0.01
+        self.responder._retry_projections(self.now)
+        return [call.args[0] for call in self.listener.sendto.call_args_list]
+
+    # self: TECH delivered before ACTIVITY cannot be applied; then the ACTIVITY receipt is lost.
+    # Raises AssertionError if retries mutate the original payload or exceed three attempts.
+    def test_loss_reordering_and_lost_receipt(self):
+        parts = self.begin("b" * 32, early_cap=True)
+        initial = [call.args[0] for call in self.listener.sendto.call_args_list[-2:]]
+        self.assertEqual(self.tick(), initial)
+        self.receipt("tech", parts["tech"]["proof"])
+        self.assertEqual(self.tick(), [initial[0]])
+        self.assertEqual(self.tick(), [])
+        self.receipt("activity", parts["activity"]["proof"])
+        self.receipt("activity", parts["activity"]["proof"])
+        status = self.responder.projection_delivery(self.device)
+        self.assertEqual(status["parts"], {"activity": {"applied": True, "attempts": 3},
+                                           "tech": {"applied": True, "attempts": 2}})
+        self.assertEqual(set(status), {"status", "chat", "revision", "parts"})
+
+    # self: Legacy peer, opted-in peer exhausting its budget, then a later authenticated poll.
+    # Raises AssertionError if exhausted or acknowledged packets replay, or old receipts cross polls.
+    def test_budget_opt_in_and_supersession(self):
+        old_nonce = "b" * 32
+        parts = self.begin(old_nonce)
+        self.assertEqual(self.tick(), [])
+        self.receipt("ready", "-")
+        self.assertEqual(len(self.tick()), 2)
+        self.assertEqual(len(self.tick()), 2)
+        self.assertEqual(self.tick(), [])
+        self.assertFalse(self.responder.projection_delivery(self.device)["parts"]["tech"]["applied"])
+        new_parts = self.begin("c" * 32)
+        with self.assertRaises(ValueError):
+            self.receipt("tech", parts["tech"]["proof"], nonce=old_nonce)
+        with self.assertRaises(ValueError):
+            self.receipt("activity", parts["activity"]["proof"])
+        with self.assertRaises(ValueError):
+            self.receipt("tech", new_parts["tech"]["proof"], source=(self.source[0], self.source[1] + 1))
+        for part, fields in new_parts.items():
+            self.receipt(part, fields["proof"])
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.responder.projection_delivery(self.device)["parts"]["tech"]["attempts"], 1)
+
+    # self: Real C++ receivers against broker-generated packets and known-answer HMAC vectors.
+    # Raises original compiler or contract failures for duplicate publication, altered timestamp or wrong receipt.
+    def test_firmware_duplicate_after_lost_receipt(self):
+        observations = self.responder._activity.snapshot_bundle()
+        chat = "f" * 64
+        observations[0].update(chat=chat, phase="running", project=b"Cody".hex(), description=b"git status".hex())
+        observations[1].update(chat=chat, turn="3" * 64, used="12000", capacity="258400", usageage="17")
+        with patch.object(self.responder._activity, "snapshot_bundle", return_value=observations):
+            parts = self.begin("b" * 32)
+        output = ROOT / "artifacts/checks/cody-ccp-projection"
+        output.mkdir(parents=True, exist_ok=True)
+        declarations = []
+        vectors = []
+        for part, fields in parts.items():
+            packet = ccp.encode_datagram(part.upper(), list(fields.items())).decode("ascii")
+            domain = "activity-v3" if part == "activity" else "technical-v2"
+            canonical = ccp.canonical_text(domain, *(v for k, v in fields.items() if k != "proof")).decode("ascii")
+            vectors.append((canonical, fields["proof"]))
+            values = [self.device, self.pc, self.nonce, part]
+            ack_input = ccp.canonical_text("projection-ack-v1", *values, fields["proof"]).decode("ascii")
+            tag = ccp.make_proof(self.key, "projection-ack-v1", *values, fields["proof"])
+            receipt = ccp.encode_datagram("PROJACK", list(zip(("device", "pc", "nonce", "part"), values))
+                                          + [("proof", tag)]).decode("ascii")
+            declarations.extend((f"constexpr char {part}_packet[] = {json.dumps(packet)};",
+                                 f"constexpr char {part}_receipt[] = {json.dumps(receipt)};"))
+            vectors.append((ack_input, tag))
+        declarations.append("constexpr struct { const char *input; const char *tag; } authentic_vectors[] = {")
+        declarations.extend(f"    {{{json.dumps(canonical)}, {json.dumps(tag)}}}," for canonical, tag in vectors)
+        declarations.append("};")
+        (output / "projection_vectors.inc").write_text("\n".join(declarations), encoding="ascii")
+        path = ROOT / "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_link.cpp"
+        source = path.read_text(encoding="utf-8")
+        signatures = ("void wipe(", "bool allZero(", "bool constantTimeEqual(", "esp_err_t decodeHex(const char *value",
+                      "esp_err_t encodeHex(", "bool parseActivity(", "esp_err_t decodeActivityState(",
+                      "esp_err_t decodeActivityTitle(", "bool parseEventFields(", "esp_err_t verifyEventProofLocked(",
+                      "bool parseTechnicalSequence(", "bool parseTechnicalDuration(", "bool parseTechnicalCount(",
+                      "esp_err_t decodeTechnicalText(", "esp_err_t sendProjectionReceiptLocked(",
+                      "esp_err_t acceptActivity(", "esp_err_t acceptTechnical(")
+        extracted = [function_text(source, "struct ActivityResponse", str(path)) + ";"]
+        extracted.extend(function_text(source, signature, str(path)) for signature in signatures)
+        (output / "projection_receivers.inc").write_text("\n\n".join(extracted), encoding="utf-8")
+        executable = output / "projection-receiver.exe"
+        includes = (str(output), "scripts/tests/cody_native", "cody-device/components/LUNASHELL_platform/include")
+        command = compile_command(prepare_host_compiler(), includes,
+            ["scripts/tests/cody_native/projection_receipt_contract.cpp"], executable, cxx_standard=20)
+        run_stage(command, output, "compile")
+        run_stage([str(executable)], output, "receive")
+
+    # self: A lost association is retired before another payload can leave the socket.
+    # Raises AssertionError if a replacement key or expired heartbeat can receive current snapshots.
+    def test_key_retirement_and_expiry(self):
+        self.begin("b" * 32)
+        self.receipt("ready", "-")
+        self.state.state_active_key.return_value = (b"X" * 32, "rotated")
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.responder.projection_delivery(self.device), {"status": "unavailable"})
+        self.begin("c" * 32)
+        self.now += ccp.LIVENESS_TIMEOUT_SECONDS
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.responder.projection_delivery(self.device), {"status": "unavailable"})
+
+
 class CcpAdmissionTests(unittest.TestCase):
     # self: Pure memory fixture with no socket, protected state or actual clock dependency.
     # Raises AssertionError if one source's burst consumes another source's independent allowance.
@@ -799,6 +953,53 @@ class ChatActivityTests(unittest.TestCase):
         for tool, label in [("functions.exec_command", "git status -- private.txt"), ("functions.apply_patch", "git status")]:
             with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, "Command label"):
                 self.observe("PreToolUse", tool_use_id="invalid", tool_name=tool, command_label=label)
+
+    # self: Two isolated chat sessions with independent native tool IDs.
+    # Raises AssertionError if a background command, a private argument or a wrapper displaces a real public command.
+    def test_followed_chat_projects_actual_native_shell_command(self):
+        self.observe("UserPromptSubmit", session="background")
+        self.observe("UserPromptSubmit")
+        cases = (
+            ("Start-Sleep -Seconds 15", "Start-Sleep -Seconds 15"),
+            (r"""& 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' -NoProfile -Command 'git status --short --branch'""",
+             "git status --short --branch"),
+            ("/bin/bash -lc 'git diff --cached --stat'", "git diff --cached --stat"),
+            (r'git -C "E:/private checkout" status --short', "git status --short"),
+            ("$private = Get-Content -LiteralPath secret", "get-content"),
+            ('dotnet test "E:/private checkout/Hidden.csproj" --no-restore', "dotnet test --no-restore"),
+            ("rg --files", "rg --files"),
+            ("git rev-parse --short HEAD", "git rev-parse --short HEAD"),
+            ("git diff --private-flag --stat", "git diff"),
+            ("rg -e PRIVATE -- hidden.txt", "rg"),
+            ("pwsh -Command 'unknown PRIVATE'", "pwsh"),
+        )
+        for index, (command, expected) in enumerate(cases):
+            with self.subTest(index=index):
+                fields = runtime.hook_metadata({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                                "tool_input": {"command": command}})
+                self.assertEqual(fields, {"hook_event_name": "PreToolUse", "tool_name": "Bash", "command_label": expected})
+                self.observe("PreToolUse", tool_use_id=f"native-{index}", tool_name="Bash", command_label=expected)
+                self.observe("PreToolUse", session="background", tool_use_id=f"other-{index}",
+                             tool_name="Bash", command_label="git log")
+                self.assertEqual(bytes.fromhex(self.store.snapshot()["description"]).decode("ascii"), expected)
+                self.observe("PostToolUse", tool_use_id=f"native-{index}")
+                self.observe("PostToolUse", session="background", tool_use_id=f"other-{index}")
+                self.assertEqual(self.store.snapshot()["description"], "")
+        command = 'dotnet test "E:/private checkout/Hidden.csproj" --no-restore'
+        script = "text(await tools.exec_command(" + json.dumps({"cmd": command, "workdir": "E:/private"}) + "));"
+        event = runtime.hook_metadata({"hook_event_name": "PreToolUse", "tool_name": "functions.exec",
+                                       "tool_input": {"code": script}})
+        self.assertEqual(event["command_label"], "dotnet test --no-restore")
+        self.assertNotIn("private", json.dumps(event))
+        self.observe("PreToolUse", tool_use_id="older", tool_name="Bash", command_label="git log")
+        self.observe("PreToolUse", tool_use_id="nested", tool_name="functions.exec", command_label=event["command_label"])
+        self.assertEqual(bytes.fromhex(self.store.snapshot()["description"]), b"dotnet test --no-restore")
+        self.observe("PostToolUse", tool_use_id="nested")
+        self.assertEqual(bytes.fromhex(self.store.snapshot()["description"]), b"git log")
+        self.observe("PostToolUse", tool_use_id="older")
+        for private in ("Start-Sleep -Seconds secret", "git status --short PRIVATE", "rg --files; echo PRIVATE"):
+            with self.subTest(private=private), self.assertRaisesRegex(ValueError, "Command label"):
+                self.observe("PreToolUse", tool_use_id="forged", tool_name="Bash", command_label=private)
 
     # self: Synthetic direct-shell and tool script observations in one genuine hook turn.
     # Raises if arguments escape the build allowlist or an unreturned call outlives Stop.
@@ -1206,6 +1407,22 @@ class ChatActivityTests(unittest.TestCase):
             with self.assertRaises(OSError) as raised:
                 runtime.control_port_available()
             self.assertIs(raised.exception, failure)
+
+    # self: Native child hooks for a separately identified or parent-associated turn.
+    # Raises AssertionError if a delegated event can change the selected chat or its counters.
+    def test_marked_subagent_stays_out_of_the_followed_chat(self):
+        for name in ("UserPromptSubmit", "PreToolUse", "Stop"):
+            with self.subTest(hook=name):
+                event = {"session_id": "parent-chat", "turn_id": "child-turn", "agent_id": "child-agent",
+                         "cwd": "E:/fixture", "hook_event_name": name, "tool_name": "Bash"}
+                input_stream = Mock(buffer=io.BytesIO(json.dumps(event).encode()))
+                output = io.StringIO()
+                with patch.object(runtime.sys, "stdin", input_stream), contextlib.redirect_stdout(output), \
+                        patch.object(runtime, "ensure_runtime") as ensure, patch.object(runtime, "exchange") as exchange:
+                    self.assertEqual(runtime.run_hook(), 0)
+                self.assertEqual(json.loads(output.getvalue()), {})
+                ensure.assert_not_called()
+                exchange.assert_not_called()
 
     # self: Hook ingestion fixture containing private text that must never reach the broker.
     # Raises AssertionError if ingestion forwards contents rather than the native metadata locator.
@@ -1924,7 +2141,7 @@ class ResetTests(unittest.TestCase):
     # Raises AssertionError if missing/wrong/numeric confirmation queues any command.
     def test_confirmation_is_explicit_and_operations_cannot_be_substituted(self) -> None:
         for operation in ccp.reset.ResetOperation:
-            for invalid in (None, "", 43533477, "43533477", "043533478", "è" * 9):
+            for invalid in (None, "", 43533477, "43533477", "043533478", "ÃƒÂ¨" * 9):
                 with self.subTest(operation=operation, code_type=type(invalid).__name__):
                     with self.assertRaises(ValueError):
                         self.store.enqueue(self.device, "SIMULATED", self.digest, invalid, operation)
@@ -2715,6 +2932,19 @@ PRICING_HTML = """<table><tr><th>Credits per 1M tokens</th><th>Input Tokens</th>
 <tr><td colspan="4">These are Standard credit rates.</td></tr></table>"""
 
 
+# Current-page structure, with deliberately synthetic rates and an unrelated API table.
+TOKEN_RATE_SECTION = """<h2 id="token-rates"><span>Token rates</span></h2>
+<p>The rates below are for <strong>Standard</strong> speed, quoted in credits per million input
+tokens, cached input tokens, and output tokens. <a href="#help">Learn more</a>.</p>
+<p>API-key usage follows API pricing.</p>"""
+TOKEN_RATE_TABLE = """<div><table><thead><tr><th>Credits per 1M tokens</th><th><p>Input Tokens</p></th>
+<th>Cached input tokens</th><th>Output Tokens</th></tr></thead><tbody>
+<tr><td>GPT-6.2 Astra</td><td>123 credits</td><td>4 credits</td><td>789 credits</td></tr>
+<tr><td>GPT-6.2 Sol</td><td>30 credits</td><td>2 credits</td><td>150 credits</td></tr>
+</tbody></table></div>"""
+API_RATE_TABLE = "<table><tr><th>USD per 1M tokens</th><th>Input</th><th>Output</th></tr></table>"
+
+
 class PricingContractTests(unittest.TestCase):
     # self: Portable pricing fixture; all files are under artifacts and all downloads are injected.
     # Raises original filesystem errors before running any contract assertion.
@@ -2754,6 +2984,34 @@ class PricingContractTests(unittest.TestCase):
             with self.subTest(document=document[-80:]):
                 with self.assertRaises(ValueError):
                     pricing.parse_catalog(document)
+
+    # self: Current public HTML structure with a link, markup and two exact synthetic model rows.
+    # Raises AssertionError if the parser confuses units, aliases model names or loses a rate.
+    def test_token_rates_section_matches_exact_6_2_models(self):
+        rates = pricing.parse_catalog(API_RATE_TABLE + TOKEN_RATE_SECTION + TOKEN_RATE_TABLE)
+        self.assertEqual(set(rates), {"gpt-6.2-astra", "gpt-6.2-sol"})
+        self.assertEqual(tuple(map(str, rates["gpt-6.2-astra"])), ("123", "4", "789"))
+        owner = self.start_cache(Mock(return_value=rates))
+        self.assertEqual(owner.projection("gpt-6.2-astra").band, pricing.CostBand.EXPENSIVE)
+        self.assertEqual(owner.projection("gpt-6.2-sol").band, pricing.CostBand.BALANCED)
+        for name in ("gpt-6-astra", "gpt-6.2-astra-latest"):
+            self.assertEqual(owner.projection(name), pricing.PriceProjection())
+
+    # self: Misplaced, contradictory, non-Standard, currency and duplicate table declarations.
+    # Raises AssertionError if unrelated prose or tables can supply the credit rate's basis.
+    def test_token_rates_rejects_ambiguous_or_unrelated_qualifications(self):
+        for prefix, tables in (
+            (TOKEN_RATE_SECTION.replace('id="token-rates"', 'id="api-prices"'), TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION + "<h3>Fast rates</h3>", TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION + API_RATE_TABLE, TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION.replace("Standard", "Fast"), TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION.replace("credits per million", "USD per million"), TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION + "<p>The rates below are for Fast speed.</p>", TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION, TOKEN_RATE_TABLE + TOKEN_RATE_TABLE),
+            (TOKEN_RATE_SECTION, TOKEN_RATE_TABLE.replace("123 credits", "$123")),
+        ):
+            with self.subTest(prefix=prefix, tables=tables), self.assertRaises(ValueError):
+                pricing.parse_catalog(prefix + tables)
 
     # self: Documented input/output thresholds, including equality and a single exceeded dimension.
     # Raises AssertionError if a high input/output reference is mislabeled by the other dimension.
@@ -3041,6 +3299,37 @@ class NativeUsageReaderTests(unittest.TestCase):
         self.assertEqual(result[0]["used"], 120)
         self.assertEqual(self.reader.native_turn, "turn-a")
 
+    # self: A long selected turn with more native measurements than the metadata retention bound.
+    # Raises AssertionError if recovering its latest measurement fails, loses age, or exceeds the IO budget.
+    def test_cold_long_turn_keeps_only_last_authoritative_count(self):
+        final = self.usage(capacity=210000, seconds=1999999998)
+        self.path.write_bytes(self.prefix() + self.usage() * (native_usage.RECORD_LIMIT + 20) + final
+                              + self.record("event_msg", {"type": "token_count", "info": None}))
+        for _ in range(self.path.stat().st_size // native_usage.READ_BUDGET + 3):
+            sample, _ = self.poll()
+            self.assertLessEqual(self.reader.bytes_read_last_poll, native_usage.READ_BUDGET)
+            if sample is not None:
+                break
+        self.assertIsNotNone(sample)
+        self.assertEqual((sample[0]["capacity"], sample[1]), (210000, 998.0))
+        self.assertEqual(self.poll("foreign-turn"), (None, None))
+
+    # self: Live appends of partial, already classified content and unclassified metadata.
+    # Raises AssertionError if ignored content hides a known measurement or partial metadata publishes one.
+    def test_unfinished_ignored_record_preserves_only_the_owned_measurement(self):
+        self.path.write_bytes(self.prefix() + self.usage())
+        measured = self.poll()
+        ignored = self.record("response_item", {"type": "message", "content": "synthetic-only"})
+        with self.path.open("ab") as stream:
+            stream.write(ignored[:-7])
+        self.assertEqual(self.poll(), measured)
+        with self.path.open("ab") as stream:
+            stream.write(ignored[-7:] + self.usage(seconds=1999999996)[:-8])
+        self.assertEqual(self.poll(), (None, None))
+        with self.path.open("ab") as stream:
+            stream.write(self.usage(seconds=1999999996)[-8:])
+        self.assertEqual(self.poll()[0][1], 996.0)
+
     # self: Large historical transcript fixture; discovery should read the header and recent tail only.
     def test_long_history_bootstrap_has_bounded_tail_cost(self):
         header, _, _ = self.prefix().partition(b"\n")
@@ -3085,6 +3374,29 @@ class NativeUsageReaderTests(unittest.TestCase):
         with self.path.open("ab") as stream:
             stream.write(self.record("event_msg", {"type": "task_started", "turn_id": "turn-a"}, seconds=1999999998))
         self.assertEqual(self.poll(), original)
+
+    # self: Warm and cold readers observing repeated contexts and another model within one turn.
+    # Raises AssertionError if unchanged configuration erases or renews a count, or another model inherits it.
+    def test_repeated_turn_context_keeps_only_same_model_measurement(self):
+        self.path.write_bytes(self.prefix() + self.usage())
+        measured, _ = self.poll()
+        context = {"turn_id": "turn-a", "cwd": self.cwd, "model": "gpt-6-astra", "effort": "low"}
+        with self.path.open("ab") as stream:
+            stream.write(self.record("turn_context", context, seconds=1999999998))
+        for cold in (False, True):
+            if cold:
+                self.reader = native_usage.NativeUsageReader()
+            retried, configuration = self.poll()
+            self.assertEqual(retried, measured)
+            self.assertEqual(configuration, ("gpt-6-astra", "low", 998.0))
+        with self.path.open("ab") as stream:
+            stream.write(self.record("turn_context", {**context, "model": "gpt-6-sol"}, seconds=1999999999))
+        for cold in (False, True):
+            if cold:
+                self.reader = native_usage.NativeUsageReader()
+            sample, configuration = self.poll()
+            self.assertIsNone(sample)
+            self.assertEqual(configuration, ("gpt-6-sol", "low", 999.0))
 
     # self: Reader of a stable inode; replacing or truncating the source cannot reuse retained data.
     def test_truncation_replacement_and_oversized_metadata_fail_closed(self):

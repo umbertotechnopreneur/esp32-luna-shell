@@ -118,6 +118,20 @@ def run():
     stale_context = render_live_page(None, "W03", dict(finished, compaction_age_ms=120000))
     footer = (73, 350, 393, 390)
     assert context.crop(footer).tobytes() != stale_context.crop(footer).tobytes(), "Fresh compaction rendered as stale"
+    # A selected chat can wait for its first count; an aged count retains the
+    # exact numeric rows with a distinct caption and muted headline.
+    measured = dict(finished, compaction="none")
+    fresh_window = render_live_page(None, "W03", measured)
+    aged_window = render_live_page(None, "W03", dict(measured, usage_age_ms=120000))
+    pending_window = render_live_page(None, "W03", dict(measured, context_used=None,
+        context_capacity=None, cumulative_tokens=None, usage_age_ms=None))
+    offline_window = render_live_page(None, "W03", dict(measured, available=False, connected=False))
+    numbers = (73, 268, 393, 327)
+    caption = (73, 150, 393, 177)
+    assert fresh_window.crop(numbers).tobytes() == aged_window.crop(numbers).tobytes(), "Aging lost exact counters"
+    assert aged_window.crop(numbers).tobytes() != pending_window.crop(numbers).tobytes(), "Missing counters became numeric"
+    assert aged_window.crop(caption).tobytes() != fresh_window.crop(caption).tobytes(), "Aged context looked current"
+    assert pending_window.crop((73, 195, 393, 239)).tobytes() != offline_window.crop((73, 195, 393, 239)).tobytes(), "Pending and disconnected look identical"
     capture("09-tools-after-stop-without-tool-end", "C05", finished)
     expired = age_live_observation(compacting, 121000, compacting["utc_epoch"] + 121)
     capture("10-expired-activity", "C08", expired)

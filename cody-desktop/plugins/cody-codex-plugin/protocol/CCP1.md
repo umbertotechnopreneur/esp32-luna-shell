@@ -280,11 +280,11 @@ and the seven complete days before it. If a request goes unanswered, Cody tries
 ALLOWANCECAP2 and then ALLOWANCECAP on successive authenticated heartbeats. A
 legacy response is followed by a fresh ALLOWANCECAP3 probe.
 
-Voucher-expiry support is a separate signed `CCP1|VOUCHERCAP|device=<12hex>|pc=<32hex>|nonce=<32hex>|allowance=4|proof=<64hex>` capability, with HMAC input `allowance-cap-v1|<device>|<pc>|<nonce>|4`, alongside normal ALLOWANCECAP3. Only this capability receives `CCP1|VOUCHERS|device=<12hex>|pc=<32hex>|nonce=<32hex>|series=<16hex or ->|available=<uint32 or ->|expiries=<CSV or none or ->|age=<ms or ->|proof=<64hex>`, signed as `vouchers-v1|<device>|<pc>|<nonce>|<series>|<available>|<expiries>|<age>`; it receives no account summary or weekly allowance in that response. The same live authenticated physical peer, endpoint, key and nonce are required; old peers ignore the new message. The 512-byte envelope carries at most eight expiries for uniquely identified, explicitly available upstream credits, sorted earliest dated first then explicit no-expiry entries. Dates are Unix seconds in 1–4294967295; `0` means an explicit upstream null expiry, `none` a known empty available list, and `-` unavailable details, including null credits or missing/malformed dates. `available` preserves the independent upstream count because the detail list may be capped. A nonzero opaque `series` identifies the owning account generation; count and details are independently optional, with series and age present whenever either is known, otherwise all four are `-`. These observations remain live only, use the original rate-limit receipt for age, expire after 90 seconds, and reuse the existing account reader without another remote read.
+Voucher-expiry support is a separate signed `CCP1|VOUCHERCAP|device=<12hex>|pc=<32hex>|nonce=<32hex>|allowance=4|proof=<64hex>` capability, with HMAC input `allowance-cap-v1|<device>|<pc>|<nonce>|4`, alongside normal ALLOWANCECAP3. Only this capability receives `CCP1|VOUCHERS|device=<12hex>|pc=<32hex>|nonce=<32hex>|series=<16hex or ->|available=<uint32 or ->|expiries=<CSV or none or ->|age=<ms or ->|proof=<64hex>`, signed as `vouchers-v1|<device>|<pc>|<nonce>|<series>|<available>|<expiries>|<age>`; it receives no account summary or weekly allowance in that response. The same live authenticated physical peer, endpoint, key and nonce are required; old peers ignore the new message. The 512-byte envelope carries at most eight expiries for uniquely identified, explicitly available upstream credits, sorted earliest dated first then explicit no-expiry entries. Dates are Unix seconds in 1â€“4294967295; `0` means an explicit upstream null expiry, `none` a known empty available list, and `-` unavailable details, including null credits or missing/malformed dates. `available` preserves the independent upstream count because the detail list may be capped. A nonzero opaque `series` identifies the owning account generation; count and details are independently optional, with series and age present whenever either is known, otherwise all four are `-`. These observations remain live only, use the original rate-limit receipt for age, expire after 90 seconds, and reuse the existing account reader without another remote read.
 
 ALLOWANCE contains only the verified `codex` 10,080-minute window.
-Reset instants are Unix seconds in 1–253402300799, and remaining values are
-0–10000 basis points. An unavailable weekly window uses `-` for all three
+Reset instants are Unix seconds in 1â€“253402300799, and remaining values are
+0â€“10000 basis points. An unavailable weekly window uses `-` for all three
 fields. Account summaries independently use `-` for each unavailable field. The short
 window fields are all present or all absent, with a duration below 10,080
 minutes. `anchor` and `days` appear together. The Unix-day anchor identifies the
@@ -347,7 +347,11 @@ C08 shows Cody with the current observed phase. C07 shows the activity detail.
 C05 counts the observed open tools and shows the most recent labels first.
 Known tool identities select native glyphs for Google Drive, GitHub and image
 tools. A recognized shell invocation can show its command and a known subcommand,
-such as `git status`. The public relative `device.ps1 build` invocation may also
+such as `git status`. Activity can also show bounded public options for recognized
+invocations such as `git status --short --branch` and `dotnet test --no-restore`.
+The projection omits private checkout and project paths. It recognizes a shell
+launcher with a single literal command and a simple PowerShell cmdlet assignment.
+The public relative `device.ps1 build` invocation may also
 carry its exact approved option values in the existing activity description.
 Other arguments and command output stay on the PC. The local telemetry includes
 the observed compaction state, sequence and age, and the elapsed turn time
@@ -599,8 +603,8 @@ unacknowledged terminal results retain ownership. Selection failure is admitted
 only against the exact FIND nonce that carried the requested selection; an older
 in-flight reply cannot cancel newer navigation. EVENT/REPLY acknowledgement formats are unchanged.
 
-The current FIND nonce admits at most one ACTIVITY snapshot; old polls, duplicate
-replies and altered metadata are rejected. Printable ASCII text is hex encoded:
+The current FIND nonce admits one ACTIVITY publication. An authenticated duplicate can
+repeat its receipt. The receiver rejects old polls and altered metadata. Printable ASCII text is hex encoded:
 `project` and `branch` admit at most 64 characters, `description` at most 192.
 `-` means no description or unavailable branch. A description is admitted only
 for actual `working`, `editing` or `running` phases. No-chat snapshots use
@@ -632,7 +636,7 @@ Hooks retain only event/session/turn/tool identities, cwd, bounded checkout
 metadata, reported model and genuine compaction trigger through the
 DPAPI-authenticated loopback owner. Prompts, raw tool arguments and responses
 stay on the PC. The bounded display projection may retain the approved public
-Cody build line for the active call. Only the latest genuinely
+command forms for the active call. Only the latest genuinely
 emitted UserPromptSubmit follows a chat; background events cannot switch it.
 SessionStart registers metadata only. Broker restart waits for a new real prompt;
 LAN recovery alone retains context. Active phases expire after 120 seconds
@@ -696,15 +700,39 @@ cause rather than truncated. Milliseconds are canonical unsigned decimal
 0..4294967295 with no leading zeroes; `-` means unavailable. A missing model
 requires missing modelage and vice versa.
 
-The receiver admits one TECH per current FIND challenge only after READY and
-the matching ACTIVITY have been accepted. Chat and revision must exactly match
-that ACTIVITY. TECH and ACTIVITY have independent consumed-nonce flags. TECH
-before ACTIVITY, repeated TECH, old challenges, mismatched peers and invalid
-proofs are rejected; the next FIND supplies a new coherent snapshot. No TECH ACK
-or staged merge with an older activity is used. On pairing replacement, the
-technical projection is cleared. Disconnect invalidates transport freshness;
-historical metadata may remain visible only with explicit stale/unavailable
-status. Transport freshness expires after eight seconds.
+The receiver publishes one TECH per current FIND after READY and the matching
+ACTIVITY. Both halves must carry the same chat and revision. A TECH arriving
+first remains unacknowledged. Each matching authenticated duplicate repeats the
+receipt while preserving the original publication timestamp. Pairing replacement
+clears the technical projection. Disconnect invalidates transport freshness.
+Transport freshness expires after eight seconds.
+
+### Optional snapshot delivery receipts
+
+After COMMITTED, Cody sends `part=ready` to advertise support. It sends a receipt
+for each snapshot after the corresponding DeviceSnapshotService publication succeeds.
+
+```text
+CCP1|PROJACK|device=<12hex>|pc=<32hex>|nonce=<32hex>|part=<ready|activity|tech>|proof=<64hex>
+HMAC input: projection-ack-v1|<device>|<pc>|<nonce>|<part>|<original packet proof or ->
+```
+
+The ready receipt uses `-` as the last HMAC field. The activity and tech receipts
+bind the exact original packet proof, including the signed measurement ages and
+the followed chat. The broker verifies the current peer, port, nonce and active
+association. A ready receipt reordered before COMMITTED can mark the matching
+challenge as capable. Only COMMITTED authorizes snapshot transmission.
+
+For a capable peer, the broker retries each outstanding packet after 350 ms,
+up to three sends in total for that heartbeat. The bytes and proof stay identical.
+A new authenticated heartbeat replaces the pending pair and begins a fresh
+measurement of ages. A peer without receipt support still receives its usual
+single publication. The ready capability and snapshot receipts are optional
+standalone datagrams that an older broker can ignore.
+
+`ccp_connection_status.projection_delivery` reports the chat, revision, per-part
+attempt count and whether Cody confirmed application. Verifying the pixels drawn
+by the current screen requires a separate observation of the display.
 
 A zero chat requires zero turn, missing model and source ages, missing duration,
 and `compaction=none|compactseq=0000000000000000|compactage=-`. A known idle chat
@@ -1312,7 +1340,7 @@ This is a visual preview, never a synthetic hardware observation or Codex state.
 
 ---
 
-**VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+**VibeWare** Â· Created by Umberto Giacobbi Â· [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) Â· [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `CCP1.md`<br>
 > **Full path** `E:\Cody\worktrees\live-audio\cody-desktop\plugins\cody-codex-plugin\protocol\CCP1.md`<br>

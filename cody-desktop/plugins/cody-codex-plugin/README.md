@@ -11,7 +11,7 @@ uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
 for authenticated vNext state synchronization. Pairing requires local Wi-Fi
 and IP connectivity.
 
-CCP **0.7.6** includes voice conversations and the local Studio telemetry reader and handles native tool records
+CCP **0.7.8** includes voice conversations and the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
 so a newly installed client can read the broker owned by an already open Codex chat.
 The installed plugin owns the local connection between Codex and Cody.
@@ -522,8 +522,15 @@ their complete readable server/method spelling with underscores replaced by
 spaces. An overlong label explicitly reports the display limit. The hook
 supplies the tool ID and uses it to correlate starts and completions. A
 `functions.exec` wrapper has a shell label only when it contains one admitted
-literal shell call. The public Cody build form may show its approved option
-values. Other recognized commands use a fixed executable and verb label.
+literal shell call. Cody shows the public switches it recognizes, for example
+`git status --short --branch` or `dotnet test --no-restore`. Private paths,
+expressions and arbitrary argument values stay on the PC.
+
+A device with projection receipts confirms activity and technical data separately
+after publication to its snapshot service. The broker sends each packet at most
+three times per authenticated exchange. A repeated packet keeps the original
+observation time. On the Context page, an older coherent token count is marked
+as the last measurement. A newly selected chat waits for its own token count.
 
 One hidden broker serves the PC's chats. MCP clients renew independent leases;
 closing one chat does not stop the others. Transport retries wait 1, 3, 10 and

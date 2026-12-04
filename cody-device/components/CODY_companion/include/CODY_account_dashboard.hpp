@@ -59,7 +59,7 @@ struct AccountDashboardPresentation {
         uint16_t top_color = 0;
         uint16_t bottom_color = 0;
     };
-    enum class SourceState : uint8_t { Current, Saved, Unavailable, Stale, Elapsed, Invalid, OverLimit };
+    enum class SourceState : uint8_t { Current, Saved, Unavailable, Stale, Elapsed, Invalid, OverLimit, Pending, Disconnected };
 
     std::array<Caption, 20> captions{};
     // Credits uses two title marks, one divider, eight ticket strokes and two scroll marks.
