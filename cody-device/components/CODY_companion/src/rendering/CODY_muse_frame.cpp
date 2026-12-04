@@ -143,8 +143,6 @@ void apply_character_theme(PixelAvatarFrame &frame, uint8_t theme_id)
     apply(MUSE_PX_HEART, theme.accent_rgb);
 }
 
-}  // namespace
-
 // frame: Caller-owned output, independent of the display transfer buffer.
 // input: Pose, active/pose/reaction clocks, and optional audio energy.
 // Exception: Returns the specific rejected input without advancing the renderer.
