@@ -328,10 +328,19 @@ if __name__ == "__main__":
         for selected in ("ask", "live"):
             command = [sys.executable, "-B", str(Path(__file__).resolve()), "--installed-openai", str(installed_plugin), selected]
             try:
-                result = subprocess.run(command, timeout=160, check=False,
+                result = subprocess.run(command, timeout=160, check=False, capture_output=True,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 if result.returncode:
+                    sys.stderr.buffer.write(result.stderr)
                     failures.append(f"{selected} exit {result.returncode}")
+                    continue
+                prefix = f"Installed Cody {manifest['version']} {selected}: "
+                receipt = next((line for line in result.stdout.decode(errors="replace").splitlines()
+                                if line.startswith(prefix)), None)
+                if receipt is None:
+                    failures.append(f"{selected} returned no mixer receipt")
+                else:
+                    print(receipt, flush=True)
             except (OSError, subprocess.TimeoutExpired) as error:
                 failures.append(f"{selected} {type(error).__name__}")
         if failures:
