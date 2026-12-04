@@ -1,6 +1,7 @@
 #include "CODY_text_entry.hpp"
 #include "CODY_theme_generated.hpp"
 #include "CODY_typography.hpp"
+#include "CODY_ui_components.hpp"
 #include "CODY_ui_navigation.hpp"
 
 #include <algorithm>
@@ -191,25 +192,13 @@ TextEntryResult activate(TextEntry &entry, uint8_t key)
     return TextEntryResult::Changed;
 }
 
-struct Palette {
-    uint16_t top, bottom, lip, border;
-};
-constexpr Palette kLetter{Theme::keyboard_key_top, Theme::keyboard_key_bottom,
-    Theme::keyboard_key_lip, Theme::keyboard_key_border};
-constexpr Palette kNavigation{Theme::keyboard_nav_top, Theme::keyboard_nav_bottom,
-    Theme::keyboard_nav_lip, Theme::keyboard_nav_border};
-constexpr Palette kPeach{Theme::keyboard_peach_top, Theme::keyboard_peach_bottom,
-    Theme::keyboard_peach_lip, Theme::keyboard_peach_border};
-constexpr Palette kConnect{Theme::keyboard_connect_top, Theme::keyboard_connect_bottom,
-    Theme::keyboard_connect_lip, Theme::keyboard_connect_border};
-
-// key: Visible control whose semantic role selects its colors.
-// Exception: None. The returned palette is immutable.
-const Palette &palette(uint8_t key)
+// key: Visible control whose semantic role selects the shared key material.
+UI::ButtonTone key_tone(uint8_t key)
 {
-    if (key == Delete) return kPeach;
-    if (key == Submit) return kConnect;
-    return key >= Page ? kNavigation : kLetter;
+    using UI::ButtonTone;
+    if (key == Delete) return ButtonTone::Attention;
+    if (key == Submit) return ButtonTone::Positive;
+    return key >= Page ? ButtonTone::Secondary : ButtonTone::Primary;
 }
 
 // font: Immutable native typeface.
@@ -336,18 +325,12 @@ esp_err_t draw_key(const TextEntryView &view, uint8_t key, CODY2D::Surface strip
             Theme::surface_canvas);
     }
     const bool active = key == view.active_mode_key;
-    const auto &colors = active ? kLetter : palette(key);
     CODY2D::CapsuleControl control{bounds};
     control.corner_radius = radius(key);
-    control.top_color = control.bottom_color = control.border_color = colors.lip;
-    auto error = CODY2D::draw_capsule_rows(control, strip, row, column);
-    if (error != ESP_OK) return error;
-    control.bounds.height -= 4;
-    control.top_color = colors.top;
-    control.bottom_color = colors.bottom;
-    control.border_color = active ? Theme::keyboard_key_lip : colors.border;
     control.caption = view.captions[key];
-    error = CODY2D::draw_capsule_rows(control, strip, row, column);
+    UI::style_raised_button(control, active ? UI::ButtonTone::Primary : key_tone(key));
+    if (active) control.border_color = control.lip_color;
+    auto error = CODY2D::draw_capsule_rows(control, strip, row, column);
     if (error == ESP_OK && key == Delete) error = draw_delete(strip, row, column);
     return error;
 }

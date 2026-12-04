@@ -52,10 +52,11 @@ enum class CodyNowPose : uint8_t { Calm, Thinking, Typing, Compacting, Refreshed
 struct CodyNowView {
     ChatTitleView chat_title{};
     PixelAvatarFrame portrait{};
-    std::array<CODY2D::TextLine, 3> lines{};
+    CODY2D::TextLine status_line{};
+    CODY2D::TextLine details_line{};
+    ChatCaptionView<sizeof(LUNASHELL::CodexActivitySnapshot::description)> action{};
+    CODY2D::Rect action_bounds{};
     char status[40]{};
-    char action[sizeof(LUNASHELL::CodexActivitySnapshot::description)]{};
-    char short_action[64]{};
     CodyNowImageBatch images{};
     uint32_t revision = 0;
     uint32_t animation_frame = 0;

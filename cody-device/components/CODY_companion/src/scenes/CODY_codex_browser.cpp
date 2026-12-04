@@ -12,7 +12,6 @@
 
 #include "LUNASHELL_device_snapshot.hpp"
 #include "CODY_flat_menu.hpp"
-#include "CODY_menu_portrait.hpp"
 #include "CODY_page_marks.hpp"
 #include "CODY_screen_content.hpp"
 #include "CODY_screen_resources.hpp"
@@ -624,6 +623,9 @@ esp_err_t add_button(CodexBrowser &browser, uint8_t index, CODY2D::Rect bounds,
     auto &control = browser.controls[index];
     control.bounds = bounds;
     browser.actions[index] = action;
+    control.corner_radius = bounds.height / 2U;
+    const auto tone = action.action == Action::Resume ? UI::ButtonTone::Positive : UI::ButtonTone::Primary;
+    UI::style_raised_button(control, tone);
     const auto &font = SceneData::body_font;
     const CODY2D::TextSpan span{caption, static_cast<uint16_t>(std::strlen(caption))};
     uint32_t width = 0;
@@ -637,14 +639,13 @@ esp_err_t add_button(CodexBrowser &browser, uint8_t index, CODY2D::Rect bounds,
     const auto top = static_cast<uint16_t>(bounds.y + (bounds.height - content_height) / 2U);
     if (icon != Icon::None) {
         control.icon = icon;
-        control.icon_color = kCyan;
         control.icon_center = {static_cast<int16_t>(bounds.x + bounds.width / 2U),
             static_cast<int16_t>(top + kFooterIconSize / 2U)};
     }
     return CODY2D::prepare_text_line(font, span, {
         static_cast<int16_t>(bounds.x + (bounds.width - width) / 2U),
         static_cast<int16_t>(top + (icon == Icon::None ? 0U : kFooterIconSize + kFooterIconGap))},
-        kWhite, control.caption);
+        UI::raised_button_ink(tone), control.caption);
 }
 
 // browser: Captured page from one canonical generation.
@@ -690,11 +691,13 @@ esp_err_t prepare_layout(CodexBrowser &browser)
     } else if (browser.route == Route::PendingQuestions) {
         // Canonical previews are read-only; Notifications opens the signed detail.
         error = add_button(browser, 3, {113, 350, 240, 42}, {Action::Events}, ScreenText::kNotifications);
-        if (error == ESP_OK && browser.navigation_pulse) browser.controls[3].caption.color = kCyan;
+        if (error == ESP_OK && browser.navigation_pulse)
+            UI::style_raised_button(browser.controls[3], UI::ButtonTone::Positive);
     } else if (browser.route == Route::Turns) {
         // This opens the PC-followed chat, which can differ from the local bookmark.
         error = add_button(browser, 3, {113, 350, 240, 42}, {Action::CurrentTurn}, "PC chat activity");
-        if (error == ESP_OK && browser.navigation_pulse) browser.controls[3].caption.color = kCyan;
+        if (error == ESP_OK && browser.navigation_pulse)
+            UI::style_raised_button(browser.controls[3], UI::ButtonTone::Positive);
     } else if ((page.previous || page.next.after != 0) &&
                (page.known_page_count == 0 || page.known_page_count > 16)) {
         // Only a cursor is known; invite paging without presenting a made-up total.
@@ -721,10 +724,6 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t row, uint
     auto error = FlatMenu::draw(browser.controls.data(), browser.controls.size(), browser.page.count,
         strip, row, column);
     if (error != ESP_OK) return error;
-    if (browser.route == Route::Hub) {
-        error = draw_menu_portrait_rows(menu_portrait_bounds(browser.lines[0].line.text), strip, row, column);
-        if (error != ESP_OK) return error;
-    }
     for (uint8_t index = 0; index < browser.line_count; ++index) {
         const auto &line = browser.lines[index].line;
         if (index == 1 && browser.page.note[0] != '\0') {
@@ -778,8 +777,7 @@ esp_err_t attach_browser_content(CodexBrowser &browser, SceneContent &content)
 {
     ScreenHeader header{};
     header.title = browser.lines[0].line.text;
-    constexpr CODY2D::Rect list_title{73, 89, 320, 44};
-    header.title_bounds = browser.route == Route::Hub ? menu_portrait_heading_bounds(header.title) : list_title;
+    header.title_bounds = {73, 89, 320, 44};
     const auto error = ScreenContent::attach(content, browser.route == Route::Hub ? kHubBounds : kBounds,
         &browser, browser.revision, draw_rows, header);
     if (error != ESP_OK) return error;
@@ -823,10 +821,6 @@ void back_codex_browser(CodexBrowser &browser)
 esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneContent &content)
 {
     if (browser.route == Route::Closed) return ESP_ERR_INVALID_STATE;
-    if (browser.route == Route::Hub) {
-        const auto error = prepare_menu_portrait();
-        if (error != ESP_OK) return error;
-    }
     if (browser.refresh_at_us == 0 || now_us >= browser.refresh_at_us || browser.drawn_route != browser.route) {
         browser.refresh_at_us = now_us + kRefreshUs;
         if ((browser.route == Route::PendingQuestions || browser.route == Route::Turns) &&

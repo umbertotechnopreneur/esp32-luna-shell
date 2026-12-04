@@ -573,7 +573,7 @@ bool capsule_contains(const CapsuleControl &control, Point point)
 {
     const auto &bounds = control.bounds;
     if (!control.enabled || bounds.height < 2 || bounds.width < bounds.height ||
-        control.corner_radius > bounds.height / 2U ||
+        control.corner_radius > bounds.height / 2U || control.lip_height > bounds.height - 2U ||
         point.x < bounds.x || point.y < bounds.y ||
         point.x >= bounds.x + bounds.width || point.y >= bounds.y + bounds.height) {
         return false;
@@ -590,29 +590,14 @@ bool capsule_contains(const CapsuleControl &control, Point point)
     return dx * dx + dy * dy <= radius * radius;
 }
 
-// control: Valid logical capsule with a flash-backed optional caption.
-// strip: Valid externally owned tile; no framebuffer or heap storage is created.
-// first_row: Logical y origin of the tile.
-// first_column: Logical x origin of the tile.
-// Exception: Returns invalid geometry, icon identity, surface or text drawing errors.
-esp_err_t draw_capsule_rows(const CapsuleControl &control, Surface strip,
-                           uint16_t first_row, uint16_t first_column)
+namespace {
+
+// control: Bounds, corner radius and palette of one validated material layer.
+// strip: Borrowed RGB565 tile inside the panel.
+void draw_capsule_material_rows(const CapsuleControl &control, Surface strip,
+                                uint16_t first_row, uint16_t first_column)
 {
-    const esp_err_t surface_error = validate_surface(strip);
-    if (surface_error != ESP_OK) {
-        return surface_error;
-    }
     const auto &bounds = control.bounds;
-    if (bounds.height < 2 || bounds.width < bounds.height ||
-        bounds.x + bounds.width > 466 || bounds.y + bounds.height > 466 ||
-        static_cast<uint32_t>(first_row) + strip.height > 466 ||
-        static_cast<uint32_t>(first_column) + strip.width > 466 ||
-        control.corner_radius > bounds.height / 2U ||
-        static_cast<uint8_t>(control.icon) > static_cast<uint8_t>(ActionIcon::Terminal)) {
-        ESP_LOGE(kTag, "Capsule geometry or tile origin rejected (%s)",
-            esp_err_to_name(ESP_ERR_INVALID_ARG));
-        return ESP_ERR_INVALID_ARG;
-    }
     const uint16_t top = std::max(first_row, bounds.y);
     const uint16_t bottom = std::min<uint16_t>(first_row + strip.height, bounds.y + bounds.height);
     const uint16_t left = std::max(first_column, bounds.x);
@@ -649,6 +634,45 @@ esp_err_t draw_capsule_rows(const CapsuleControl &control, Surface strip,
                 outer == 255 ? foreground : blend_rgb565(foreground, background, outer), strip.byte_order);
         }
     }
+}
+
+} // namespace
+
+// control: Valid logical capsule with a flash-backed optional caption.
+// strip: Valid externally owned tile; no framebuffer or heap storage is created.
+// first_row: Logical y origin of the tile.
+// first_column: Logical x origin of the tile.
+// Exception: Returns invalid geometry, icon identity, surface or text drawing errors.
+esp_err_t draw_capsule_rows(const CapsuleControl &control, Surface strip,
+                           uint16_t first_row, uint16_t first_column)
+{
+    const esp_err_t surface_error = validate_surface(strip);
+    if (surface_error != ESP_OK) {
+        return surface_error;
+    }
+    const auto &bounds = control.bounds;
+    if (bounds.height < 2 || bounds.width < bounds.height ||
+        bounds.x + bounds.width > 466 || bounds.y + bounds.height > 466 ||
+        static_cast<uint32_t>(first_row) + strip.height > 466 ||
+        static_cast<uint32_t>(first_column) + strip.width > 466 ||
+        control.corner_radius > bounds.height / 2U || control.lip_height > bounds.height - 2U ||
+        static_cast<uint8_t>(control.icon) > static_cast<uint8_t>(ActionIcon::Terminal)) {
+        ESP_LOGE(kTag, "Capsule geometry or tile origin rejected (%s)",
+            esp_err_to_name(ESP_ERR_INVALID_ARG));
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (control.lip_height == 0) {
+        draw_capsule_material_rows(control, strip, first_row, first_column);
+    } else {
+        auto lip = control;
+        lip.top_color = lip.bottom_color = lip.border_color = control.lip_color;
+        draw_capsule_material_rows(lip, strip, first_row, first_column);
+        auto face = control;
+        face.bounds.height -= control.lip_height;
+        face.corner_radius = std::min<uint16_t>(face.corner_radius, face.bounds.height / 2U);
+        draw_capsule_material_rows(face, strip, first_row, first_column);
+    }
+    const float radius = control_radius(control);
     const uint8_t *glyph = icon_coverage(control.icon);
     if (glyph != nullptr) {
         // Static antialiased 24x24 coverage: no per-frame supersampling or buffers.

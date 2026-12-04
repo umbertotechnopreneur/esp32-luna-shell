@@ -82,21 +82,19 @@ esp_err_t prepare_line(const char *text, const CODY2D::MonoFont &font, CODY2D::R
 
 // text: Bounded action caption.
 // bounds: Admitted capsule and hit bounds.
-// primary: Selects the primary visual treatment.
+// tone: Selects the shared raised button material.
 // action: Receives the prepared control.
 // Exception: Returns the original caption preparation error.
-esp_err_t prepare_action(const char *text, CODY2D::Rect bounds, bool primary, CODY2D::CapsuleControl &action)
+esp_err_t prepare_action(const char *text, CODY2D::Rect bounds, UI::ButtonTone tone, CODY2D::CapsuleControl &action)
 {
     action.enabled = text[0] != '\0';
     if (!action.enabled) {
         return ESP_OK;
     }
     action.bounds = bounds;
-    action.top_color = primary ? Theme::controls_content_primary_top : Theme::controls_content_secondary_top;
-    action.bottom_color = primary ? Theme::controls_content_primary_bottom : Theme::controls_content_secondary_bottom;
-    action.border_color = primary ? Theme::controls_content_primary_border : Theme::controls_content_secondary_border;
     action.corner_radius = bounds.height < 34 ? bounds.height / 2U : 17;
-    return prepare_line(text, SceneData::body_font, bounds, kWhite, action.caption);
+    UI::style_raised_button(action, tone);
+    return prepare_line(text, SceneData::body_font, bounds, UI::raised_button_ink(tone), action.caption);
 }
 
 // state: Immutable message presentation borrowed until the frame retires.
@@ -564,17 +562,13 @@ esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
     const auto single_bounds = dashboard_actions ? kDashboardSingleAction : kSingleAction;
     const auto first_bounds = dashboard_actions ? kDashboardFirstAction : kFirstAction;
     const auto second_bounds = dashboard_actions ? kDashboardSecondAction : kSecondAction;
+    const auto primary = voice_layout ? UI::ButtonTone::Positive : UI::ButtonTone::Primary;
+    const auto secondary = voice_layout ? UI::ButtonTone::Attention : UI::ButtonTone::Secondary;
     if (error == ESP_OK) {
-        error = prepare_action(plain.text[3].data(), two_actions ? first_bounds : single_bounds, true, plain.actions[0]);
+        error = prepare_action(plain.text[3].data(), two_actions ? first_bounds : single_bounds, primary, plain.actions[0]);
     }
     if (error == ESP_OK) {
-        error = prepare_action(plain.text[4].data(), two_actions ? second_bounds : single_bounds, false, plain.actions[1]);
-    }
-    if (voice_layout && plain.actions[1].enabled) {
-        auto &cancel = plain.actions[1];
-        cancel.top_color = Theme::device_view_cancel_top;
-        cancel.bottom_color = Theme::device_view_cancel_bottom;
-        cancel.border_color = Theme::device_view_cancel_border;
+        error = prepare_action(plain.text[4].data(), two_actions ? second_bounds : single_bounds, secondary, plain.actions[1]);
     }
     if (dashboard_actions && !two_actions) {
         for (auto &action : plain.actions) {

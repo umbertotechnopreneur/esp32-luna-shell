@@ -176,14 +176,15 @@ esp_err_t draw_debug_memory_button_rows(const CODY2D::MonoFont &font, CODY2D::Su
 {
     CODY2D::CapsuleControl button;
     button.bounds = kMemoryButtonBounds;
-    button.top_color = Theme::debug_button_top;
-    button.bottom_color = Theme::debug_button_bottom;
     button.corner_radius = 22;
+    constexpr auto tone = UI::ButtonTone::Primary;
+    UI::style_raised_button(button, tone);
     constexpr char caption[] = "Memory";
     const int width = (sizeof(caption) - 2) * font.advance + font.width;
     const CODY2D::Point origin{static_cast<int16_t>(233 - width / 2),
         static_cast<int16_t>(kMemoryButtonBounds.y + (kMemoryButtonBounds.height - font.height) / 2)};
-    esp_err_t error = CODY2D::prepare_text_line(font, {caption, sizeof(caption) - 1}, origin, kTextColor, button.caption);
+    esp_err_t error = CODY2D::prepare_text_line(font, {caption, sizeof(caption) - 1}, origin,
+        UI::raised_button_ink(tone), button.caption);
     if (error == ESP_OK) {
         error = CODY2D::draw_capsule_rows(button, strip, first_row, first_column);
     }
