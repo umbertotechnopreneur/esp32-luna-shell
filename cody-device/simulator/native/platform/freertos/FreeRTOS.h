@@ -18,6 +18,7 @@ inline constexpr BaseType_t pdFAIL = 0;
 inline constexpr TickType_t portMAX_DELAY = UINT32_MAX;
 inline constexpr UBaseType_t tskIDLE_PRIORITY = 0;
 inline constexpr int configNUMBER_OF_CORES = 2;
+inline constexpr BaseType_t tskNO_AFFINITY = -1;
 
 // Host tick duration is exactly one millisecond; this is not physical timing evidence.
 #define pdMS_TO_TICKS(milliseconds) static_cast<TickType_t>(milliseconds)

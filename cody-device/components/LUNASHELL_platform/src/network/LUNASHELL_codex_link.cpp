@@ -151,6 +151,9 @@ int64_t s_last_ready_at_us = 0;
 uint32_t s_finds_since_ready = 0;
 bool s_activity_received_for_nonce = false;
 bool s_technical_received_for_nonce = false;
+// A duplicate may be acknowledged only for the exact authenticated publication.
+char s_published_activity_proof[65]{};
+char s_published_technical_proof[65]{};
 enum class WeeklyLimitExchange : uint8_t { Idle, Requested, Received };
 enum class VoucherExchange : uint8_t { Idle, Requested, Received };
 enum class AllowanceCapability : uint8_t { Legacy = 1, ExtendedDays = 2, Subscription = 3 };
@@ -2241,6 +2244,35 @@ esp_err_t sendInboxCapabilityLocked(const ReadyResponse &response, const sockadd
 
 enum class ObservationCapability : uint8_t { AppPresence, WeeklyLimit, Vouchers };
 
+// source: Authenticated READY endpoint for this poll.
+// part: "ready" advertises support; "activity" or "tech" confirms publication in the snapshot owner.
+// packet_proof: Exact authenticated published packet tag, or "-" for the capability.
+// Exception: Returns the original HMAC, encoding or UDP error. The CCP worker holds s_mutex.
+esp_err_t sendProjectionReceiptLocked(const sockaddr_in &source, const char *part, const char *packet_proof)
+{
+    auto &input = s_event_proof_input;
+    const int length = std::snprintf(input, sizeof(input), "projection-ack-v1|%s|%s|%s|%s|%s",
+        s_link_snapshot.device_id, s_link_snapshot.paired_pc_id, s_ready_nonce, part, packet_proof);
+    uint8_t tag[32]{};
+    char tag_hex[65]{};
+    esp_err_t error = length > 0 && static_cast<size_t>(length) < sizeof(input)
+        ? hmacSha256(s_persisted_link.link_key, sizeof(s_persisted_link.link_key), input, tag) : ESP_ERR_INVALID_SIZE;
+    if (error == ESP_OK) error = encodeHex(tag, sizeof(tag), tag_hex, sizeof(tag_hex));
+    if (error == ESP_OK) {
+        auto &packet = s_event_ack_packet;
+        const int size = std::snprintf(packet, sizeof(packet),
+            "CCP1|PROJACK|device=%s|pc=%s|nonce=%s|part=%s|proof=%s", s_link_snapshot.device_id,
+            s_link_snapshot.paired_pc_id, s_ready_nonce, part, tag_hex);
+        error = size > 0 && static_cast<size_t>(size) < sizeof(packet)
+            ? sendDatagram(packet, source.sin_addr, ntohs(source.sin_port), "CCP PROJACK") : ESP_ERR_INVALID_SIZE;
+        wipe(packet, sizeof(packet));
+    }
+    wipe(input, sizeof(input));
+    wipe(tag, sizeof(tag));
+    wipe(tag_hex, sizeof(tag_hex));
+    return error;
+}
+
 // response: Authenticated current READY after the device sends COMMITTED.
 // source: Observed PC endpoint; the fixed plugin port is checked during READY admission.
 // capability: Selects the optional account or app-presence request and its HMAC domain.
@@ -2421,6 +2453,10 @@ esp_err_t acceptReady(const ReadyResponse &response, const sockaddr_in &source)
                     // retain the real error and retry COMMITTED on the next READY.
                     publishLocked(State::Connected, error);
                     if (error == ESP_OK) {
+                        const auto receipt_error = sendProjectionReceiptLocked(source, "ready", "-");
+                        if (receipt_error != ESP_OK) {
+                            ESP_LOGW(kTag, "Projection receipt capability failed (%s)", esp_err_to_name(receipt_error));
+                        }
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
                         const auto alert_error = sendPcAlertCapabilityLocked(response, source);
                         if (alert_error != ESP_OK) {
@@ -2589,22 +2625,19 @@ esp_err_t decodeActivityTitle(const ActivityResponse &response, LUNASHELL::Codex
     return ESP_OK;
 }
 
+enum class InboundCommand : uint8_t { Event, ReplyAck, Maintenance };
+esp_err_t admitEventEnvelopeLocked(const sockaddr_in &source, const char *device, const char *pc,
+                                  const char *nonce, InboundCommand command);
+
 // response: Bounded, parsed candidate activity from the paired PC.
+// source: Endpoint which completed READY for this nonce.
 // Exception: Returns the original identity, replay, HMAC, encoding or state error.
-esp_err_t acceptActivity(const ActivityResponse &response)
+esp_err_t acceptActivity(const ActivityResponse &response, const sockaddr_in &source)
 {
     std::lock_guard<std::mutex> guard(s_mutex);
-    if (!s_link_present || s_activity_received_for_nonce ||
-        (s_link_snapshot.state != State::Connected && s_link_snapshot.state != State::Discovering)) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    char nonce[33]{};
-    esp_err_t error = encodeHex(s_find_nonce, sizeof(s_find_nonce), nonce, sizeof(nonce));
-    if (error == ESP_OK && (std::strcmp(response.device_id, s_link_snapshot.device_id) != 0 ||
-        std::strcmp(response.pc_id, s_link_snapshot.paired_pc_id) != 0 ||
-        std::strcmp(response.nonce, nonce) != 0)) {
-        error = ESP_ERR_INVALID_STATE;
-    }
+    esp_err_t error = admitEventEnvelopeLocked(source, response.device_id, response.pc_id, response.nonce,
+        InboundCommand::Maintenance);
+    if (error != ESP_OK) return error;
     // s_mutex protects these reusable buffers; neither large schema nor HMAC text is copied onto the worker stack.
     auto &proof_input = s_event_proof_input;
     const int length = std::snprintf(proof_input, sizeof(proof_input),
@@ -2623,6 +2656,16 @@ esp_err_t acceptActivity(const ActivityResponse &response)
     }
     if (error == ESP_OK && !constantTimeEqual(expected, received, sizeof(expected))) {
         error = ESP_ERR_INVALID_CRC;
+    }
+    if (s_activity_received_for_nonce) {
+        if (error == ESP_OK) {
+            error = std::strcmp(s_published_activity_proof, response.proof) == 0
+                ? sendProjectionReceiptLocked(source, "activity", response.proof) : ESP_ERR_INVALID_STATE;
+        }
+        wipe(expected, sizeof(expected));
+        wipe(received, sizeof(received));
+        wipe(proof_input, sizeof(proof_input));
+        return error;
     }
     static LUNASHELL::CodexActivitySnapshot activity{};
     activity = {};
@@ -2708,6 +2751,10 @@ esp_err_t acceptActivity(const ActivityResponse &response)
         s_link_snapshot.activity = activity;
         error = publishLinkObservationLocked();
         s_activity_received_for_nonce = error == ESP_OK;
+        if (s_activity_received_for_nonce) {
+            std::memcpy(s_published_activity_proof, response.proof, sizeof(s_published_activity_proof));
+            error = sendProjectionReceiptLocked(source, "activity", response.proof);
+        }
         if (transition && error == ESP_OK) {
             ESP_LOGI(kTag, "CCP ACTIVITY authenticated: state=%u selected=%s",
                 static_cast<unsigned>(activity.state),
@@ -2785,8 +2832,6 @@ bool parseEventFields(const char *payload, const char *prefix, const char *const
     }
     return true;
 }
-
-enum class InboundCommand : uint8_t { Event, ReplyAck, Maintenance };
 
 // source: Datagram endpoint; only the authenticated current READY address is admitted.
 // device: Exact device identity in the envelope.
@@ -3520,7 +3565,7 @@ esp_err_t acceptTechnical(const char *payload, const sockaddr_in &source)
     std::lock_guard<std::mutex> guard(s_mutex);
     esp_err_t error = admitEventEnvelopeLocked(source, values[0], values[1], values[2],
         InboundCommand::Maintenance);
-    if (error != ESP_OK || !s_activity_received_for_nonce || s_technical_received_for_nonce ||
+    if (error != ESP_OK || !s_activity_received_for_nonce ||
         std::strlen(values[3]) != 64 || std::strlen(values[4]) != 64 ||
         std::strcmp(values[3], s_link_snapshot.activity.chat_id) != 0) {
         return error != ESP_OK ? error : ESP_ERR_INVALID_STATE;
@@ -3539,6 +3584,10 @@ esp_err_t acceptTechnical(const char *payload, const sockaddr_in &source)
     error = verifyEventProofLocked(values[24]);
     if (error != ESP_OK) {
         return error;
+    }
+    if (s_technical_received_for_nonce) {
+        return std::strcmp(s_published_technical_proof, values[24]) == 0
+            ? sendProjectionReceiptLocked(source, "tech", values[24]) : ESP_ERR_INVALID_STATE;
     }
     uint8_t identity[32]{};
     if (decodeHex(values[3], identity, sizeof(identity)) != ESP_OK ||
@@ -3655,6 +3704,8 @@ esp_err_t acceptTechnical(const char *payload, const sockaddr_in &source)
     error = LUNASHELL::DeviceSnapshotService::instance().reportCodexTechnical(technical);
     if (error == ESP_OK) {
         s_technical_received_for_nonce = true;
+        std::memcpy(s_published_technical_proof, values[24], sizeof(s_published_technical_proof));
+        error = sendProjectionReceiptLocked(source, "tech", values[24]);
     }
     return error;
 }
@@ -4882,7 +4933,7 @@ void handleDatagram(const char *payload, const sockaddr_in &source)
         if (std::strncmp(payload, "CCP1|ACTIVITY|", 14) == 0) {
             s_activity_response = {};
             const esp_err_t error = parseActivity(payload, s_activity_response)
-                ? acceptActivity(s_activity_response) : ESP_ERR_INVALID_ARG;
+                ? acceptActivity(s_activity_response, source) : ESP_ERR_INVALID_ARG;
             if (error != ESP_OK) {
                 reportDatagramRejection("ACTIVITY", error);
             }

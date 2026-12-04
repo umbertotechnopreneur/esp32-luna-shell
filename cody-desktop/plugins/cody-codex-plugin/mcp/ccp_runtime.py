@@ -35,7 +35,7 @@ from typing import Any
 import ccp_server as ccp
 from ccp_pricing import PriceCache
 from ccp_subscription_catalog import SubscriptionCatalog
-from ccp_codex_hooks import decode_hook, hook_metadata, unique_hook_object
+from ccp_codex_hooks import decode_hook, hook_metadata, require_id, unique_hook_object
 from ccp_repository import read_branch
 from ccp_security import RejectionReporter, configure_runtime_logging
 from ccp_presence import AppState
@@ -46,7 +46,7 @@ from ccp_windows import (CONTROL_PORT, configure_exclusive_socket, control_key_p
                          control_port_available, launch_runtime, runtime_directory)
 
 
-# Package-only updates can keep using the broker already owned by an open Codex chat.
+# Keep the authenticated command envelope independent of additive package features.
 CONTROL_PROTOCOL_VERSION = "0.7.1"
 MAX_REQUEST_BYTES = 65536
 IDLE_GRACE_SECONDS = 60.0
@@ -110,8 +110,8 @@ def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: floa
         connection.close()
 
 
-# No parameters: starts a hidden owner only if the loopback control port is unoccupied.
-# Raises OSError or RuntimeError for identity, launch, conflicting-version or startup failure.
+# No parameters. Starts the local companion only when the control port is available.
+# Raises OSError or RuntimeError for identity, startup or protocol failures.
 def ensure_runtime() -> str:
     if control_port_available():
         # The child re-acquires the exclusive bind before reading any state. If
@@ -333,6 +333,11 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
         return broker_observation(server.service.responder, server.service.activity)
     if operation == "bridge/status":
         return bridge_status(server)
+    if operation == "studio/telemetry":
+        if payload:
+            raise ValueError("Studio telemetry requires an empty object")
+        from ccp_studio_telemetry import broker_observation
+        return broker_observation(server.service.responder, server.service.activity)
     if operation.startswith("monitor/"):
         return monitor_control(server, operation, payload)
     if operation == "animation/request":
@@ -763,7 +768,14 @@ def run_hook() -> int:
     raw = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
     if len(raw) > 16 * 1024 * 1024:
         raise ValueError("CCP hook input exceeds its bound")
-    event = hook_metadata(json.loads(raw, object_pairs_hook=unique_hook_object))
+    payload = json.loads(raw, object_pairs_hook=unique_hook_object)
+    event = hook_metadata(payload)
+    if payload.get("agent_id") is not None:
+        # A delegated turn can share its parent's session ID. Its prompt and
+        # completion must not replace the user's selected turn or its counters.
+        require_id(payload["agent_id"], "agent_id")
+        sys.stdout.write("{}\n")
+        return 0
     event["emitted_ns"] = emitted_ns
     # Reject malformed field values before any filesystem access or IPC.
     native = decode_hook(event, emitted_ns)

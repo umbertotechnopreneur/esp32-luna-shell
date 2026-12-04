@@ -62,6 +62,48 @@ def save_native_pcm(device, path, before, after, first_frame=None):
         audio.writeframes(bytes(samples)[2 * start:])
 
 
+# device: Native Cody runtime using its isolated real-time PCM test sink.
+# pcm: Reads current buffered frame counts from the codec boundary.
+# Raises on a missing marker, a DMA-length silence between markers or stale audio after Stop.
+def exercise_stream_gap_and_discard(device, pcm):
+    from cody_native_snapshot import checked
+
+    exercise = device.api.cody_host_audio_test_speech_stream
+    exercise.argtypes, exercise.restype = [ctypes.c_uint32], ctypes.c_int
+    read = device.api.cody_host_audio_test_read
+    read.argtypes = [ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    read.restype = ctypes.c_int
+    for discard in (False, True):
+        start = pcm().frames
+        checked("Synthetic speech markers through the firmware mixer", exercise(int(discard)))
+        end = pcm()
+        if end.truncated or end.frames != end.stored_frames:
+            raise AssertionError("PCM probe capacity was exceeded during the stream check")
+        samples = (ctypes.c_int16 * max(1, end.stored_frames))()
+        written = ctypes.c_size_t()
+        checked("Read native stream markers", read(samples, len(samples), ctypes.byref(written)))
+        segment = samples[start:written.value]
+        negative = next((i for i, value in enumerate(segment) if value < -100), None)
+        if discard:
+            if negative is not None:
+                raise AssertionError("The mixer rendered the second marker after its generation was discarded")
+        else:
+            if negative is None:
+                raise AssertionError("The mixer lost the second speech block after a short producer gap")
+            positive = next((i for i in range(negative) if segment[i] > 100), None)
+            if positive is None:
+                raise AssertionError("The first PCM marker was missing from the codec output")
+            # The sink records actual writes. Include the whole positive marker because
+            # the resampler may emit a final interpolated positive sample after a bad fill.
+            quiet = 0
+            for value in segment[positive:negative]:
+                quiet = quiet + 1 if abs(value) <= 100 else 0
+                if quiet > 3:
+                    raise AssertionError("The mixer inserted silence during an open speech stream")
+        print(f"Native PCM passed: {'discard' if discard else 'short producer gap'}, "
+              f"{written.value - start} frames observed", flush=True)
+
+
 def exercise_event_playback(device, directory, audio_mode, navigate, capture):
     """Drive a READY, Notice and expired peer lease through the real display worker."""
     from cody_native_snapshot import checked
@@ -211,8 +253,9 @@ def exercise(directory, mode):
     notice_audio = mode in NOTICE_AUDIO_CASES
     event_audio = mode in EVENT_AUDIO_CASES
     test_voice = mode in VOICE_CASES
+    touch_voice = mode == "--voice-tools-touch"
     voice_probe = mode == VOICE_CASES[0]
-    audio_mode = ("test-probe" if notice_audio or voice_probe or mode == EVENT_AUDIO_CASES[0]
+    audio_mode = ("test-probe" if notice_audio or voice_probe or touch_voice or mode == EVENT_AUDIO_CASES[0]
                   else "host-output" if test_voice or event_audio else "silent")
     device = NativeDevice({"reason": "SIMULATED-NAV"},
                           directory / "session.nvs", 80, True, 1, simulated_wifi_scenario="secured",
@@ -226,8 +269,8 @@ def exercise(directory, mode):
             raise RuntimeError(f"Could not resume the simulated tour: {error:#x}")
     device.apply_snapshot({"network": {"connected": False, "ssid": "", "rssi": None},
                            "battery": {"level_percent": 75},
-                           "clock": {"epoch_seconds": AUDIO_TEST_NOON if test_voice or event_audio else None,
-                                     "utc_offset_minutes": 0 if test_voice or event_audio else None}})
+                           "clock": {"epoch_seconds": AUDIO_TEST_NOON if test_voice or touch_voice or event_audio else None,
+                                     "utc_offset_minutes": 0 if test_voice or touch_voice or event_audio else None}})
     device.start()
     device.boot_completed()
 
@@ -658,6 +701,93 @@ def exercise(directory, mode):
               f"{final_probe.frames - baseline.frames} PCM frames through Back. "
               f"Native screenshots: {directory}", flush=True)
         return
+    if touch_voice:
+        from cody_native_voice import NativeVoiceFixture
+        from verify_cody_studio_conversation import wait_for
+
+        navigate((316, 311), "make-it-yours")
+        navigate((233, 407), "companion-idle")
+
+        # Every page transition is driven by a real BSP touch. The comparison uses the
+        # retired heading, excluding the animated ribbon, status ring and clock.
+        def open_page(point, label):
+            old = heading(device.frame()[0])
+            tap(point)
+            time.sleep(1.3)
+            if heading(device.frame()[0]) == old:
+                raise AssertionError(f"{label} did not open from the touch at {point}")
+
+        def open_behavior():
+            device.boot()
+            time.sleep(1.3)
+            navigate((233, 138), "make-it-yours")
+            open_page((233, 274), "Behavior")
+
+        def change_sounds(enabled):
+            offset = log.stat().st_size
+            tap((233, 274))  # Dictation, Shake, Sounds on the first Behavior page.
+            message = b"User sounds admission " + (b"enabled" if enabled else b"disabled")
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                with log.open("rb") as stream:
+                    stream.seek(offset)
+                    if message in stream.read():
+                        return
+                time.sleep(.08)
+            raise AssertionError(f"Behavior did not set Sounds to {enabled}")
+
+        open_behavior()
+        change_sounds(False)
+        before_enable = log.stat().st_size
+        fixture = NativeVoiceFixture(device)
+        try:
+            with log.open("rb") as stream:
+                stream.seek(before_enable)
+                if b"User sounds admission enabled" in stream.read():
+                    raise AssertionError("Enabling the simulated microphone changed Sounds")
+            time.sleep(.3)
+            change_sounds(True)
+
+            # Probe the opaque caption pixels inside the actual retired button slots.
+            # The ribbon ends above these regions. A single Stop replaces both Send and Cancel.
+            def actions_visible(two):
+                image = device.frame()[0].convert("L")
+                lit = lambda y: image.crop((109, y - 10, 357, y + 11)).getextrema()[1] > 128
+                return lit(280) and lit(347) if two else lit(294) and not lit(347)
+
+            for mode, choice in (("ask", 280), ("live", 347)):
+                if mode == "live":
+                    time.sleep(3.3)  # Let the firmware retire its terminal result and show the dashboard.
+                    open_behavior()
+                open_page(next_edge, "Wake & idle")
+                open_page((233, 274), "Audio")
+                open_page((291, 350), "Voice tools")
+                capture(mode + "-voice-tools")
+                tap((233, choice))
+                wait_for(fixture, mode + " admitted from the display",
+                         lambda: fixture.state()[0] == 1 and fixture.receiver.latest.mode == mode
+                         and actions_visible(True), 12)
+                capture(mode + "-listening")
+                if mode == "ask":
+                    wait_for(fixture, "Ask captured enough input to expose Stop",
+                             lambda: len(fixture.receiver.latest.phrase) >= 64000)
+                    tap((233, 280))  # Send.
+                    wait_for(fixture, "Ask single Stop control",
+                             lambda: fixture.state()[0] in (2, 4) and actions_visible(False))
+                    capture("ask-stop")
+                    tap((233, 294))
+                    terminal = 6  # Cancelled.
+                else:
+                    tap((233, 280))  # Finish.
+                    terminal = 5  # Delivered.
+                wait_for(fixture, mode + " terminal state after touch",
+                         lambda: fixture.state() == (terminal, False))
+            print(f"Retired touch controls passed for Ask -> Send -> Stop and Live -> Finish. Frames: {directory}",
+                  flush=True)
+        finally:
+            fixture.close()
+        return
+
     if test_voice:
         from cody_native_snapshot import checked
         from cody_studio_audio import AudioProbe
@@ -764,6 +894,8 @@ def exercise(directory, mode):
                 save_native_pcm(device, directory / "test-voice.wav", before, after)
         time.sleep(0.25)
         capture("05-test-voice-completed")
+        if voice_probe:
+            exercise_stream_gap_and_discard(device, pcm)
 
         tap(back_edge)
         time.sleep(1.25)
@@ -1747,12 +1879,13 @@ def main():
     if arguments not in ([], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
-                         ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"],
+                         ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
         raise ValueError("Run without arguments for recovery, or choose --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
                          "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
-                         "--codex-choice, --status-icons-idle, --test-voice, --test-voice-host-output, --event-playback, "
+                         "--codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "
+                         "--test-voice-host-output, --event-playback, "
                          "--event-playback-host-output, or --notification-quiet-audio")
     # Repeat in isolated native workers when two paths need independent owner state.
     cases = (arguments,)

@@ -63,6 +63,7 @@
 #include "scene_data.hpp"
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
 #include "cody_host_studio.h"
+#include "CODY_host_voice_port.hpp"
 #include "cody_host_studio_events.hpp"
 #include "CODY_debug_views.hpp"
 #include "../../../../simulator/native/CODY_host_studio_statistics.hpp"
@@ -121,7 +122,7 @@ constexpr uint32_t kWorkerStackBytes = 12288;
 enum class Layer : uint8_t {
     Branding, Birth, Mascot, Animation, Message, Scene, Dashboard, AboutLink, Voice, Diagnostics,
     VoucherWarning, Events, CurrentTurn, CodexBrowser, Screensaver, Blank, Audio, Surprise, Counter, UsageAlarm, BootMenu, EventCody, ThirdParty, Prices,
-    CodyNow
+    CodyNow, VoiceTools
 };
 enum class Command : uint8_t { Ready = 1, Sleep, Wake, Shutdown, ShutdownFailed };
 enum class ActivityPage : uint8_t { Events, CurrentTurn, Statistics };
@@ -132,7 +133,7 @@ enum class Target : uint8_t {
     Interval, FirstAction, SecondAction, VoiceGesture, VoucherScroll, VoucherDismiss,
     EventsGesture, ActivityBack, CodexBrowserControl, CodexBrowserBack, AudioClose, CodyNowDetails,
     AudioVolumeDown, AudioVolumeUp, AudioGainDown, AudioGainUp, ThirdPartyBack, ReturnToBootMenu,
-    CounterNextPage, NotificationsBackToStatistics
+    CounterNextPage, NotificationsBackToStatistics, VoiceTools
 };
 
 struct FrameView {
@@ -375,6 +376,7 @@ struct UiState : CODY::DeviceUiModel {
     bool home_swipe_valid = false;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
     int64_t presented_voice_session = 0;
+    decltype(CODY::PlainView::text)::value_type pressed_voice_action{};
     CODY::VoiceRibbonFrame voice_ribbon{};
     uint16_t voice_ribbon_energy = 0;
 #endif
@@ -388,6 +390,7 @@ struct UiState : CODY::DeviceUiModel {
     bool asleep = false;
     bool diagnostics = false;
     bool audio_open = false;
+    bool voice_tools_open = false;
     bool audio_demand_requested = false;
     bool audio_worker_started = false;
     int64_t audio_demand_started_us = 0;
@@ -455,6 +458,7 @@ std::atomic<bool> s_boot_menu_requested{false};
 std::atomic<bool> s_boot_activity{false};
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
 std::atomic<bool> s_boot_voice_requested{false};
+std::atomic<LUNASHELL::VoiceInputMode> s_requested_voice_mode{LUNASHELL::VoiceInputMode::Dictation};
 std::atomic<int64_t> s_boot_voice_requested_at_us{0};
 #endif
 std::atomic<bool> s_surprise_requested{false};
@@ -713,6 +717,7 @@ void queue_options()
 void queue_boot_voice()
 {
     s_boot_activity.store(true, std::memory_order_release);
+    s_requested_voice_mode.store(LUNASHELL::VoiceInputMode::Dictation, std::memory_order_release);
     s_boot_voice_requested_at_us.store(esp_timer_get_time(), std::memory_order_release);
     s_boot_voice_requested.store(true, std::memory_order_release);
 }
@@ -787,7 +792,12 @@ using VoicePhase = LUNASHELL::VoiceInputPhase;
 // Exception: None.
 bool voice_route_available(const DeviceRuntime &ui)
 {
-    return CODY::Waveshare::kDevice.voice_recording && ui.state.surprise_page == 0 &&
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+    const bool microphone_available = voice_port::open(); // Only while the operator enables the simulated microphone.
+#else
+    constexpr bool microphone_available = CODY::Waveshare::kDevice.voice_recording;
+#endif
+    return microphone_available && ui.state.surprise_page == 0 &&
         !ui.state.mascot_home && CODY::onboarding_dashboard_active() &&
         !ui.state.audio_open && !ui.state.diagnostics &&
         ui.state.screensaver.phase != CODY::ScreensaverPhase::Visible &&
@@ -1483,6 +1493,14 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         return CODY::prepare_device_diagnostics(ui.state.view, frame.presentation, ui.model.diagnostics, error == ESP_OK);
     }
     if (ui.state.audio_open) {
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+        if (ui.state.voice_tools_open) {
+            frame.layer = Layer::VoiceTools;
+            frame.back = Target::AudioClose;
+            return CODY::prepare_device_message(ui.state.view, frame.presentation,
+                "Voice tools", "Talk to Cody", "", "Ask Cody", "Live conversation");
+        }
+#endif
         frame.layer = Layer::Audio;
         frame.back = Target::AudioClose;
         set_audio_demand(true);
@@ -2303,10 +2321,22 @@ esp_err_t render(const FrameView &frame, bool force = false,
         return error;
     }
     frame_retry_at_us = 0;
+    const bool held_action = ui.state.contact == Target::FirstAction || ui.state.contact == Target::SecondAction;
+    bool same_voice_action = false;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    if (held_action && frame.layer == Layer::Voice && old.layer == Layer::Voice &&
+        ui.state.presented_voice_session == ui.model.voice.input.started_at_us) {
+        // Sending, waiting and speaking can repaint the same Stop button during one tap.
+        // Only preserve the contact when the same visible action still covers both measured points.
+        const int slot = ui.state.contact == Target::FirstAction ? 1 : 2;
+        same_voice_action = ui.state.pressed_voice_action == ui.state.view.plain.text[slot + 2] &&
+            CODY::device_action_at(ui.state.view, ui.state.activity_touch_start) == slot &&
+            CODY::device_action_at(ui.state.view, ui.state.activity_touch_last) == slot;
+    }
+#endif
     if (!old.valid || old.display_revision != frame_revision || old.layer != frame.layer || old.screen != screen ||
         (content_changed &&
-         (frame.layer == Layer::CodexBrowser ||
-          ui.state.contact == Target::FirstAction || ui.state.contact == Target::SecondAction ||
+         (frame.layer == Layer::CodexBrowser || (held_action && !same_voice_action) ||
           ui.state.contact == Target::VoucherScroll || ui.state.contact == Target::VoucherDismiss))) {
         ui.state.contact = Target::None;
     }
@@ -2402,6 +2432,9 @@ Target target_at(CODY2D::Point point)
     if (layer == Layer::Audio) {
         // The view is mutable during preparation; admit only the last retired revision.
         if (ui.state.audio_view.revision != ui.state.retired.content_revision) return Target::None;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+        if (CODY::audio_voice_tools_at(ui.state.audio_view, point)) return Target::VoiceTools;
+#endif
         switch (CODY::audio_adjustment_at(ui.state.audio_view, point)) {
         case CODY::AudioAdjustment::VolumeDown: return Target::AudioVolumeDown;
         case CODY::AudioAdjustment::VolumeUp: return Target::AudioVolumeUp;
@@ -2430,7 +2463,7 @@ Target target_at(CODY2D::Point point)
     }
     if (layer == Layer::Dashboard && ui.state.retired.screen == WidgetScreen::TokenHistory &&
         CODY::hit_token_history_interval(ui.state.view.history, point)) return Target::Interval;
-    if (layer == Layer::Voice || layer == Layer::Diagnostics ||
+    if (layer == Layer::Voice || layer == Layer::VoiceTools || layer == Layer::Diagnostics ||
         (layer == Layer::Dashboard && ui.state.retired.screen == WidgetScreen::Device)) {
         switch (CODY::device_action_at(ui.state.view, point)) {
         case 1: return Target::FirstAction;
@@ -2662,8 +2695,28 @@ esp_err_t activate(Target target)
         if (std::abs(dy) >= 32 && std::abs(dy) > std::abs(dx)) {
             CODY::step_device_voucher(ui.model.vouchers, ui.state.voucher_first_row, dy < 0 ? WidgetStep::Next : WidgetStep::Previous);
         }
-    } else if (layer == Layer::Audio) {
+    }
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    else if (layer == Layer::VoiceTools) {
         if (target == Target::AudioClose) {
+            ui.state.voice_tools_open = false;
+        } else if (target == Target::FirstAction || target == Target::SecondAction) {
+            using Mode = LUNASHELL::VoiceInputMode;
+            const Mode mode = target == Target::FirstAction ? Mode::Ask : Mode::Live;
+            ui.state.voice_tools_open = false;
+            ui.state.audio_open = false;
+            s_requested_voice_mode.store(mode, std::memory_order_release);
+            s_boot_voice_requested_at_us.store(esp_timer_get_time(), std::memory_order_release);
+            s_boot_voice_requested.store(true, std::memory_order_release);
+        }
+        invalidate();
+    }
+#endif
+    else if (layer == Layer::Audio) {
+        if (target == Target::VoiceTools) {
+            ui.state.voice_tools_open = true;
+            invalidate();
+        } else if (target == Target::AudioClose) {
             ui.state.audio_open = false;
             invalidate();
         } else if (target == Target::AudioVolumeDown || target == Target::AudioVolumeUp ||
@@ -2728,7 +2781,10 @@ esp_err_t activate(Target target)
         bool accepted = false;
         const auto phase = ui.model.voice.input.phase;
         const bool send = target == Target::FirstAction && phase == VoicePhase::Listening;
-        const auto error = send ? LUNASHELL::finishVoiceInput(ui.state.presented_voice_session, accepted) :
+        const bool interrupt = target == Target::SecondAction && phase == VoicePhase::Listening &&
+            ui.model.voice.input.mode == LUNASHELL::VoiceInputMode::Live && ui.model.voice.input.reply_playing;
+        const auto error = interrupt ? LUNASHELL::interruptVoiceReply(ui.state.presented_voice_session) :
+            send ? LUNASHELL::finishVoiceInput(ui.state.presented_voice_session, accepted) :
             LUNASHELL::cancelVoiceInput(ui.state.presented_voice_session, accepted);
         if (error != ESP_OK) ESP_LOGW(kTag, "Voice action failed (%s)", esp_err_to_name(error));
     }
@@ -3126,6 +3182,10 @@ esp_err_t sample_touch()
         const auto target = target_at(point);
         if (pressed_edge) {
             ui.state.contact = target;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+            if (ui.state.retired.layer == Layer::Voice && (target == Target::FirstAction || target == Target::SecondAction))
+                ui.state.pressed_voice_action = ui.state.view.plain.text[target == Target::FirstAction ? 3 : 4];
+#endif
             ui.state.activity_touch_start = point;
             if (ui.state.retired.layer == Layer::Counter)
                 ui.state.counter_pressed_at_us = target == Target::None ? esp_timer_get_time() : 0;
@@ -3203,7 +3263,8 @@ esp_err_t sample_touch()
             }
             if (previous && ui.state.retired.layer == Layer::AboutLink)
                 return activate(Target::Previous);
-            if (previous && ui.state.retired.layer == Layer::Audio) return activate(Target::AudioClose);
+            if (previous && (ui.state.retired.layer == Layer::Audio || ui.state.retired.layer == Layer::VoiceTools))
+                return activate(Target::AudioClose);
             if (previous && ui.state.retired.layer == Layer::ThirdParty) return activate(Target::ThirdPartyBack);
             if (previous && ui.state.retired.layer == Layer::CodyNow) return activate(Target::CodexBrowserBack);
             if (previous && ui.state.retired.layer == Layer::CurrentTurn) {
@@ -3369,7 +3430,8 @@ esp_err_t update_navigation()
             }
             s_boot_voice_requested.store(false, std::memory_order_release);
             bool started = false;
-            const auto error = LUNASHELL::requestVoiceInput(LUNASHELL::VoiceInputTrigger::DeviceButton, &started);
+            const auto mode = s_requested_voice_mode.exchange(LUNASHELL::VoiceInputMode::Dictation);
+            const auto error = LUNASHELL::requestVoiceInput(LUNASHELL::VoiceInputTrigger::DeviceButton, &started, mode);
             if (error != ESP_OK || !started) {
                 ui.state.voice_boot_error_until_us = voice_now + 3000000;
                 invalidate();

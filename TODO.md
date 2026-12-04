@@ -6,6 +6,12 @@
 
 This file tracks open implementation and acceptance. See [planned-todo.md](planned-todo.md) for deferred work and development history. Apply [AGENTS.md](AGENTS.md) to each operation. An owner request authorizes relevant validation; physical device operations require separate authorization.
 
+## Voice tools on the paired PC
+
+- On a voice-enabled 1.75C, measure first audible response time for Ask Cody after Send. Verify Italian speech, transcription, playback and behavior on loss of the paired link.
+- For Live, measure speaker and microphone under double talk at several levels. Check manual and voice interruption, stale-packet rejection, speaker drain and session closure after link loss.
+- Check Ask Cody and Live on the physical speaker when Test voice was already playing. Confirm the speaker becomes available again after Finish, Cancel and transport failure. Keep ordinary Codex WAV attachment verification separate.
+
 ## Current owner queue
 
 0. Complete the device-code simulator and native screen atlas under

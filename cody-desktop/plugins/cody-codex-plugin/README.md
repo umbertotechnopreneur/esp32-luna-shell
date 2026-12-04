@@ -1,6 +1,6 @@
 > **File name** `README.md`<br>
 > **Full path** `E:\Cody\esp32-luna-shell\cody-desktop\plugins\cody-codex-plugin\README.md`<br>
-> **Path relative to the repository root** `cody-desktop/plugins/cody-codex-plugin/README.md`
+> **Path relative to the Cody repository root** `cody-desktop/plugins/cody-codex-plugin/README.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
@@ -24,7 +24,7 @@ To view the plugin's data on your PC, open [Live Codex in Studio](../../../cody-
 The Windows and Linux service uses local MCP for Codex, CCP1 for pairing and
 companion services, and CCP2 for authenticated state synchronization.
 
-CCP **0.7.2** includes the local Studio telemetry reader and handles native tool records
+CCP **0.7.8** includes voice conversations and the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
 so a newly installed client can read the broker owned by an already open Codex chat.
 The installed plugin owns the local connection between Codex and Cody.
@@ -41,7 +41,10 @@ The packaged stdio entrypoint uses `cwd: "."` and `./mcp/ccp_server.py`.
 The native manager resolves that working directory to the installed plugin root;
 hook-only environment variables must not be left literally in the MCP launch
 directory or arguments. A real MCP transport renews its own ten-second lease.
-Without it, a broker started by a hook exits after 60 seconds without another
+On Windows the shared runtime launches without a terminal. When the selected
+Python has a sibling `pythonw.exe`, the plugin uses it so the Windows virtual
+environment launcher and the interpreter both stay windowless.
+Without a lease, a broker started by a hook exits after 60 seconds without another
 hook; a running Codex window alone is not that transport. Inspect the native
 resolved MCP configuration and startup result when diagnosing idle disconnects.
 
@@ -205,10 +208,51 @@ file delivery; no transcript is invented. `ccp_audio_status` reports
 `delivery_scope=queue_admission_only`, the real queue ID, and
 `transcription_available=false`.
 
-The owner declined separately billed APIs on 15 October. Future built-in voice
-integration remains deferred until the existing Desktop host exposes a usable
-public ingress. The public experimental queue may change with Codex versions;
-setup/native errors remain visible instead of switching to a private integration.
+## Talk to ChatGPT from Cody
+
+On Cody, open **Settings > Audio > Voice tools** after pairing the device and
+turning on Dictation. The firmware in this branch requires Cody add-in 0.7.6 or newer for windowed reply audio. The paired Cody add-in uses `OPENAI_API_KEY` from its host
+environment and includes the two conversation modes below.
+
+| Mode | How to use it |
+| --- | --- |
+| Ask Cody | Record a question, then tap **Send**. The add-in transcribes the clip with `gpt-transcribe`, sends that text to `gpt-realtime-2.1-mini`, and returns its spoken answer. Tap **Stop** while waiting or during the answer. Recordings support up to 60 seconds. |
+| Live conversation | Start talking. The add-in streams microphone audio to `gpt-live-1.1` and plays spoken responses as they arrive. Tap **Interrupt** to speak again, or **Finish** to stop local playback and close the session. |
+
+```mermaid
+sequenceDiagram
+    participant D as Cody
+    participant P as Cody add-in
+    participant A as OpenAI API
+    alt Ask Cody
+        D->>P: Recorded PCM and Send
+        P->>A: WAV for transcription
+        A-->>P: Transcript
+        P->>A: Transcript for a spoken answer
+        A-->>P: Spoken PCM
+        P-->>D: Spoken PCM
+    else Live conversation
+        D->>P: Continuous microphone PCM
+        P->>A: Live audio stream
+        A-->>P: Spoken audio stream
+        P-->>D: Spoken PCM
+    end
+```
+
+The add-in uses the authenticated Cody connection and the existing
+[audio](mcp/requirements-audio.txt) and [WebSocket](mcp/requirements-conversation.txt)
+dependencies. Voice requests use the API account associated with the configured key.
+The transcript for Ask Cody exists only while the add-in handles the request.
+
+When you interrupt Live, the add-in opens a new Live connection. It carries forward
+available transcript fragments from before the interruption and replays microphone
+audio from the start of your new phrase. The next reply includes the time needed
+to connect. Audio and conversation context stay in the worker's bounded memory.
+
+In the native Cody Studio device window on Windows, enable **Simulator > Simulated microphone and offline echo**
+to try Ask, Send, Interrupt and Finish with a generated microphone tone. The echo
+returns through the firmware's normal receiver and speaker mixer. Turn the option
+off to release the simulated microphone and its loopback connection.
 
 ## Followed-chat tokens and compaction
 
@@ -494,8 +538,15 @@ their complete readable server/method spelling with underscores replaced by
 spaces. An overlong label explicitly reports the display limit. The hook
 supplies the tool ID and uses it to correlate starts and completions. A
 `functions.exec` wrapper has a shell label only when it contains one admitted
-literal shell call. The public Cody build form may show its approved option
-values. Other recognized commands use a fixed executable and verb label.
+literal shell call. Cody shows the public switches it recognizes, for example
+`git status --short --branch` or `dotnet test --no-restore`. Private paths,
+expressions and arbitrary argument values stay on the PC.
+
+A device with projection receipts confirms activity and technical data separately
+after publication to its snapshot service. The broker sends each packet at most
+three times per authenticated exchange. A repeated packet keeps the original
+observation time. On the Context page, an older coherent token count is marked
+as the last measurement. A newly selected chat waits for its own token count.
 
 One hidden broker serves the PC's chats. MCP clients renew independent leases;
 closing one chat does not stop the others. Transport retries wait 1, 3, 10 and
@@ -653,4 +704,4 @@ acceptance are tracked in [TODO.md](../../../TODO.md).
 
 > **File name** `README.md`<br>
 > **Full path** `E:\Cody\esp32-luna-shell\cody-desktop\plugins\cody-codex-plugin\README.md`<br>
-> **Path relative to the repository root** `cody-desktop/plugins/cody-codex-plugin/README.md`
+> **Path relative to the Cody repository root** `cody-desktop/plugins/cody-codex-plugin/README.md`

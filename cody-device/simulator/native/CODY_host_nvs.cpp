@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
@@ -195,6 +196,17 @@ esp_err_t load_database(const std::filesystem::path &path, Database &result)
     return ESP_OK;
 }
 
+#ifdef _WIN32
+// operation: Win32 file operation that failed while persisting the host snapshot.
+// error: GetLastError captured before any secondary file operation.
+// Exception: Returns the generic ESP storage error while retaining the native cause in the log.
+esp_err_t log_windows_save_error(const char *operation, DWORD error)
+{
+    ESP_LOGE(kTag, "Host NVS %s failed (Win32 error %lu)", operation, static_cast<unsigned long>(error));
+    return ESP_FAIL;
+}
+#endif
+
 // database: Complete committed host-owned snapshot, never firmware flash bytes.
 // Exception: Writes a distinct staging file and atomically publishes it or preserves the old file.
 esp_err_t save_database(const Database &database)
@@ -227,13 +239,35 @@ esp_err_t save_database(const Database &database)
     // CREATE_NEW never follows/replaces an existing staging file or link.
     HANDLE file = CreateFileW(staging.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return ESP_FAIL;
+    if (file == INVALID_HANDLE_VALUE) return log_windows_save_error("CreateFileW", GetLastError());
     DWORD written = 0;
-    const bool ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
-        written == bytes.size() && FlushFileBuffers(file);
-    const bool closed = CloseHandle(file) != 0;
-    if (!ok || !closed) return ESP_FAIL;
-    if (!MoveFileExW(staging.c_str(), s_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return ESP_FAIL;
+    DWORD error = ERROR_SUCCESS;
+    const char *operation = "WriteFile";
+    if (!WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+        error = GetLastError();
+    } else if (written != bytes.size()) {
+        error = ERROR_WRITE_FAULT;
+    } else if (!FlushFileBuffers(file)) {
+        operation = "FlushFileBuffers";
+        error = GetLastError();
+    }
+    if (!CloseHandle(file) && error == ERROR_SUCCESS) {
+        operation = "CloseHandle";
+        error = GetLastError();
+    }
+    if (error != ERROR_SUCCESS) return log_windows_save_error(operation, error);
+
+    // Retry only a confirmed sharing/locking conflict while publishing the same complete file.
+    // The deadline uses the actual host clock, independent of Studio replay time.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (!MoveFileExW(staging.c_str(), s_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = GetLastError();
+        if ((error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) ||
+            std::chrono::steady_clock::now() >= deadline)
+            return log_windows_save_error("MoveFileExW", error);
+        Sleep(10);
+        if (validate_path() != ESP_OK) return log_windows_save_error("MoveFileExW", error);
+    }
 #else
     // O_EXCL and O_NOFOLLOW preserve any prior staging file or link.
     const int file = open(staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);

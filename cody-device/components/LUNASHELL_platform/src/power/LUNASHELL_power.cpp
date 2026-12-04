@@ -2772,6 +2772,38 @@ esp_err_t wake_from_user_input(bool standby, LUNASHELL::DeviceStateReason reason
     return set_standby(standby, reason);
 }
 
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+// event: Single debounced BOOT event from the power owner.
+// session: Zero for an unclaimed press, -1 for an Ask press before Listening, otherwise its session ID.
+// Exception: A stale/failed read leaves normal routing available. A release never targets a later recording.
+bool consume_ask_boot(ButtonEvent event, int64_t &session)
+{
+    using namespace LUNASHELL;
+    if (event == ButtonEvent::Pressed) {
+        session = 0;
+        if (!s_boot_armed || s_state != DeviceOperatingState::Active) return false;
+        VoiceSnapshot voice{};
+        const auto error = DeviceSnapshotService::instance().readVoiceObservation(voice);
+        if (error != ESP_OK) { ESP_LOGW(kTag, "BOOT voice state unavailable (%s)", esp_err_to_name(error)); return false; }
+        if (!voice.data_valid || voice.data_stale || voice.last_error != ESP_OK ||
+            voice.input.mode != VoiceInputMode::Ask || !voice_input_phase_active(voice.input.phase)) return false;
+        session = voice.input.phase == VoiceInputPhase::Listening ? voice.input.started_at_us : -1;
+        return true;
+    }
+    if (!session) return false;
+    if (event == ButtonEvent::Released || event == ButtonEvent::ShortPress) {
+        const int64_t pressed_session = session;
+        session = 0;
+        if (pressed_session > 0) {
+            bool accepted = false;
+            const auto error = finishVoiceInput(pressed_session, accepted);
+            if (error != ESP_OK) ESP_LOGW(kTag, "BOOT release could not send Ask (%s)", esp_err_to_name(error));
+        }
+    }
+    return true;
+}
+#endif
+
 // No parameters: a completed physical short click toggles standby through the power owner.
 // Exception: Returns the original transition error or optional voice admission error.
 esp_err_t dispatch_power_single_press()
@@ -3140,6 +3172,9 @@ void power_task(void *argument)
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TOUCH
     uint32_t consumed_touch_interrupt_sequence = bsp_touch_interrupt_sequence();
 #endif
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    int64_t ask_boot_session = 0;
+#endif
     TickType_t last_policy_tick = xTaskGetTickCount();
     UBaseType_t reported_stack_minimum = kTaskStackBytes;
     TickType_t stack_sampled_at = 0;
@@ -3205,6 +3240,9 @@ void power_task(void *argument)
                 std::memory_order_acq_rel
             )) {
             reset_boot_arm_state(now);
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+            ask_boot_session = 0;
+#endif
             s_inputs.wakeup_cause =
                 s_pending_wakeup_cause.exchange(
                     0,
@@ -3227,7 +3265,11 @@ void power_task(void *argument)
         if (boot_event != ButtonEvent::None) {
             publish_inputs();
         }
-        if (boot_event == ButtonEvent::ShortPress) {
+        bool voice_owns_boot = false;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+        if (boot_event != ButtonEvent::None) voice_owns_boot = consume_ask_boot(boot_event, ask_boot_session);
+#endif
+        if (!voice_owns_boot && boot_event == ButtonEvent::ShortPress) {
             const esp_err_t button_error = handle_boot_press(false);
             if (button_error != ESP_OK) {
                 ESP_LOGE(
@@ -3237,7 +3279,7 @@ void power_task(void *argument)
                 );
             }
         }
-        if (boot_event == ButtonEvent::LongPress) {
+        if (!voice_owns_boot && boot_event == ButtonEvent::LongPress) {
             if (s_boot_options_request.load(std::memory_order_acquire) != nullptr) {
                 esp_err_t button_error = ESP_OK;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT

@@ -29,7 +29,8 @@ constexpr bool voice_input_phase_cancellable(VoiceInputPhase phase)
         phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending;
 }
 enum class VoiceInputTrigger : uint8_t { WakeWord, DoubleTap, StandbyWake, DeviceButton };
-enum class VoiceInputFailure : uint8_t { None, Microphone, Transport, PcRejected, Destination };
+enum class VoiceInputMode : uint8_t { Dictation = 0, Ask = 'Q', Live = 'L' };
+enum class VoiceInputFailure : uint8_t { None, Microphone, Transport, PcRejected, Destination, Playback, PcReply };
 
 inline constexpr size_t kVoiceDestinationTitleCapacity = 23;
 
@@ -50,9 +51,19 @@ struct VoiceInputObservation {
     int64_t capturing_started_at_us = 0;
     int64_t changed_at_us = 0;
     char destination_title[kVoiceDestinationTitleCapacity]{}; // Frozen display title or empty while resolving the destination.
+    VoiceInputMode mode = VoiceInputMode::Dictation;
+    bool reply_playing = false;
     bool end_sent = false; // The complete END datagram left Cody. Native admission is separate.
 };
-static_assert(sizeof(VoiceInputObservation) <= 64, "Voice projection must stay within its bounded caller budget");
+static_assert(sizeof(VoiceInputObservation) <= 72, "Voice projection must stay within its bounded caller budget");
+
+// input: Current recording observed by the session owner.
+// Exception: None. A sent Ask can still stop its local reply; native dictation preserves submission.
+constexpr bool voice_input_can_stop(const VoiceInputObservation &input)
+{
+    if (input.mode != VoiceInputMode::Dictation && input.phase == VoiceInputPhase::Received) return true;
+    return voice_input_phase_cancellable(input.phase) && (!input.end_sent || input.mode != VoiceInputMode::Dictation);
+}
 
 // Admission uses a single current policy/route snapshot without copying radio or audio history.
 struct VoiceInputAdmissionObservation {
@@ -67,7 +78,12 @@ static_assert(sizeof(VoiceInputAdmissionObservation) <= 8, "Voice admission must
 // started: Optional result, true only after this request successfully publishes Preparing.
 // Exception: Returns original errors. An unavailable UI route, Dictation Off or a local
 // touch without the LAN route is an intentional ESP_OK no-op with started=false.
-esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started = nullptr);
+// mode: Native dictation, a single spoken question, or real-time conversation.
+esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started = nullptr,
+                            VoiceInputMode mode = VoiceInputMode::Dictation);
+// session: Retired listening screen identity. Only a current Live reply can be interrupted.
+// Exception: A stale gesture is ignored; original device errors are returned.
+esp_err_t interruptVoiceReply(int64_t session);
 // available: The display owner has retired a route that admits new dictation.
 // Returns whether a voice session still needs its controls; it does not cancel that session.
 bool setVoiceInputRouteAvailable(bool available);
@@ -99,7 +115,7 @@ esp_err_t cancelVoiceInput();
 esp_err_t finishVoiceInput(int64_t expected_started_at_us, bool &accepted);
 // expected_started_at_us: Session identity from the displayed canonical observation.
 // accepted: True only after local cancellation or protocol CANCEL was admitted.
-// Exception: Stale/post-END intents are ESP_OK with accepted=false; real owner
+// Exception: Stale intents and post-END dictation are ESP_OK with accepted=false; real owner
 // errors are returned. Admission never claims remote audio was already discarded.
 esp_err_t cancelVoiceInput(int64_t expected_started_at_us, bool &accepted);
 

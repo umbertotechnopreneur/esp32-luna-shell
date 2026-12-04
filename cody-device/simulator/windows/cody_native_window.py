@@ -8,6 +8,7 @@ import time
 import subprocess
 import sys
 import tkinter as tk
+from tkinter import messagebox
 
 from PIL import Image, ImageTk
 
@@ -42,6 +43,26 @@ def run_native_window(device, studio_scenario=None):
     simulator_menu = tk.Menu(menu, tearoff=False)
     simulator_menu.add_command(label="Open controlled P04 Studio…", command=open_controlled_studio)
     simulator_menu.add_command(label="Edit simulated snapshot…", command=lambda: SnapshotEditor(root, device))
+    voice_fixture = None
+    voice_enabled = tk.BooleanVar(value=False)
+
+    # No parameters. Bind the explicit offline microphone to the running native device.
+    # Exceptions: Startup errors are displayed before recording or playback can begin.
+    def toggle_voice():
+        nonlocal voice_fixture
+        try:
+            if voice_enabled.get():
+                from cody_native_voice import NativeVoiceFixture
+                voice_fixture = NativeVoiceFixture(device)
+            elif voice_fixture is not None:
+                voice_fixture.close()
+                voice_fixture = None
+        except Exception as error:
+            voice_enabled.set(voice_fixture is not None)
+            messagebox.showerror("Simulated voice", str(error), parent=root)
+
+    simulator_menu.add_checkbutton(label="Simulated microphone and offline echo", variable=voice_enabled,
+                                   command=toggle_voice)
     menu.add_cascade(label="Simulator", menu=simulator_menu)
     display_menu = tk.Menu(menu, tearoff=False)
     display_mode = tk.StringVar(value="fit")
@@ -87,6 +108,11 @@ def run_native_window(device, studio_scenario=None):
 
     # No parameters: present the retired native frame without interpolation blur.
     def present():
+        if voice_fixture is not None and voice_fixture.error is not None:
+            error = voice_fixture.error
+            voice_enabled.set(False)
+            toggle_voice()
+            messagebox.showerror("Simulated voice", str(error), parent=root)
         try:
             frame, revision = device.frame()
         except NativeDisplayError as error:
@@ -118,4 +144,8 @@ def run_native_window(device, studio_scenario=None):
     # The capture is intentionally unlabelled: a frame counter is not a route ID.
     root.bind("<F12>", lambda event: print(f"SIMULATED native frame: {capture_completed_frame(device)[0]}", flush=True))
     root.after(0, present)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        if voice_fixture is not None:
+            voice_fixture.close()

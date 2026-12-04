@@ -154,7 +154,7 @@ inline esp_err_t dequeue_audio_stream(AudioStreamPipe &pipe, uint32_t generation
     if (xSemaphoreTake(pipe.lock, 0) != pdTRUE) return ESP_ERR_NOT_FINISHED;
     esp_err_t result = ESP_OK;
     if (pipe.generation != generation || !pipe.active || pipe.in_flight) result = ESP_ERR_INVALID_STATE;
-    else if (pipe.cancelled) result = pipe.error;
+    else if (pipe.cancelled) result = pipe.error == ESP_OK ? ESP_ERR_NOT_FINISHED : pipe.error;
     else if (pipe.count == 0) result = ESP_ERR_NOT_FINISHED;
     else {
         block = pipe.blocks[pipe.read];
@@ -211,16 +211,19 @@ inline esp_err_t end_audio_stream_input(AudioStreamPipe &pipe, uint32_t generati
 
 // pipe: Initialized active stream, cancellable by its lifecycle owner.
 // generation: Exact session identity; a later stream is never affected.
-// cause: Actual non-success cancellation or operation failure.
+// cause: ESP_OK for an explicit discard, or the original failure.
 // Exception: Returns invalid arguments, stale identity or lock contention.
 // Queued blocks are dropped; an in-flight copied block remains owned by the worker.
 inline esp_err_t cancel_audio_stream(AudioStreamPipe &pipe, uint32_t generation, esp_err_t cause)
 {
-    if (pipe.lock == nullptr || generation == 0 || cause == ESP_OK) return ESP_ERR_INVALID_ARG;
+    if (pipe.lock == nullptr || generation == 0) return ESP_ERR_INVALID_ARG;
     if (xSemaphoreTake(pipe.lock, 0) != pdTRUE) return ESP_ERR_NOT_FINISHED;
     esp_err_t result = ESP_OK;
     if (pipe.generation != generation) result = ESP_ERR_INVALID_STATE;
-    else if (pipe.cancelled) result = ESP_OK;
+    else if (pipe.cancelled) {
+        // A codec error discovered during an intentional discard remains actionable.
+        if (pipe.error == ESP_OK && cause != ESP_OK) pipe.error = cause;
+    }
     else if (!pipe.active) result = ESP_ERR_INVALID_STATE;
     else {
         pipe.cancelled = true;

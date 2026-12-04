@@ -710,7 +710,10 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
     const auto prepare = [&](const char *status, const char *detail = "", const char *first = nullptr,
                              const char *second = nullptr) {
         const bool has_destination = voice.destination_title[0] != '\0';
-        return prepare_device_message(view, frame, has_destination ? "Dictation to" : "Dictation", status,
+        using Mode = LUNASHELL::VoiceInputMode;
+        const char *title = voice.mode == Mode::Ask ? "Ask Cody" : voice.mode == Mode::Live ? "Live conversation" :
+            has_destination ? "Dictation to" : "Dictation";
+        return prepare_device_message(view, frame, title, status,
             has_destination ? voice.destination_title : detail, first, second, has_destination ? detail : "",
             DeviceMessageLayout::Voice);
     };
@@ -733,14 +736,24 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
     case Phase::Listening:
         // The capture owner checks for PCM on release. Its public observation
         // does not publish the private buffer size for every incoming block.
+        if (voice.mode == LUNASHELL::VoiceInputMode::Live)
+            return prepare(voice.reply_playing ? "Cody is speaking" : "Listening", "", "Finish",
+                voice.reply_playing ? "Interrupt" : "Cancel");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Ask) return prepare("Listening", "Hold + release BOOT", "Send", "Cancel");
         return prepare("Listening", "", "Send", "Cancel");
     case Phase::Sending:
+        if (voice.mode == LUNASHELL::VoiceInputMode::Live) return prepare("Finishing");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Ask) return prepare("Sending audio", "", nullptr, "Stop");
         return prepare("Sending audio");
     case Phase::Cancelling:
         return prepare("Cancelling");
     case Phase::Received:
+        if (voice.mode == LUNASHELL::VoiceInputMode::Live) return prepare("Finishing");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Ask)
+            return prepare(voice.reply_playing ? "Cody is speaking" : "Waiting for reply", "", nullptr, "Stop");
         return prepare("On your PC", "Waiting for Codex");
     case Phase::Delivered:
+        if (voice.mode != LUNASHELL::VoiceInputMode::Dictation) return prepare("Finished");
         return prepare_device_message(view, frame, "Dictation", "Sent to Codex", voice.destination_title,
             nullptr, nullptr, "", DeviceMessageLayout::VoiceDelivered);
     case Phase::Cancelled:
@@ -752,13 +765,20 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         // The owner already returns after three seconds. A terminal failure has
         // no retry/dismiss capability; do not expose a button that cancels again.
         const bool rejected = voice.failure == LUNASHELL::VoiceInputFailure::PcRejected;
+        const bool reply_failed = voice.failure == LUNASHELL::VoiceInputFailure::PcReply;
         const bool destination = voice.failure == LUNASHELL::VoiceInputFailure::Destination;
         const char *destination_status = voice.error == ESP_ERR_NOT_SUPPORTED ? "Chat title unsupported" : "Chat unavailable";
         const char *status = destination ? destination_status : rejected ? "PC rejected audio" :
             voice.failure == LUNASHELL::VoiceInputFailure::Microphone ? "Microphone failed" :
+            reply_failed ? "Voice reply failed" :
+            voice.failure == LUNASHELL::VoiceInputFailure::Playback ? "Playback failed" :
             voice.failure == LUNASHELL::VoiceInputFailure::Transport ? "Audio link failed" : "Audio failed";
-        return prepare_device_message(view, frame, "Dictation", status,
-            destination ? "Check Codex chat on PC" : rejected ? "Check Codex audio on PC" : "Returning to your screen",
+        using Mode = LUNASHELL::VoiceInputMode;
+        const char *title = voice.mode == Mode::Ask ? "Ask Cody" :
+            voice.mode == Mode::Live ? "Live conversation" : "Dictation";
+        return prepare_device_message(view, frame, title, status,
+            destination ? "Check Codex chat on PC" :
+            reply_failed ? "Check OpenAI on PC" : rejected ? "Check audio on PC" : "Returning to your screen",
             nullptr, nullptr, detail, DeviceMessageLayout::VoiceFailure);
     }
     }

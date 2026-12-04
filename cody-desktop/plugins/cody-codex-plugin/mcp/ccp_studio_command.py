@@ -5,9 +5,9 @@ import re
 
 
 # Default labels come exclusively from this vocabulary. The activity projection
-# can also display the bounded Cody build invocation admitted below.
+# can also display complete public command forms admitted below.
 COMMANDS = {
-    "git": "status diff log show branch checkout switch add commit pull push fetch merge rebase clone worktree",
+    "git": "status diff log show branch checkout switch add commit pull push fetch merge rebase clone worktree rev-parse ls-files",
     "dotnet": "build test restore run publish format clean",
     "npm": "install ci test run build",
     "cargo": "build test check run fmt clippy",
@@ -22,13 +22,51 @@ COMMANDS = {
     "get-childitem": "",
     "get-content": "",
     "get-process": "",
+    "get-location": "",
+    "get-date": "",
+    "get-item": "",
+    "get-filehash": "",
+    "select-object": "",
+    "select-string": "",
+    "test-path": "",
+    "resolve-path": "",
+    "start-sleep": "",
+    "sleep": "",
+    "bash": "",
+    "sh": "",
+    "zsh": "",
+    "ls": "",
+    "pwd": "",
+    "cat": "",
+    "make": "",
     "device.ps1": "build check generate simulator",
 }
 COMMAND_LABELS = frozenset(COMMANDS) | frozenset(
     f"{program} {verb}" for program, verbs in COMMANDS.items() for verb in verbs.split()
 )
 SHELL_TOOLS = frozenset({"exec_command", "functions.exec_command", "shell_command", "functions.shell_command", "Bash"})
-TOKEN = re.compile(r"""^\s*(?:&\s+)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;|&<>()`$]+))(?:\s+([A-Za-z0-9_-]+)(?=\s|$))?""")
+# Quoted paths are consumed locally. Only the executable leaf is compared with
+# the fixed vocabulary. Never tokenize the remainder across a shell operator.
+WORD = r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;|&<>()`$'"]+))"""
+PROGRAM = re.compile(r"^[ \t]*(?:&[ \t]+)?" + WORD + r"(?=[\s;|&<>]|$)")
+GIT_DIRECTORY = re.compile(r"[ \t]+-C[ \t]+" + WORD + r"(?=[ \t])")
+PROJECT_ARGUMENT = re.compile(r"[ \t]+" + WORD + r"(?=[ \t]|$)")
+VERB = re.compile(r"[ \t]+([a-zA-Z0-9_-]+)(?=[\s;|&<>]|$)")
+PS_ASSIGN = re.compile(r"^[ \t]*\$[a-zA-Z_][a-zA-Z0-9_]*[ \t]*=[ \t]*(?=[a-zA-Z]+-[a-zA-Z])")
+# Codex may report the actual native shell launcher and its single script argument.
+# Unwrap only literal invocations without expansion, escapes, or extra arguments.
+POSIX_BODY = re.compile(r"""\s+-(?:c|lc)\s+(['"])([^'"\r\n`$]+)\1\s*""")
+POWERSHELL_BODY = re.compile(r"""(?:\s+-(?:NoLogo|NoProfile|NonInteractive))*\s+-(?:Command|c)\s+(['"])([^'"\r\n`$]+)\1\s*""", re.I)
+SHELL_BODY = dict.fromkeys(("sh", "bash", "zsh"), POSIX_BODY) | dict.fromkeys(("pwsh", "powershell"), POWERSHELL_BODY)
+PUBLIC_FLAGS = {
+    "git status": {"--short", "--branch", "--porcelain", "-s", "-b", "-sb"},
+    "git diff": {"--check", "--stat", "--cached", "--name-only", "--name-status"},
+    "git branch": {"--show-current", "--list", "-a", "-v", "-vv"},
+    "git worktree": {"list", "--porcelain"},
+    "git rev-parse": {"--short", "HEAD", "--show-toplevel"},
+    "dotnet test": {"--no-restore", "--no-build", "--nologo", "--list-tests"},
+    "rg": {"--files", "--version"},
+}
 SCRIPT_START = re.compile(
     r"(?:[ \t]*// @exec:[^\r\n]*\r?\n)?\s*"
     r"(?:(?:const|let)\s+(?P<result>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*|(?P<inline>text\s*\(\s*))?"
@@ -55,9 +93,9 @@ STUDIO_ACTION_LIMIT = 192
 
 # tool_name: Actual shell invocation name from Codex's native call record.
 # raw_arguments: Invocation arguments supplied by Codex as an object or JSON text.
-# show_cody_build_line: Retain the exact invocation only for the public build argument schema.
-# Returns a fixed label, an admitted Cody build invocation, or None.
-def shell_command_label(tool_name, raw_arguments, *, show_cody_build_line=False):
+# show_public_arguments: Include complete, approved public command forms.
+# Returns the admitted executable and verb or a public line, never private arguments.
+def shell_command_label(tool_name, raw_arguments, *, show_public_arguments=False):
     if not isinstance(tool_name, str) or tool_name not in SHELL_TOOLS:
         return None
     if isinstance(raw_arguments, str):
@@ -70,19 +108,71 @@ def shell_command_label(tool_name, raw_arguments, *, show_cody_build_line=False)
     if not isinstance(raw_arguments, dict):
         return None
     source = raw_arguments.get("cmd") or raw_arguments.get("command")
-    if not isinstance(source, str):
+    if not isinstance(source, str) or len(source) > 65536:
         return None
-    if show_cody_build_line and is_public_cody_build_line(source):
-        return source
-    matched = TOKEN.match(source[:1024])
-    if not matched:
-        return None
-    first = next(part for part in matched.groups()[:3] if part is not None)
-    command = re.split(r"[/\\]", first)[-1].lower().removesuffix(".exe")
-    if command not in COMMANDS:
-        return None
-    verb = (matched.group(4) or "").lower()
-    return command + " " + verb if verb in COMMANDS[command].split() else command
+    source = PS_ASSIGN.sub("", source, count=1)
+    outer_command = None
+    for depth in range(2):
+        matched = PROGRAM.match(source)
+        if not matched:
+            return outer_command
+        first = next(part for part in matched.groups() if part is not None)
+        command = first.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        if command not in COMMANDS:
+            return outer_command
+        if show_public_arguments and is_public_command_line(source):
+            return source
+        rest = source[matched.end():]
+        wrapper = SHELL_BODY.get(command)
+        if depth == 0 and wrapper:
+            inner = wrapper.fullmatch(rest)
+            if inner:
+                source = inner.group(2)
+                # A computed or unknown inner action must still identify its real shell.
+                outer_command = command
+                continue
+        if command == "git":
+            directory = GIT_DIRECTORY.match(rest)
+            if directory:
+                rest = rest[directory.end():]
+                public = "git" + rest
+                if show_public_arguments and is_public_command_line(public):
+                    return public
+        verb_match = VERB.match(rest)
+        verb = verb_match.group(1).lower() if verb_match else ""
+        if verb not in COMMANDS[command].split():
+            return command
+        label = command + " " + verb
+        if show_public_arguments and label == "dotnet test":
+            # Omit a literal project or solution operand, preserving fully public trailing switches.
+            arguments = rest[verb_match.end():]
+            target = PROJECT_ARGUMENT.match(arguments)
+            if target:
+                path = next(part for part in target.groups() if part is not None)
+                if not path.startswith("-") and path.lower().endswith((".csproj", ".fsproj", ".vbproj", ".sln", ".slnx")):
+                    public = label + arguments[target.end():]
+                    if is_public_command_line(public):
+                        return public
+        return label
+
+
+# command: Complete candidate as received by the hook or broker.
+# Returns true for bounded public invocations without forwarding operands or paths.
+def is_public_command_line(command):
+    if not isinstance(command, str) or not 0 < len(command) <= STUDIO_ACTION_LIMIT:
+        return False
+    if is_public_cody_build_line(command):
+        return True
+    if not re.fullmatch(r"[A-Za-z0-9 -]+", command):
+        return False
+    fields = command.split()
+    if not fields:
+        return False
+    if re.fullmatch(r"(?:start-sleep +-seconds|sleep) +(?:0|[1-9][0-9]{0,2})", command, re.I):
+        return True
+    label = " ".join(fields[:2]) if fields[0] in {"git", "dotnet"} else fields[0]
+    flags = PUBLIC_FLAGS.get(label)
+    return flags is not None and all(arg in flags for arg in fields[len(label.split()):])
 
 
 # command: Complete literal command string admitted by the tool-script parser.
@@ -108,9 +198,9 @@ def is_public_cody_build_line(command):
 
 
 # script: Input of a pending Codex Desktop functions.exec journal record.
-# show_cody_build_line: The current-action view may keep an admitted build line.
-# Returns a safe command label, the exact admitted build line, or None for other scripts.
-def tool_script_command_label(script, *, show_cody_build_line=False):
+# show_public_arguments: Retain complete, approved public command forms.
+# Returns a safe command label or None for other scripts.
+def tool_script_command_label(script, *, show_public_arguments=False):
     if not isinstance(script, str) or len(script) > 16384:
         return None
     start = SCRIPT_START.match(script)
@@ -160,4 +250,4 @@ def tool_script_command_label(script, *, show_cody_build_line=False):
                 return None
     if any(character in command.lstrip().removeprefix("&") for character in "\r\n;|&<>()`$"):
         return None
-    return shell_command_label("exec_command", {"cmd": command}, show_cody_build_line=show_cody_build_line)
+    return shell_command_label("exec_command", {"cmd": command}, show_public_arguments=show_public_arguments)

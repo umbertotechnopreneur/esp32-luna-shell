@@ -528,13 +528,21 @@ esp_err_t LUNASHELL_audio_set_startup_cue(const int16_t *samples, size_t sample_
 uint8_t LUNASHELL_audio_input_channel_count(void);
 
 
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-// source_rate_hz: Engine PCM16 rate, 22050 or 24000 Hz; output preserves the current codec clock.
+// Speech PCM can come from the optional synthesizer or a Cody conversation.
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS || (CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT && \
+    CONFIG_LUNASHELL_BUILD_ENABLE_AUDIO && CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311)
+#define LUNASHELL_AUDIO_HAS_SPEECH_STREAM 1
+#else
+#define LUNASHELL_AUDIO_HAS_SPEECH_STREAM 0
+#endif
+
+#if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
+// source_rate_hz: Actual mono PCM16 input rate; output preserves the current codec clock.
 // request_id: Exact nonzero speech request identity retained through the session.
 // Exception: Returns busy, lifecycle, volume or codec failures; success reserves one mixer voice.
 esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint32_t request_id);
 // samples: Borrowed signed mono PCM16, consumed before return.
-// sample_count: Exact engine buffer length.
+// sample_count: Exact PCM buffer length.
 // request_id: Must match the session owned by the calling task.
 // Exception: Returns exact conversion, bounded queue or worker errors.
 esp_err_t LUNASHELL_audio_write_speech(const int16_t *samples, size_t sample_count, uint32_t request_id);

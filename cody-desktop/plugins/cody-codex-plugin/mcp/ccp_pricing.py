@@ -25,8 +25,11 @@ MAX_PAGE_BYTES = 1024 * 1024
 MAX_CACHE_BYTES = 64 * 1024
 MAX_DAY_MS = 26 * 60 * 60 * 1000  # A local day may include a daylight-saving transition.
 HEADERS = ("Credits per 1M tokens", "Input Tokens", "Cached input tokens", "Output Tokens")
+STANDARD_DECLARATION = ("The rates below are for Standard speed, quoted in credits per million "
+                        "input tokens, cached input tokens, and output tokens.")
 # Explicit catalog labels and exact hook IDs; unlisted models never inherit a similar name's rate.
 MODEL_IDS = {
+    "GPT-6.2 Astra": "gpt-6.2-astra", "GPT-6.2 Sol": "gpt-6.2-sol",
     "GPT-6 Astra": "gpt-6-astra", "GPT-6.1 Sol": "gpt-6.1-sol",
     "GPT-6 Sol": "gpt-6-sol", "GPT-6 Luna": "gpt-6-luna",
     "GPT-5.6 Sol": "gpt-5.6-sol", "GPT-5.6 Terra": "gpt-5.6-terra",
@@ -75,17 +78,26 @@ class CreditTableParser(HTMLParser):
     # self: Bounded public-document parser; only complete HTML tables are candidates.
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.tables: list[list[list[str]]] = []
+        self.tables: list[tuple[list[list[str]], bool | None]] = []
+        self.in_token_rates = False
+        self.paragraph: list[str] | None = None
+        self.standard_qualification: bool | None = None
         self.rows: list[list[str]] | None = None
         self.row: list[str] | None = None
         self.cell: list[str] | None = None
 
     # self: Parser retaining one bounded table at a time.
     # tag: Original HTML element identity.
-    # attrs: HTML attributes are intentionally not interpreted as price data.
+    # attrs: Only the section heading ID establishes scope; attributes never supply prices.
     # Raises ValueError for nested or oversized table structure.
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "table":
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.in_token_rates = tag == "h2" and dict(attrs).get("id") == "token-rates"
+            self.standard_qualification = None
+            self.paragraph = None
+        elif tag == "p" and self.in_token_rates and self.rows is None:
+            self.paragraph = []
+        elif tag == "table":
             if self.rows is not None:
                 raise ValueError("Codex pricing document has nested tables")
             self.rows = []
@@ -96,18 +108,30 @@ class CreditTableParser(HTMLParser):
 
     # self: Parser retaining bounded cell text without script or attribute inference.
     # data: Original decoded cell text.
-    # Raises ValueError for an oversized cell.
+    # Raises ValueError for an oversized cell or section paragraph.
     def handle_data(self, data: str) -> None:
         if self.cell is not None:
             self.cell.append(data)
             if sum(map(len, self.cell)) > 2048:
                 raise ValueError("Codex pricing document cell exceeds its bound")
+        elif self.paragraph is not None:
+            self.paragraph.append(data)
+            if sum(map(len, self.paragraph)) > 4096:
+                raise ValueError("Codex pricing section paragraph exceeds its bound")
 
     # self: Parser committing only complete rows and tables.
     # tag: Original closing element identity.
     # Raises ValueError for excessive document tables or rows.
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"th", "td"} and self.cell is not None and self.row is not None:
+        if tag == "p" and self.paragraph is not None:
+            paragraph = " ".join("".join(self.paragraph).split())
+            self.paragraph = None
+            if paragraph.startswith("The rates below are for "):
+                if self.standard_qualification is not None:
+                    raise ValueError("Codex token rates contain multiple speed declarations")
+                self.standard_qualification = (paragraph == STANDARD_DECLARATION or
+                                               paragraph.startswith(STANDARD_DECLARATION + " "))
+        elif tag in {"th", "td"} and self.cell is not None and self.row is not None:
             self.row.append(" ".join("".join(self.cell).split()))
             self.cell = None
         elif tag == "tr" and self.rows is not None and self.row is not None:
@@ -116,7 +140,9 @@ class CreditTableParser(HTMLParser):
             if len(self.rows) > 128:
                 raise ValueError("Codex pricing table exceeds its row bound")
         elif tag == "table" and self.rows is not None:
-            self.tables.append(self.rows)
+            # A declaration applies only to the next table in its own section.
+            self.tables.append((self.rows, self.standard_qualification))
+            self.standard_qualification = None
             self.rows = None
             if len(self.tables) > 64:
                 raise ValueError("Codex pricing document exceeds its table bound")
@@ -130,13 +156,14 @@ def parse_catalog(document: str) -> dict[str, tuple[Decimal, Decimal, Decimal]]:
     parser = CreditTableParser()
     parser.feed(document)
     parser.close()
-    tables = [rows for rows in parser.tables if rows and tuple(rows[0]) == HEADERS]
-    if len(tables) != 1 or not any(
-        "These are Standard credit rates." in cell for row in tables[0] for cell in row
-    ):
-        raise ValueError("Codex pricing requires one explicitly qualified Standard credit table")
+    tables = [(rows, standard) for rows, standard in parser.tables if rows and tuple(rows[0]) == HEADERS]
+    if len(tables) != 1:
+        raise ValueError("Codex pricing requires exactly one credit table with per-million token units")
+    rows, standard = tables[0]
+    if standard is False or (standard is None and ["These are Standard credit rates."] not in rows):
+        raise ValueError("Codex pricing table lacks its Standard speed and credit-unit qualification")
     rates: dict[str, tuple[Decimal, Decimal, Decimal]] = {}
-    for row in tables[0][1:]:
+    for row in rows[1:]:
         if not row or row[0] not in MODEL_IDS:
             continue
         model = MODEL_IDS[row[0]]

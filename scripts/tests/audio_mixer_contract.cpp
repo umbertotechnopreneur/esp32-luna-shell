@@ -195,6 +195,18 @@ void check_stream_lifecycle()
     require(complete_audio_stream_block(pipe, session, ESP_OK) == ESP_OK &&
         acknowledge_audio_stream_terminal(pipe, session, ESP_OK) == ESP_OK &&
         wait_audio_stream_terminal(pipe, session, 0) == ESP_FAIL, "retire cancellation with the original cause");
+
+    require(begin_audio_stream(pipe, 43, &session) == ESP_OK &&
+        enqueue_audio_stream(pipe, session, &extra, 1, 0) == ESP_OK &&
+        dequeue_audio_stream(pipe, session, next) == ESP_OK &&
+        enqueue_audio_stream(pipe, session, &extra, 1, 0) == ESP_OK, "queue two blocks before a user Stop");
+    require(cancel_audio_stream(pipe, session, ESP_OK) == ESP_OK &&
+        complete_audio_stream_block(pipe, session, ESP_OK) == ESP_OK &&
+        dequeue_audio_stream(pipe, session, next) == ESP_ERR_NOT_FINISHED &&
+        observe_audio_stream(pipe, session, &status) == ESP_OK && status.cancelled && status.queued_blocks == 0,
+        "a user Stop discards queued PCM without returning an empty block as playable");
+    require(acknowledge_audio_stream_terminal(pipe, session, ESP_OK) == ESP_OK &&
+        wait_audio_stream_terminal(pipe, session, 0) == ESP_OK, "user Stop must complete successfully");
 }
 } // namespace
 

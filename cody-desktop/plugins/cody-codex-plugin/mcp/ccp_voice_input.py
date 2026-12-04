@@ -15,6 +15,8 @@ import wave
 
 from ccp_windows import configure_exclusive_socket, runtime_directory
 import ccp_audio_config as audio_config
+import ccp_voice_conversation as conversation
+import ccp_voice_playback as playback
 from ccp_audio_queue import PublicAudioQueue, NativeInputRejected
 from ccp_reply_source import CodexReplySource
 
@@ -26,6 +28,8 @@ MAX_RECORDINGS = 64
 MAX_ACTIVE = 4
 WINDOW = 4
 CHAT_DIGEST_BYTES = hashlib.sha256().digest_size
+CONVERSATION_START = {tag + bytes(CHAT_DIGEST_BYTES - 1) + bytes((version,)): (mode, bool(version))
+                      for tag, mode in ((b"Q", "ask"), (b"L", "live")) for version in (0, 1)}
 AUDIO_PEER_LEASE_SECONDS = 10.0
 DESTINATION_REJECTED = 7
 REJECTED_STATUSES = (5, DESTINATION_REJECTED)
@@ -55,6 +59,22 @@ class Recording:
     submitting: bool = False
     native_queue_id: str = ""
     artifact: str = ""
+    purpose: str = "dictation"
+    conversation: object | None = None
+    playback: playback.VoicePlayback | None = None
+    control_seq: int = 0
+    control_request: tuple = ()
+    control_replies: list[bytes] = field(default_factory=list)
+    batch_playback: bool = False
+    reply_streaming: bool = False
+    received_bytes: int = 0
+    created: float = field(default_factory=time.monotonic)
+
+    # No parameters. Provider close signals its own worker without blocking the datagram receiver.
+    def end_conversation(self):
+        if self.conversation is not None:
+            self.conversation.close()
+            self.conversation = None
 
 
 class VoiceInputServer:
@@ -110,14 +130,19 @@ class VoiceInputServer:
     # Raises RuntimeError if a worker cannot retire within its bounded socket deadline.
     def close(self):
         self.stop.set()
-        if self.socket is not None:
+        try:
             if self.receiver.ident is not None:
                 self.receiver.join(timeout=1)
+            with self.lock:
+                for recording in self.records.values():
+                    recording.end_conversation()
             if self.delivery.ident is not None:
                 self.delivery.join(timeout=16)
-            if self.receiver.is_alive() or self.delivery.is_alive():
+            if any(worker.is_alive() for worker in (self.receiver, self.delivery)):
                 raise RuntimeError("CCP audio worker did not retire within its deadline")
-            self.socket.close()
+        finally:
+            if self.socket is not None:
+                self.socket.close()
 
     # self: Existing authenticated audio owner.
     # device: Exact paired identity from the bounded binary header.
@@ -136,15 +161,138 @@ class VoiceInputServer:
     # sequence: Last in-order packet identity; ACK counter has a separate nonce domain.
     # Raises OSError for the actual acknowledgement transport failure.
     def acknowledge(self, recording: Recording, sequence: int):
+        self.send_reply(recording, 0, struct.pack("!IB", sequence, recording.status))
+
+    # recording: Authenticated endpoint and session; caller owns the record lock.
+    # flag: Zero for input acknowledgement, or the corresponding control operation.
+    # body: Bounded plaintext; every distinct emission uses the next ACK nonce.
+    # Raises ValueError or OSError for nonce exhaustion or socket failure.
+    def send_reply(self, recording, flag, body):
         recording.counter += 1
         if recording.counter > 0xffffffff:
             raise ValueError("Audio acknowledgement nonce budget exhausted")
-        body = struct.pack("!IB", sequence, recording.status)
         header = HEADER.pack(b"CYA2", bytes.fromhex(recording.device), recording.session, recording.presence,
-            recording.counter, 0, len(body))
+            recording.counter, flag, len(body))
         nonce = b"ACK1" + recording.counter.to_bytes(8, "big")
         sealed = self.cipher(recording.key).encrypt(nonce, body, header)
         self.socket.sendto(header + sealed, recording.source)
+
+    # recording: Admitted conversation started explicitly on an authenticated Cody.
+    # Raises RuntimeError when the provider configuration is unavailable.
+    def open_conversation(self, recording):
+        problem = conversation.readiness_error(recording.purpose)
+        if problem:
+            raise RuntimeError(problem)
+        reply = playback.VoicePlayback()
+        recording.playback = reply
+        recording.conversation = conversation.VoiceConversation(
+            recording.purpose, reply.emit, reply.fail, on_done=reply.finish,
+            clear_playback=reply.clear, on_turn_done=reply.segment_end)
+
+    # recording: Authenticated endpoint, cached window and playback cursor under the receiver lock.
+    # sequence: Positive control request identity, independent of the upload sequence.
+    # flag: Pull or interrupt. Interrupt may supersede one missing window request.
+    # value: Playback cursor for a pull. A batch Live interrupt carries the zero-based
+    # microphone sample at which the new utterance begins. Legacy interrupts carry played frames.
+    # Raises ValueError for invalid cursors, replay or a missing conversation.
+    def control(self, recording, sequence, flag, value):
+        if recording.playback is None:
+            raise ValueError("Playback is unavailable for this audio session")
+        request = (flag, value)
+        if (sequence, request) != (recording.control_seq, recording.control_request):
+            skipped_pull = recording.batch_playback and flag == 6 and sequence == recording.control_seq + 2
+            if sequence != recording.control_seq + 1 and not skipped_pull:
+                raise ValueError("Audio control request is out of sequence")
+            if flag == 6:
+                live_cutoff = recording.batch_playback and recording.purpose == "live"
+                if live_cutoff and value > (MAX_PCM * 5 // 2):
+                    raise ValueError("Live microphone cutoff exceeds the five-minute capture limit")
+                if recording.conversation is not None:
+                    if live_cutoff:
+                        # Control may arrive before its corresponding upload window. Retain the
+                        # absolute sample offset, even when the gateway has not received it yet.
+                        if not recording.finished:
+                            recording.conversation.interrupt_live(value)
+                    else:
+                        recording.conversation.interrupt(value // 16)
+                elif not (recording.batch_playback and recording.finished):
+                    raise ValueError("Voice interruption requires an open session")
+                # A terminal reply can be in flight when the user interrupts. Let the device
+                # reconcile its cursor and fetch the same terminal state without reopening the session.
+                recording.reply_streaming = False
+                cursor = struct.pack("!I", recording.playback.index) if recording.batch_playback else b""
+                blocks = [(playback.PENDING, cursor)]
+            else:
+                blocks = self.pull_reply(recording, value)
+            replies = []
+            for ordinal, (kind, pcm) in enumerate(blocks):
+                header = struct.pack("!IB", sequence, kind)
+                if recording.batch_playback:
+                    header += bytes((ordinal, len(blocks)))
+                replies.append(header + pcm)
+            recording.control_seq, recording.control_request, recording.control_replies = sequence, request, replies
+        # Publish the whole immutable window before any I/O: partial send failures are retryable.
+        recording.touched = time.monotonic()
+        for reply in recording.control_replies:
+            self.send_reply(recording, flag, reply)
+
+    # recording: Admitted receiver record; only this receiver advances its playback cursor.
+    # cursor: First block the device has not consumed from previous requests.
+    # Raises ValueError for a skipped or stale playback cursor.
+    def pull_reply(self, recording, cursor):
+        blocks = []
+        for _ in range(WINDOW if recording.batch_playback else 1):
+            kind, pcm = recording.playback.pull(cursor)
+            if kind == playback.PENDING and blocks:
+                break
+            blocks.append((kind, pcm))
+            if kind != playback.PENDING:
+                recording.reply_streaming = kind == playback.PCM
+            if kind in (playback.EOF, playback.FAILED):
+                recording.finished = True
+                recording.status = 4
+                if kind == playback.FAILED:
+                    recording.status, recording.error = 5, recording.playback.error
+                recording.end_conversation()
+            if kind != playback.PCM:
+                break
+            cursor += 1
+        return blocks
+
+    # device: Authenticated paired identity.
+    # session: Exact utterance identity.
+    # presence: Original authenticated discovery nonce.
+    # key: Session-scoped authenticated encryption key.
+    # source: Retained UDP endpoint.
+    # payload: Validated START plaintext.
+    # now: Admission time used for the existing native readiness gate.
+    # Exceptions: Raises ValueError when the bounded active recording slots are occupied.
+    def start_recording(self, device, session, presence, key, source, payload, now):
+        if sum((not item.finished or item.conversation is not None) and item.status not in REJECTED_STATUSES
+               for item in self.records.values()) >= MAX_ACTIVE:
+            raise ValueError("Audio receiver is full")
+        conversation_mode = CONVERSATION_START.get(payload)
+        thread_id = ""
+        # Only the native WAV queue targets a selected Codex conversation.
+        if len(payload) == CHAT_DIGEST_BYTES:
+            candidate = self.responder._activity.voice_destination()
+            if candidate and hmac.compare_digest(payload, hashlib.sha256(candidate.encode("ascii")).digest()):
+                thread_id = candidate
+        recording = Recording(device, session, presence, key, source, thread_id,
+                              self.executable if thread_id else "")
+        if conversation_mode:
+            recording.purpose, recording.batch_playback = conversation_mode
+            try:
+                self.open_conversation(recording)
+            except (ValueError, ImportError, RuntimeError, OSError) as error:
+                recording.status, recording.error = 5, str(error)
+        elif not thread_id:
+            recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
+        elif not self.queue_ready_locked(thread_id, now):
+            recording.status, recording.error = 5, self.native_error or "Native audio readiness expired"
+        if recording.status in REJECTED_STATUSES:
+            print(f"CCP audio START rejected: {recording.error}", file=sys.stderr, flush=True)
+        return recording
 
     # self: Serialized receive owner with a bounded ingress budget.
     # packet: Bounded encrypted datagram; plaintext is never logged.
@@ -160,54 +308,56 @@ class VoiceInputServer:
         if not HEADER.size + 16 <= len(packet) <= MAX_PACKET:
             raise ValueError("Audio packet length is invalid")
         magic, device_bytes, session, presence, sequence, flag, size = HEADER.unpack(packet[:HEADER.size])
-        if magic != b"CYA1" or flag not in (1, 2, 3, 4) or size > 960 or size % 2 or len(packet) != HEADER.size + size + 16:
+        if magic != b"CYA1" or flag not in (1, 2, 3, 4, 5, 6) or size > 960 or (flag == 2 and size % 2) or len(packet) != HEADER.size + size + 16:
             raise ValueError("Audio header is invalid")
-        if ((flag == 1 and (sequence != 0 or size not in (0, CHAT_DIGEST_BYTES)))
-                or (flag != 1 and sequence == 0) or (flag in (3, 4) and size != 0)):
+        if ((flag == 1 and (sequence != 0 or size not in (0, CHAT_DIGEST_BYTES, CHAT_DIGEST_BYTES + 1)))
+                or (flag != 1 and sequence == 0) or (flag in (3, 4) and size != 0)
+                or (flag in (5, 6) and size != 4)):
             raise ValueError("Audio packet identity and payload kind disagree")
         device = device_bytes.hex()
         peer = self.audio_peer(device, source)
         key = hmac.new(peer.key, b"cody-audio-v1|" + session.hex().encode("ascii") + b"|" +
             presence.hex().encode("ascii"), hashlib.sha256).digest()
-        plaintext = self.cipher(key).decrypt(b"DAT1" + sequence.to_bytes(8, "big"), packet[HEADER.size:], packet[:HEADER.size])
+        domain = b"CTL1" if flag in (5, 6) else b"DAT1"
+        plaintext = self.cipher(key).decrypt(domain + sequence.to_bytes(8, "big"), packet[HEADER.size:], packet[:HEADER.size])
+        # CANCEL can overtake START only at its first distinct sequence.
+        early_cancel = flag == 4 and sequence == 1
         # Resolve any concurrent discovery rotation before taking the recording lock.
-        current_peer = self.audio_peer(device, source) if flag == 1 else peer
+        current_peer = self.audio_peer(device, source) if flag == 1 or early_cancel else peer
         with self.lock:
             identity = (device, session)
             recording = self.records.get(identity)
             if recording is None:
-                if sequence != 0 or flag != 1:
+                if flag != 1 and not early_cancel:
                     raise ValueError("Audio input requires an authenticated START")
                 nonce = presence.hex()
-                if not hmac.compare_digest(peer.key, current_peer.key) or not current_peer.admits_audio_nonce(
-                        nonce, time.monotonic()):
-                    raise ValueError("Audio START is not bound to fresh authenticated discovery")
+                now = time.monotonic()
+                if not hmac.compare_digest(peer.key, current_peer.key) or not current_peer.admits_audio_nonce(nonce, now):
+                    raise ValueError("Audio admission is not bound to fresh authenticated discovery")
                 # Retain terminal identities for replay rejection; bounded slots never evict a live recording.
-                self.records = {item: record for item, record in self.records.items()
-                    if time.monotonic() - record.touched < 180}
-                if len(self.records) >= MAX_RECORDINGS or sum(not item.finished and item.status not in REJECTED_STATUSES
-                    for item in self.records.values()) >= MAX_ACTIVE:
+                self.records = {item: record for item, record in self.records.items() if now - record.touched < 180}
+                if len(self.records) >= MAX_RECORDINGS:
                     raise ValueError("Audio receiver is full")
-                thread_id = self.responder._activity.voice_destination()
-                digest = hashlib.sha256(thread_id.encode("ascii")).digest() if thread_id else None
-                # Legacy empty START and a stale title both fail before any PCM is admitted.
-                matched = digest is not None and hmac.compare_digest(plaintext, digest)
-                recording = Recording(device, session, presence, key, source,
-                    thread_id if matched else "", self.executable)
+                if early_cancel:
+                    # Keep the identity terminal so a delayed START cannot open a provider worker.
+                    recording = Recording(device, session, presence, key, source, "")
+                else:
+                    recording = self.start_recording(device, session, presence, key, source, plaintext, now)
                 self.records[identity] = recording
-                if not matched:
-                    recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
-                elif not self.queue_ready_locked(thread_id, time.monotonic()):
-                    recording.status, recording.error = 5, self.native_error or "Native audio readiness expired"
-                if recording.status in REJECTED_STATUSES:
-                    print(f"CCP audio START rejected: {recording.error}", file=sys.stderr, flush=True)
             if recording.source != source or not hmac.compare_digest(key, recording.key):
                 raise ValueError("Audio input endpoint or retained key changed")
+            if flag in (5, 6):
+                self.control(recording, sequence, flag, int.from_bytes(plaintext, "big"))
+                return
             if flag == 4 and size == 0:
                 # Once native admission is in flight, cancellation cannot claim to undo it.
                 if not recording.submitting and not recording.accepted:
                     recording.status, recording.error = 5, "Explicitly cancelled on Cody"
+                    recording.finished = True
                     recording.pcm.clear()
+                    if recording.playback is not None:
+                        recording.playback.fail(recording.error)
+                    recording.end_conversation()
                 recording.expected = max(recording.expected, sequence + 1)
                 self.acknowledge(recording, sequence)
                 return
@@ -226,21 +376,40 @@ class VoiceInputServer:
                 if flag == 1 and sequence != 0:
                     raise ValueError("Audio START replay is invalid")
                 if flag == 2:
-                    if size == 0 or len(recording.pcm) + size > MAX_PCM:
-                        recording.status, recording.error = 5, "Audio input exceeds its 60-second bound"
+                    limit = MAX_PCM * (5 if recording.purpose == "live" else 1)
+                    if size == 0 or recording.received_bytes + size > limit:
+                        recording.status, recording.error = 5, "Audio input exceeds its session bound"
+                        recording.end_conversation()
                     else:
-                        recording.pcm.extend(plaintext)
-                        recording.status = 2
+                        recording.received_bytes += size
+                        if recording.purpose == "dictation":
+                            recording.pcm.extend(plaintext)
+                        else:
+                            try:
+                                recording.conversation.feed_pcm_16k(plaintext)
+                            except (ValueError, RuntimeError, OSError, queue.Full) as error:
+                                recording.status, recording.error = 5, str(error)
+                                recording.end_conversation()
+                        if recording.status != 5:
+                            recording.status = 2
                 elif flag == 3:
-                    if size != 0 or not recording.pcm:
+                    if not recording.received_bytes:
                         recording.status, recording.error = 5, "Audio END has no complete PCM"
+                        recording.end_conversation()
                     else:
                         recording.finished = True
                         recording.status = 3
-                        try:
-                            self.jobs.put_nowait(recording)
-                        except queue.Full:
-                            recording.status, recording.error = 5, "Native audio delivery queue is full"
+                        if recording.purpose in ("ask", "live"):
+                            try:
+                                recording.conversation.finish_input()
+                            except (RuntimeError, ValueError, OSError, queue.Full) as error:
+                                recording.status, recording.error = 5, str(error)
+                                recording.end_conversation()
+                        else:
+                            try:
+                                self.jobs.put_nowait(recording)
+                            except queue.Full:
+                                recording.status, recording.error = 5, "Audio delivery queue is full"
                 recording.expected += 1
             self.acknowledge(recording, recording.expected - 1 if recording.expected else sequence)
 
@@ -251,6 +420,11 @@ class VoiceInputServer:
         while not self.stop.is_set():
             with self.lock:
                 for recording in self.records.values():
+                    if (recording.conversation is not None and
+                            (time.monotonic() - recording.touched > 10 or time.monotonic() - recording.created > 360)):
+                        recording.status, recording.error = 5, "Voice session expired"
+                        recording.playback.fail(recording.error)
+                        recording.end_conversation()
                     if (not recording.finished and recording.status not in REJECTED_STATUSES
                             and time.monotonic() - recording.touched > 10):
                         recording.status, recording.error = 5, "Audio capture stopped before END"
@@ -481,6 +655,8 @@ class VoiceInputServer:
                 "delivery_route": "public_audio_queue",
                 "delivery_scope": "queue_admission_only",
                 "transcription_available": False,
+                "ask_unavailable_reason": conversation.readiness_error("ask") or None,
+                "live_unavailable_reason": conversation.readiness_error("live") or None,
                 "native_configuration_source": self.configuration_source,
                 "native_ready": native_ready,
                 "native_error": self.native_error or None,
@@ -488,11 +664,15 @@ class VoiceInputServer:
                     "recording_id": item.session.hex(), "thread_id": item.thread_id,
                     "native_queue_id": item.native_queue_id or None, "artifact": item.artifact or None,
                     "unconfirmed": item.status == 6,
-                    "codex_accepted": item.accepted, "error": item.error or None} for item in self.records.values()]}
+                    "purpose": item.purpose,
+                    "active": item.conversation is not None,
+                    "connecting": item.conversation is not None and not item.conversation.ready.is_set(),
+                    "reply_streaming": item.reply_streaming,
+                    "codex_accepted": item.purpose == "dictation" and item.accepted, "error": item.error or None} for item in self.records.values()]}
 
 
 # No parameters: read-only audio diagnostics; never selects a chat or starts a capture.
 def tool_definition():
-    return {"name": "ccp_audio_status", "description": "Read Cody WAV queue status; queue admission does not prove transcription or model understanding.",
+    return {"name": "ccp_audio_status", "description": "Read Cody conversation availability and Codex WAV queue admission status.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}

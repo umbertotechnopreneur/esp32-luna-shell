@@ -18,7 +18,12 @@ constexpr char kTag[] = "CODY_audio_view";
 constexpr DamageRect kContentBounds{73, 90, 393, 383};
 constexpr CODY2D::Rect kHeading{73, 90, 320, 38};
 constexpr CODY2D::Rect kLegend{73, 130, 320, 22};
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+constexpr CODY2D::Rect kClose{89, 321, 110, 60};
+constexpr CODY2D::Rect kVoiceTools{201, 321, 178, 60};
+#else
 constexpr CODY2D::Rect kClose{113, 321, 240, 60};
+#endif
 constexpr std::array<CODY2D::Rect, 3> kBars{{{143, 183, 180, 14}, {143, 233, 180, 14}, {143, 283, 180, 14}}};
 constexpr std::array<CODY2D::Rect, 4> kAdjustments{{{93, 174, 40, 40}, {333, 174, 40, 40},
     {93, 224, 40, 40}, {333, 224, 40, 40}}};
@@ -198,6 +203,10 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
             {static_cast<uint16_t>(bounds.x + 18), static_cast<uint16_t>(bounds.y + 12), 3, 16}, color);
         if (error != ESP_OK) return result("draw audio adjustment", error);
     }
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    const auto tools_error = CODY2D::draw_text_rows(view->voice_tools, view->voice_tools.text.length, strip, first_row, first_column);
+    if (tools_error != ESP_OK) return tools_error;
+#endif
     return result("draw Close", UI::draw_text_action(view->close, strip, first_row, first_column));
 }
 
@@ -323,6 +332,9 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
         if (error == ESP_OK) error = prepare_line(Typography::monospace(), readout.data(), {228, top, 95, 25},
             level.state == MicrophoneLevelState::Current ? kWhite : kMuted, view.captions[3U + channel * 2U]);
     }
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    if (error == ESP_OK) error = UI::prepare_text(body_font, "Voice tools", kVoiceTools, kCyan, view.voice_tools, 28);
+#endif
     view.close = {kClose, {}, 0, 0, true};
     view.close.icon = CODY2D::ActionIcon::Close;
     constexpr auto close_tone = UI::ButtonTone::Secondary;
@@ -357,6 +369,16 @@ bool audio_close_at(const AudioView &view, CODY2D::Point point)
 {
     return view.valid && CODY2D::capsule_contains(view.close, point);
 }
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+// view: Retired Audio page; the renderer and hit test share the same bounds.
+// point: Logical touch position.
+bool audio_voice_tools_at(const AudioView &view, CODY2D::Point point)
+{
+    return view.valid && point.x >= kVoiceTools.x && point.x < kVoiceTools.x + kVoiceTools.width &&
+        point.y >= kVoiceTools.y && point.y < kVoiceTools.y + kVoiceTools.height;
+}
+#endif
 
 // view: Last retired Audio presentation and its admitted adjustment controls.
 // point: Logical touch position in the same rotation.

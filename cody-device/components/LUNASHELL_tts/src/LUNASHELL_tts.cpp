@@ -15,6 +15,7 @@
  * VBWR E */
 
 #include "LUNASHELL_tts.hpp"
+#include "LUNASHELL_audio_conversation.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_platform.h"
 #include "LUNASHELL_tts_storage.h"
@@ -185,9 +186,10 @@ esp_err_t publish(SpeechState state, esp_err_t error)
 }
 
 // observation: Receives a coherent aged canonical view, never a sensor-side read.
-// Exception: Refuses standby and unavailable SD; normal requests also require allowed clock policy.
+// Exception: Refuses a reserved conversation speaker, standby, or unavailable SD; normal requests also require allowed clock policy.
 esp_err_t read_policy(SpeechObservation &observation)
 {
+    if (conversation_speech_reserved.load(std::memory_order_acquire)) return ESP_ERR_INVALID_STATE;
     esp_err_t error = DeviceSnapshotService::instance().readSpeechObservation(observation);
     if (error != ESP_OK) return error;
     if (observation.operating_state != DeviceOperatingState::Active) return ESP_ERR_INVALID_STATE;
@@ -511,6 +513,10 @@ esp_err_t admit_speech(const SpeechRequest &request, uint32_t &request_id, Reque
            (event->kind == CodexEventKind::ReplyReady && event->state == CodexEventState::Pending))))
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_request_mutex);
+    if (conversation_speech_reserved.load(std::memory_order_acquire)) {
+        ESP_LOGE(TAG, "Speech admission rejected: conversation has priority (%s)", esp_err_to_name(ESP_ERR_NOT_FINISHED));
+        return ESP_ERR_NOT_FINISHED;
+    }
     if (s_power_off_sealed) {
         ESP_LOGE(TAG, "Speech admission rejected: power-off sealed (%s)", esp_err_to_name(ESP_ERR_INVALID_STATE));
         return ESP_ERR_INVALID_STATE;

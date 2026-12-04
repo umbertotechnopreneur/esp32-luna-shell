@@ -23,7 +23,7 @@ from enum import Enum
 import re
 from typing import Any
 
-from ccp_studio_command import (COMMAND_LABELS, SHELL_TOOLS, is_public_cody_build_line,
+from ccp_studio_command import (COMMAND_LABELS, SHELL_TOOLS, is_public_command_line,
                                 shell_command_label, tool_script_command_label)
 
 
@@ -144,9 +144,9 @@ def hook_metadata(payload: Any) -> dict[str, Any]:
         tool_input = payload.get("tool_input")
         if tool == "functions.exec":
             script = tool_input.get("code") if isinstance(tool_input, dict) else tool_input
-            label = tool_script_command_label(script, show_cody_build_line=True)
+            label = tool_script_command_label(script, show_public_arguments=True)
         else:
-            label = shell_command_label(tool, tool_input, show_cody_build_line=True)
+            label = shell_command_label(tool, tool_input, show_public_arguments=True)
         if label:
             metadata["command_label"] = label
     if event is HookEvent.TOOL_END and payload.get("tool_name") == QUESTION_TOOL_NAME:
@@ -237,7 +237,7 @@ def decode_hook(payload: dict[str, Any], now_ns: int) -> CodexHook:
         if (event is not HookEvent.TOOL_START or
                 (tool_name not in SHELL_TOOLS and tool_name != "functions.exec") or
                 not isinstance(label, str) or
-                (label not in COMMAND_LABELS and not is_public_cody_build_line(label))):
+                (label not in COMMAND_LABELS and not is_public_command_line(label))):
             raise ValueError("Command label requires an active shell invocation and an approved display form")
         command_label = label
         kind = ToolKind.COMMAND

@@ -148,23 +148,31 @@ def check_audio_mixer(compiler: str) -> None:
     executable = output / "audio-mixer-contract.exe"
     includes = ("cody-device/simulator/native/audio_platform", "cody-device/simulator/native/platform",
                 "cody-device/components/LUNASHELL_platform/include", "cody-device/components/LUNASHELL_platform/src/audio")
-    definitions = ("CONFIG_LUNASHELL_BUILD_ENABLE_TTS=1", "CONFIG_LUNASHELL_BUILD_ENABLE_AUDIO=1",
+    definitions = ("CONFIG_LUNASHELL_BUILD_ENABLE_AUDIO=1",
                    "CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311=1",
                    "CONFIG_LUNASHELL_BUILD_AUDIO_INPUT_DRIVER_NONE=1")
-    # The ordinary native simulator omits TTS. Compile the actual enabled owner against its desktop BSP.
-    owner = ("cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_audio.cpp",)
-    owner_object = output / "LUNASHELL_audio.obj"
-    command = compile_command(compiler, includes, owner, owner_object, definitions, cxx_standard=20)
-    if Path(compiler).stem.lower() == "cl":
-        # /Fe names a linked image. With /c, name the object explicitly using /Fo.
-        command = [option for option in command if not option.startswith(("/Fo", "/Fe"))]
-        command.extend(("/c", f"/Fo{owner_object}"))
-    else:
-        # Clang/GCC retain compile_command's explicit -o <object> destination.
-        command.append("-c")
-    run_stage(command, output, "compile-tts-owner")
-    if not owner_object.is_file():
-        raise FileNotFoundError(f"The TTS owner compilation did not produce {owner_object}")
+    audio_sources = Path("cody-device/components/LUNASHELL_platform/src/audio")
+    # Compile both producers against the native BSP. Conversation uses the same mixer
+    # with local synthesis disabled, as it does in the Linux simulator.
+    owners = (
+        ("tts", "LUNASHELL_audio.cpp", ("CONFIG_LUNASHELL_BUILD_ENABLE_TTS=1",)),
+        ("conversation-mixer", "LUNASHELL_audio.cpp", ("CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT=1",)),
+        ("conversation-reply", "LUNASHELL_voice_reply.cpp", ("CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT=1",)),
+    )
+    for name, source, options in owners:
+        owner_object = output / f"{name}.obj"
+        command = compile_command(compiler, includes, (audio_sources / source,), owner_object,
+                                  definitions + options, cxx_standard=20)
+        if Path(compiler).stem.lower() == "cl":
+            # /Fe names a linked image. With /c, name the object explicitly using /Fo.
+            command = [option for option in command if not option.startswith(("/Fo", "/Fe"))]
+            command.extend(("/c", f"/Fo{owner_object}"))
+        else:
+            # Clang/GCC retain compile_command's explicit -o <object> destination.
+            command.append("-c")
+        run_stage(command, output, f"compile-{name}")
+        if not owner_object.is_file():
+            raise FileNotFoundError(f"Missing {name} owner object: {owner_object}")
     sources = ("scripts/tests/audio_mixer_contract.cpp",)
     run_stage(compile_command(compiler, includes, sources, executable, definitions, cxx_standard=20), output, "compile")
     result = run_stage([str(executable)], output, "audio-mixer")
@@ -210,7 +218,7 @@ def main(argv=None) -> None:
     modes.add_argument("--simd-model", action="store_true",
                        help="Exercise firmware packing/dispatch with a host arithmetic model, not S3 assembly")
     modes.add_argument("--audio-mixer-only", action="store_true",
-                       help="Compile the TTS output owner and check streams, mixer admission, PCM gain and device event cues")
+                       help="Compile local and remote speech output owners and check streams, mixer admission, PCM gain and device event cues")
     args = parser.parse_args(argv)
     if args.audio_mixer_only:
         check_audio_mixer(resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler())
