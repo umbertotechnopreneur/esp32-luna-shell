@@ -2221,6 +2221,9 @@ def tool_result(payload: dict[str, Any], summary: str, is_error: bool = False) -
 # Raises OSError or RuntimeError for responder, network or persistence failures.
 def call_tool(service: CcpService, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     service.responder.require_running()
+    if name.startswith("ccp_work_note_"):
+        note = service.responder.audio.notes.run_tool(name, arguments)
+        return tool_result(note, "Local Cody work-note review result.")
     if name == "ccp_audio_status":
         if arguments:
             raise ValueError("Audio status takes no arguments")
@@ -2470,7 +2473,7 @@ def tool_catalog() -> list[dict[str, Any]]:
                 "openWorldHint": False,
             },
         },
-    ] + activity_tool_catalog() + [state_tools.tool_definition()] + interactions.tool_catalog() + clock.tool_catalog() + preferred_name.tool_catalog() + [voice_input.tool_definition(), debug_tool_definition()] + [reset.tool_definition(operation) for operation in reset.ResetOperation]
+    ] + activity_tool_catalog() + [state_tools.tool_definition()] + interactions.tool_catalog() + clock.tool_catalog() + preferred_name.tool_catalog() + voice_input.work_notes.note_tool_definitions() + [voice_input.tool_definition(), debug_tool_definition()] + [reset.tool_definition(operation) for operation in reset.ResetOperation]
 
 
 # No parameters: exposes the same device diagnostic screen in both build modes.

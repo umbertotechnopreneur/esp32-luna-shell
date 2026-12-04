@@ -15,6 +15,9 @@ import wave
 
 from ccp_windows import configure_exclusive_socket, runtime_directory
 import ccp_audio_config as audio_config
+import ccp_work_notes as work_notes
+import ccp_voice_conversation as conversation
+import ccp_voice_playback as playback
 from ccp_audio_queue import PublicAudioQueue, NativeInputRejected
 from ccp_reply_source import CodexReplySource
 
@@ -55,6 +58,21 @@ class Recording:
     submitting: bool = False
     native_queue_id: str = ""
     artifact: str = ""
+    purpose: str = "dictation"
+    note_id: str = ""
+    conversation: object | None = None
+    playback: playback.VoicePlayback | None = None
+    control_seq: int = 0
+    control_request: tuple = ()
+    control_reply: bytes = b""
+    received_bytes: int = 0
+    created: float = field(default_factory=time.monotonic)
+
+    # No parameters. Provider close signals its own worker without blocking the datagram receiver.
+    def end_conversation(self):
+        if self.conversation is not None:
+            self.conversation.close()
+            self.conversation = None
 
 
 class VoiceInputServer:
@@ -63,6 +81,7 @@ class VoiceInputServer:
     # Exceptions: Configuration failures remain explicit optional state for the readiness owner.
     def __init__(self, responder):
         self.responder = responder
+        self.notes = work_notes.WorkNotesService(runtime_directory())
         self.socket = None
         self.error = ""
         self.rejections = 0
@@ -72,6 +91,8 @@ class VoiceInputServer:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.jobs = queue.Queue(maxsize=MAX_ACTIVE)
+        self.note_jobs = queue.Queue(maxsize=MAX_ACTIVE)
+        self.note_writer = threading.Thread(target=self.save_notes, name="CCP-note-inbox", daemon=True)
         self.reply_reads = queue.Queue(maxsize=8)
         self.executable = ""
         self.queue_client = None
@@ -87,13 +108,16 @@ class VoiceInputServer:
 
     # self: Optional audio owner; failures remain visible without replacing CCP presence.
     def start(self):
+        # Previously saved notes can progress even when the LAN receiver is unavailable.
         try:
+            self.notes.start()
             from cryptography.hazmat.primitives.ciphers.aead import AESGCM
             self.cipher = AESGCM
             self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             configure_exclusive_socket(self.socket)
             self.socket.bind(("0.0.0.0", PORT))
             self.socket.settimeout(0.2)
+            self.note_writer.start()
             self.receiver.start()
             self.delivery.start()
         except (ImportError, OSError, RuntimeError) as error:
@@ -110,14 +134,22 @@ class VoiceInputServer:
     # Raises RuntimeError if a worker cannot retire within its bounded socket deadline.
     def close(self):
         self.stop.set()
-        if self.socket is not None:
+        try:
             if self.receiver.ident is not None:
                 self.receiver.join(timeout=1)
+            with self.lock:
+                for recording in self.records.values():
+                    recording.end_conversation()
+            if self.note_writer.ident is not None:
+                self.note_writer.join(timeout=10)
             if self.delivery.ident is not None:
                 self.delivery.join(timeout=16)
-            if self.receiver.is_alive() or self.delivery.is_alive():
+            if any(worker.is_alive() for worker in (self.receiver, self.delivery, self.note_writer)):
                 raise RuntimeError("CCP audio worker did not retire within its deadline")
-            self.socket.close()
+        finally:
+            if self.socket is not None:
+                self.socket.close()
+            self.notes.close()
 
     # self: Existing authenticated audio owner.
     # device: Exact paired identity from the bounded binary header.
@@ -136,15 +168,66 @@ class VoiceInputServer:
     # sequence: Last in-order packet identity; ACK counter has a separate nonce domain.
     # Raises OSError for the actual acknowledgement transport failure.
     def acknowledge(self, recording: Recording, sequence: int):
+        self.send_reply(recording, 0, struct.pack("!IB", sequence, recording.status))
+
+    # recording: Authenticated endpoint and session; caller owns the record lock.
+    # flag: Zero for input acknowledgement, or the corresponding control operation.
+    # body: Bounded plaintext; every distinct emission uses the next ACK nonce.
+    # Raises ValueError or OSError for nonce exhaustion or socket failure.
+    def send_reply(self, recording, flag, body):
         recording.counter += 1
         if recording.counter > 0xffffffff:
             raise ValueError("Audio acknowledgement nonce budget exhausted")
-        body = struct.pack("!IB", sequence, recording.status)
         header = HEADER.pack(b"CYA2", bytes.fromhex(recording.device), recording.session, recording.presence,
-            recording.counter, 0, len(body))
+            recording.counter, flag, len(body))
         nonce = b"ACK1" + recording.counter.to_bytes(8, "big")
         sealed = self.cipher(recording.key).encrypt(nonce, body, header)
         self.socket.sendto(header + sealed, recording.source)
+
+    # recording: Admitted session; its chat identity is frozen at START.
+    # Raises RuntimeError when the optional provider or its configuration is unavailable.
+    def open_conversation(self, recording):
+        problem = conversation.readiness_error(recording.purpose)
+        if problem:
+            raise RuntimeError(problem)
+        reply = playback.VoicePlayback()
+        recording.playback = reply
+        recording.conversation = conversation.VoiceConversation(
+            recording.purpose,
+            lambda name: playback.read_voice_tool(self.responder._activity, recording.thread_id, name),
+            reply.emit, reply.fail, on_done=reply.finish, clear_playback=reply.clear,
+            on_turn_done=reply.segment_end)
+
+    # recording: Authenticated, endpoint-bound session with a separate control nonce domain.
+    # sequence: Stop-and-wait control request identity.
+    # flag: 5 pulls a playback block; 6 interrupts using the measured speaker frame count.
+    # value: Requested output index or played frame count.
+    # Raises ValueError for invalid replay, missing session or a skipped control sequence.
+    def control(self, recording, sequence, flag, value):
+        if recording.playback is None:
+            raise ValueError("Playback is unavailable for this audio session")
+        if sequence == recording.control_seq and (flag, value) == recording.control_request:
+            self.send_reply(recording, flag, recording.control_reply)
+            return
+        if sequence != recording.control_seq + 1:
+            raise ValueError("Audio control request is out of sequence")
+        if flag == 5:
+            kind, pcm = recording.playback.pull(value)
+            if kind in (playback.EOF, playback.FAILED):
+                recording.finished = True
+                recording.status = 4
+                if kind == playback.FAILED:
+                    recording.status, recording.error = 5, recording.playback.error
+                recording.end_conversation()
+        else:
+            if recording.conversation is None:
+                raise ValueError("Voice interruption requires an open session")
+            recording.conversation.interrupt(value // 16)
+            kind, pcm = 0, b""
+        body = struct.pack("!IB", sequence, kind) + pcm
+        recording.control_seq, recording.control_request, recording.control_reply = sequence, (flag, value), body
+        recording.touched = time.monotonic()
+        self.send_reply(recording, flag, body)
 
     # self: Serialized receive owner with a bounded ingress budget.
     # packet: Bounded encrypted datagram; plaintext is never logged.
@@ -160,16 +243,18 @@ class VoiceInputServer:
         if not HEADER.size + 16 <= len(packet) <= MAX_PACKET:
             raise ValueError("Audio packet length is invalid")
         magic, device_bytes, session, presence, sequence, flag, size = HEADER.unpack(packet[:HEADER.size])
-        if magic != b"CYA1" or flag not in (1, 2, 3, 4) or size > 960 or size % 2 or len(packet) != HEADER.size + size + 16:
+        if magic != b"CYA1" or flag not in (1, 2, 3, 4, 5, 6) or size > 960 or (flag == 2 and size % 2) or len(packet) != HEADER.size + size + 16:
             raise ValueError("Audio header is invalid")
-        if ((flag == 1 and (sequence != 0 or size not in (0, CHAT_DIGEST_BYTES)))
-                or (flag != 1 and sequence == 0) or (flag in (3, 4) and size != 0)):
+        if ((flag == 1 and (sequence != 0 or size not in (0, CHAT_DIGEST_BYTES, CHAT_DIGEST_BYTES + 1)))
+                or (flag != 1 and sequence == 0) or (flag in (3, 4) and size != 0)
+                or (flag in (5, 6) and size != 4)):
             raise ValueError("Audio packet identity and payload kind disagree")
         device = device_bytes.hex()
         peer = self.audio_peer(device, source)
         key = hmac.new(peer.key, b"cody-audio-v1|" + session.hex().encode("ascii") + b"|" +
             presence.hex().encode("ascii"), hashlib.sha256).digest()
-        plaintext = self.cipher(key).decrypt(b"DAT1" + sequence.to_bytes(8, "big"), packet[HEADER.size:], packet[:HEADER.size])
+        domain = b"CTL1" if flag in (5, 6) else b"DAT1"
+        plaintext = self.cipher(key).decrypt(domain + sequence.to_bytes(8, "big"), packet[HEADER.size:], packet[:HEADER.size])
         # Resolve any concurrent discovery rotation before taking the recording lock.
         current_peer = self.audio_peer(device, source) if flag == 1 else peer
         with self.lock:
@@ -185,29 +270,48 @@ class VoiceInputServer:
                 # Retain terminal identities for replay rejection; bounded slots never evict a live recording.
                 self.records = {item: record for item, record in self.records.items()
                     if time.monotonic() - record.touched < 180}
-                if len(self.records) >= MAX_RECORDINGS or sum(not item.finished and item.status not in REJECTED_STATUSES
+                if len(self.records) >= MAX_RECORDINGS or sum((not item.finished or item.conversation is not None) and item.status not in REJECTED_STATUSES
                     for item in self.records.values()) >= MAX_ACTIVE:
                     raise ValueError("Audio receiver is full")
                 thread_id = self.responder._activity.voice_destination()
                 digest = hashlib.sha256(thread_id.encode("ascii")).digest() if thread_id else None
                 # Legacy empty START and a stale title both fail before any PCM is admitted.
-                matched = digest is not None and hmac.compare_digest(plaintext, digest)
+                is_note = plaintext == b"N" + bytes(CHAT_DIGEST_BYTES)
+                mode = {b"Q": "ask", b"L": "live"}.get(plaintext[:1]) if len(plaintext) == CHAT_DIGEST_BYTES + 1 else None
+                supplied_digest = plaintext[1:] if mode else plaintext
+                matched = digest is not None and hmac.compare_digest(supplied_digest, digest)
                 recording = Recording(device, session, presence, key, source,
                     thread_id if matched else "", self.executable)
                 self.records[identity] = recording
-                if not matched:
+                if is_note:
+                    recording.purpose = "note"
+                    if not self.notes.enabled():
+                        recording.status, recording.error = 5, "Work notes are disabled on this PC"
+                elif not matched:
                     recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
+                elif mode:
+                    recording.purpose = mode
+                    try:
+                        self.open_conversation(recording)
+                    except (ValueError, ImportError, RuntimeError, OSError) as error:
+                        recording.status, recording.error = 5, str(error)
                 elif not self.queue_ready_locked(thread_id, time.monotonic()):
                     recording.status, recording.error = 5, self.native_error or "Native audio readiness expired"
                 if recording.status in REJECTED_STATUSES:
                     print(f"CCP audio START rejected: {recording.error}", file=sys.stderr, flush=True)
             if recording.source != source or not hmac.compare_digest(key, recording.key):
                 raise ValueError("Audio input endpoint or retained key changed")
+            if flag in (5, 6):
+                self.control(recording, sequence, flag, int.from_bytes(plaintext, "big"))
+                return
             if flag == 4 and size == 0:
                 # Once native admission is in flight, cancellation cannot claim to undo it.
                 if not recording.submitting and not recording.accepted:
                     recording.status, recording.error = 5, "Explicitly cancelled on Cody"
                     recording.pcm.clear()
+                    if recording.playback is not None:
+                        recording.playback.fail(recording.error)
+                    recording.end_conversation()
                 recording.expected = max(recording.expected, sequence + 1)
                 self.acknowledge(recording, sequence)
                 return
@@ -226,21 +330,41 @@ class VoiceInputServer:
                 if flag == 1 and sequence != 0:
                     raise ValueError("Audio START replay is invalid")
                 if flag == 2:
-                    if size == 0 or len(recording.pcm) + size > MAX_PCM:
-                        recording.status, recording.error = 5, "Audio input exceeds its 60-second bound"
+                    limit = MAX_PCM * (5 if recording.purpose == "live" else 1)
+                    if size == 0 or recording.received_bytes + size > limit:
+                        recording.status, recording.error = 5, "Audio input exceeds its session bound"
+                        recording.end_conversation()
                     else:
-                        recording.pcm.extend(plaintext)
-                        recording.status = 2
+                        recording.received_bytes += size
+                        if recording.purpose in ("dictation", "note"):
+                            recording.pcm.extend(plaintext)
+                        else:
+                            try:
+                                recording.conversation.feed_pcm_16k(plaintext)
+                            except (ValueError, RuntimeError, OSError, queue.Full) as error:
+                                recording.status, recording.error = 5, str(error)
+                                recording.end_conversation()
+                        if recording.status != 5:
+                            recording.status = 2
                 elif flag == 3:
-                    if size != 0 or not recording.pcm:
+                    if not recording.received_bytes:
                         recording.status, recording.error = 5, "Audio END has no complete PCM"
+                        recording.end_conversation()
                     else:
                         recording.finished = True
                         recording.status = 3
-                        try:
-                            self.jobs.put_nowait(recording)
-                        except queue.Full:
-                            recording.status, recording.error = 5, "Native audio delivery queue is full"
+                        if recording.purpose in ("ask", "live"):
+                            try:
+                                recording.conversation.finish_input()
+                            except (RuntimeError, ValueError, OSError, queue.Full) as error:
+                                recording.status, recording.error = 5, str(error)
+                                recording.end_conversation()
+                        else:
+                            try:
+                                destination_jobs = self.note_jobs if recording.purpose == "note" else self.jobs
+                                destination_jobs.put_nowait(recording)
+                            except queue.Full:
+                                recording.status, recording.error = 5, "Audio delivery queue is full"
                 recording.expected += 1
             self.acknowledge(recording, recording.expected - 1 if recording.expected else sequence)
 
@@ -251,6 +375,11 @@ class VoiceInputServer:
         while not self.stop.is_set():
             with self.lock:
                 for recording in self.records.values():
+                    if (recording.conversation is not None and
+                            (time.monotonic() - recording.touched > 10 or time.monotonic() - recording.created > 360)):
+                        recording.status, recording.error = 5, "Voice session expired"
+                        recording.playback.fail(recording.error)
+                        recording.end_conversation()
                     if (not recording.finished and recording.status not in REJECTED_STATUSES
                             and time.monotonic() - recording.touched > 10):
                         recording.status, recording.error = 5, "Audio capture stopped before END"
@@ -394,6 +523,37 @@ class VoiceInputServer:
                     self.error = str(error)
                 print(f"CCP audio queue cleanup failed: {error}", file=sys.stderr, flush=True)
 
+    # No parameters. Persist notes on a separate worker so native Codex readiness
+    # checks and queue calls cannot delay a receipt for the private inbox.
+    # Exceptions: Storage failures become explicit session errors; no receipt is issued.
+    def save_notes(self):
+        while not self.stop.is_set() or self.receiver.is_alive() or not self.note_jobs.empty():
+            try:
+                recording = self.note_jobs.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                with self.lock:
+                    if recording.status in REJECTED_STATUSES:
+                        continue
+                    recording.submitting = True
+                    pcm = bytes(recording.pcm)
+                receipt = self.notes.accept_pcm(recording.device, recording.session.hex(), pcm)
+                with self.lock:
+                    recording.note_id = receipt["note_id"]
+                    if receipt["status"] == "discarded":
+                        recording.status, recording.error = 5, "This note was already discarded"
+                    else:
+                        recording.status, recording.accepted = 4, True
+            except Exception as error:
+                with self.lock:
+                    recording.status, recording.error = 5, str(error)
+                print(f"CCP note persistence failed: {error}", file=sys.stderr, flush=True)
+            finally:
+                with self.lock:
+                    recording.pcm.clear()
+                self.note_jobs.task_done()
+
     # self: File/queue worker, independent of authenticated UDP reception.
     def deliver_recordings(self):
         while not self.stop.is_set():
@@ -481,6 +641,9 @@ class VoiceInputServer:
                 "delivery_route": "public_audio_queue",
                 "delivery_scope": "queue_admission_only",
                 "transcription_available": False,
+                "work_notes_enabled": self.notes.enabled(),
+                "ask_unavailable_reason": conversation.readiness_error("ask") or None,
+                "live_unavailable_reason": conversation.readiness_error("live") or None,
                 "native_configuration_source": self.configuration_source,
                 "native_ready": native_ready,
                 "native_error": self.native_error or None,
@@ -488,7 +651,8 @@ class VoiceInputServer:
                     "recording_id": item.session.hex(), "thread_id": item.thread_id,
                     "native_queue_id": item.native_queue_id or None, "artifact": item.artifact or None,
                     "unconfirmed": item.status == 6,
-                    "codex_accepted": item.accepted, "error": item.error or None} for item in self.records.values()]}
+                    "purpose": item.purpose, "note_id": item.note_id or None,
+                    "codex_accepted": item.purpose == "dictation" and item.accepted, "error": item.error or None} for item in self.records.values()]}
 
 
 # No parameters: read-only audio diagnostics; never selects a chat or starts a capture.

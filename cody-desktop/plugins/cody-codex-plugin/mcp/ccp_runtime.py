@@ -47,6 +47,10 @@ from ccp_windows import (CONTROL_PORT, configure_exclusive_socket, control_key_p
 
 
 MAX_REQUEST_BYTES = 65536
+# Two 24k-character transcripts plus the complete bounded draft fit in 512 KiB of UTF-8.
+MAX_NOTE_BYTES = 512 * 1024
+NOTE_CONTENT_ROUTE = "/ccp/work-note-content"
+NOTE_CONTENT_TOOLS = frozenset(("ccp_work_note_read", "ccp_work_note_edit", "ccp_work_note_list"))
 IDLE_GRACE_SECONDS = 60.0
 LEASE_RENEW_SECONDS = 10.0
 LEASE_RETRY_SECONDS = (1.0, 3.0, 10.0, 30.0)
@@ -75,24 +79,36 @@ def control_secret(create: bool = False) -> str:
     return ccp.unprotect_secret(protected).hex()
 
 
+# operation: Local control operation.
+# payload: Original JSON-RPC envelope; only an exact work-note content tool gets the larger UTF-8 budget.
+# Exceptions: None. Malformed requests keep the small envelope until normal dispatch rejects them.
+def note_content_request(operation: str, payload: Any) -> bool:
+    if operation != "mcp" or not isinstance(payload, dict) or payload.get("method") != "tools/call":
+        return False
+    params = payload.get("params")
+    return isinstance(params, dict) and isinstance(params.get("name"), str) and params["name"] in NOTE_CONTENT_TOOLS
+
+
 # operation: Broker operation name, never a URL or arbitrary command.
 # payload: Bounded request body, stripped of hook contents before this boundary.
 # secret: Per-user DPAPI-unwrapped local control credential.
 # timeout: Maximum seconds allowed for the local HTTP exchange.
 # Raises OSError, RuntimeError or ValueError for transport, authentication or operation errors.
 def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: float = 2.0) -> Any:
+    note_content = note_content_request(operation, payload)
+    limit = MAX_NOTE_BYTES if note_content else MAX_REQUEST_BYTES
     body = json.dumps({"version": ccp.SERVER_VERSION, "operation": operation, "payload": payload},
-                      separators=(",", ":")).encode("utf-8")
-    if len(body) > MAX_REQUEST_BYTES:
+                      separators=(",", ":"), ensure_ascii=not note_content).encode("utf-8")
+    if len(body) > limit:
         raise ValueError("CCP local request exceeds the bounded control envelope")
     connection = http.client.HTTPConnection("127.0.0.1", CONTROL_PORT, timeout=timeout)
     try:
-        connection.request("POST", "/ccp", body, {
+        connection.request("POST", NOTE_CONTENT_ROUTE if note_content else "/ccp", body, {
             "Authorization": "Bearer " + secret, "Content-Type": "application/json",
         })
         response = connection.getresponse()
-        raw = response.read(MAX_REQUEST_BYTES + 1)
-        if len(raw) > MAX_REQUEST_BYTES:
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
             raise RuntimeError("CCP local response exceeds its bound")
         result = json.loads(raw)
         if not isinstance(result, dict):
@@ -273,25 +289,29 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     # No parameters: authenticates before decoding any request body or mutating service state.
     def do_POST(self) -> None:
+        note_content = self.path == NOTE_CONTENT_ROUTE
         try:
-            if self.path != "/ccp" or not hmac.compare_digest(
+            if self.path not in ("/ccp", NOTE_CONTENT_ROUTE) or not hmac.compare_digest(
                 self.headers.get("Authorization", ""), "Bearer " + self.server.secret
             ):
                 raise ValueError("CCP local control authentication failed")
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= MAX_REQUEST_BYTES or self.headers.get("Transfer-Encoding"):
+            limit = MAX_NOTE_BYTES if note_content else MAX_REQUEST_BYTES
+            if not 0 < length <= limit or self.headers.get("Transfer-Encoding"):
                 raise ValueError("CCP local request length is invalid")
             request = json.loads(self.rfile.read(length), object_pairs_hook=ccp.unique_state_object)
             if not isinstance(request, dict) or set(request) != {"version", "operation", "payload"}:
                 raise ValueError("CCP local envelope is malformed")
             if request["version"] != ccp.SERVER_VERSION:
                 raise ValueError("CCP runtime version differs; close old CCP clients before updating")
+            if note_content and not note_content_request(request["operation"], request["payload"]):
+                raise ValueError("This CCP route accepts only work note content tools")
             result = dispatch(self.server, request["operation"], request["payload"])
             status, response = 200, {"result": result}
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
             print(f"CCP control operation failed: {error}", file=sys.stderr, flush=True)
             status, response = 400, {"error": str(error)}
-        encoded = json.dumps(response, separators=(",", ":")).encode("utf-8")
+        encoded = json.dumps(response, separators=(",", ":"), ensure_ascii=not note_content).encode("utf-8")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
