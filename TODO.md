@@ -8,9 +8,9 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 
 ## Voice tools on the paired PC
 
-- On a voice-enabled 1.75C, verify the receipt for a saved work note with the PC online and the Internet disconnected. Compare the reviewed transcript and actions after connection returns. Check the ordinary Codex WAV attachment route separately.
-- With API use enabled, measure button-to-first-audible-word time for a question about the followed chat. Check Italian names, numeric accuracy, changed chats and stale or compacted samples.
-- For Live, measure speaker and microphone under double talk at several levels. Check manual and voice interruption, stale-packet rejection, speaker drain and session closure after link loss. The physical device and live service are separate acceptance steps.
+- On a voice-enabled 1.75C, measure first audible response time for Ask Cody after Send. Verify Italian speech, transcription, playback and behavior on loss of the paired link.
+- For Live, measure speaker and microphone under double talk at several levels. Check manual and voice interruption, stale-packet rejection, speaker drain and session closure after link loss.
+- Check Ask Cody and Live on the physical speaker when Test voice was already playing. Confirm the speaker becomes available again after Finish, Cancel and transport failure. Keep ordinary Codex WAV attachment verification separate.
 
 ## Current owner queue
 
@@ -276,11 +276,11 @@ On the board, exercise PWR standby/wake, BOOT Options, Options to Codex stats, e
 
 Verify statistics pages appear only with available data and retain Device when none are available. Resume the selected page after standby or remote attention, checking touch cancellation on rotation/wake. Shake returns to the first available statistics page or Device. Verify Codex reconnect updates freshness and page availability.
 
-## Companion source selection, typography and desktop controls
+## Companion source selection, typography and controls
 
 - On the round display at all rotations, check Codex/local states, proportional Home typography, source changes, pending questions, finite footer pause/resume, touch and offline startup.
 - Check both Setup rows, left icons, Options footer and Dictation persistence. Off blocks every trigger. Exercise double tap with Wi-Fi down, the paired PC disconnected and CCP on a LAN without Internet.
-- Verify Windows and Linux widgets against the shared CCP broker for explicit pairing, source age, protected credentials, process lifetime and rejected/unconfirmed settings writes. macOS remains outside the current implementation scope.
+- Verify the Codex plugin and CCP broker on Windows and Linux for pairing, source freshness, protected credentials, process lifetime and rejected or unconfirmed settings writes.
 - The 1.75C table reserves the upper 16 MiB for files/resources and preserves OTA. Installation requires the new table and fresh filesystem initialization. Repartitioning and formatting are pending.
 
 ## HARDWARE-PORT-01 - Waveshare 1.43C

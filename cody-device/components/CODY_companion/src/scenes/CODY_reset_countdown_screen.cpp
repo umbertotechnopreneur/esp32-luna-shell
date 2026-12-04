@@ -66,14 +66,16 @@ ResetCountdownView project_view(const LUNASHELL::CodexWeeklyLimitSnapshot &allow
 // content: Receives the next borrowed draw callback and content revision.
 // reset_local: Matching configured-zone projection from the canonical time owner, if available.
 // saved: Historical allowance selected explicitly by the offline dashboard.
+// settled_local_date: Show the known local date immediately for a single-frame preview.
 // Exception: Returns the real presentation preparation error.
 esp_err_t ResetCountdownScreen::prepare(
     const LUNASHELL::CodexWeeklyLimitSnapshot &allowance, const LUNASHELL::ClockSnapshot &clock,
     int64_t animation_time_us, const CODY2D::MonoFont &title_font,
     const CODY2D::MonoFont &body_font, SceneContent &content, const LUNASHELL::ClockLocalCalendar *reset_local,
-    bool saved)
+    bool saved, bool settled_local_date)
 {
     auto view = project_view(allowance, clock, saved);
+    const bool same_reset = date_epoch_seconds_ == allowance.reset_unix_seconds;
     if (view.status == ResetCountdownStatus::Unavailable || view.status == ResetCountdownStatus::Stale) {
         date_started_us_ = -1;
         date_epoch_seconds_ = 0;
@@ -83,7 +85,7 @@ esp_err_t ResetCountdownScreen::prepare(
             date_started_us_ = animation_time_us;
             date_epoch_seconds_ = allowance.reset_unix_seconds;
         }
-        const bool show_local = (animation_time_us - date_started_us_) % (2 * kDateDwellUs) >= kDateDwellUs;
+        const bool show_local = settled_local_date || (animation_time_us - date_started_us_) % (2 * kDateDwellUs) >= kDateDwellUs;
         if (show_local && reset_local != nullptr && reset_local->utc_epoch_seconds == date_epoch_seconds_ &&
             reset_local->utc_offset_minutes > -1440 && reset_local->utc_offset_minutes < 1440) {
             const ResetCountdownFields local_fields{reset_local->year, reset_local->month, reset_local->day,
@@ -95,10 +97,12 @@ esp_err_t ResetCountdownScreen::prepare(
             }
         }
     }
-    if (view.status != last_status_ || view.remaining_seconds != last_remaining_seconds_) {
+    if (!same_reset || view.status != last_status_ || view.remaining_seconds != last_remaining_seconds_) {
         // Flip only on an observed one-second transition. Corrections and
         // skipped samples show the observed value immediately.
-        if (view.status == ResetCountdownStatus::Active && last_status_ == ResetCountdownStatus::Active &&
+        const bool observed_tick = view.status == ResetCountdownStatus::Active ||
+            (view.status == ResetCountdownStatus::Elapsed && clock.utc_epoch_seconds == allowance.reset_unix_seconds);
+        if (same_reset && observed_tick && last_status_ == ResetCountdownStatus::Active &&
             last_remaining_seconds_ == view.remaining_seconds + 1 && animation_time_us >= 0) {
             previous_seconds_ = last_remaining_seconds_;
             flip_started_us_ = animation_time_us;

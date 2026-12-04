@@ -116,6 +116,9 @@ def validate_receipt(receipt, scenario, entry, rendering_mode=None):
         if (receipt.get("service_outcome") != scenario["services"]["provisioning"]["outcome"] or
                 type(receipt.get("service_error")) is not int or receipt["service_error"] == 0):
             raise ValueError("Native provisioning completed-frame receipt does not retain its service failure")
+    power_outcomes = {"cody.home.standby": "standby", "cody.home.wake": "woke-from-standby"}
+    if entry["native_target"] in power_outcomes and receipt.get("service_outcome") != power_outcomes[entry["native_target"]]:
+        raise ValueError("Native completed-frame receipt does not match the display sleep or wake handoff")
 
 
 # entry: Source-owned fixed dependency policy for native pilot preparation.

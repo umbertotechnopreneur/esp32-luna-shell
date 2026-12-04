@@ -238,28 +238,13 @@ esp_err_t draw_memory_diagnostics_rows(const MemoryDiagnosticReadout &readout,
 // Exception: Returns original capsule or round-cap stroke errors.
 esp_err_t draw_debug_view_back_rows(CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
 {
-    CODY2D::CapsuleControl back;
-    back.bounds = UI::kBackBounds;
-    back.top_color = Theme::controls_secondary_top;
-    back.bottom_color = Theme::controls_secondary_bottom;
-    back.corner_radius = 30;
-    esp_err_t error = CODY2D::draw_capsule_rows(back, strip, first_row, first_column);
-    CODY2D::PreparedStroke strokes[2];
-    if (error == ESP_OK) {
-        error = CODY2D::prepare_stroke({45, 223}, {35, 233}, 3, Theme::controls_secondary_icon, strokes[0]);
-    }
-    if (error == ESP_OK) {
-        error = CODY2D::prepare_stroke({35, 233}, {45, 243}, 3, Theme::controls_secondary_icon, strokes[1]);
-    }
-    if (error == ESP_OK) {
-        error = CODY2D::stroke_prepared_batch_rows(strip, first_row, strokes, 2, first_column);
-    }
-    return error;
+    return UI::draw_navigation_button(UI::lateral_navigation_button(UI::NavigationDirection::Previous),
+                                      strip, first_row, first_column, 255, Theme::surface_canvas);
 }
 
 // point: Same logical contact coordinate used by native rendering after rotation mapping.
 bool debug_view_back_contains(CODY2D::Point point)
 {
-    return UI::diagnostic_back_contains(point);
+    return UI::lateral_navigation_button(UI::NavigationDirection::Previous).contains(point);
 }
 }  // namespace CODY

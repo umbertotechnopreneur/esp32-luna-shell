@@ -47,7 +47,7 @@ inline constexpr std::array<WidgetDescriptor<WidgetScreen>, kWidgetScreenCount> 
 #else
     {WidgetScreen::Cody, "Cody"},
 #endif
-    {WidgetScreen::Reset, "Reset countdown"},
+    {WidgetScreen::Reset, "Weekly limit reset"},
 #if defined(CODY_DEVICE_UI_ONLY)
     {WidgetScreen::Context, "Context"},
 #endif

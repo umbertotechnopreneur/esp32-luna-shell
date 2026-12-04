@@ -318,6 +318,94 @@ void muse_variant_rotation()
     f.muse(Symbol::Heart, Emotion::None, Cue::MuseHeartB);
 }
 
+// No parameters. Codex effects follow recent visible edges and never replay retained poses.
+// Exception: None. A mismatch terminates the check.
+void cody_now_sound_edges()
+{
+    using Activity = LUNASHELL::CodexActivityState;
+    using Compaction = LUNASHELL::CodexCompactionState;
+    using Pose = CODY::CodyNowSoundPhase;
+    Fixture f;
+    LUNASHELL::CodexTechnicalObservation observed{};
+    auto &activity = observed.link.activity;
+    auto &technical = observed.technical;
+    std::strcpy(activity.chat_id, "chat-a");
+    std::strcpy(technical.chat_id, "chat-a");
+    std::strcpy(technical.turn_id, "turn-a");
+    std::strcpy(activity.description, "Build project");
+    technical.data_valid = true;
+    technical.last_error = ESP_OK;
+    technical.activity_age_valid = true;
+    technical.compaction_valid = true;
+    technical.compaction_age_valid = true;
+    // now: Receiver time; pose: Actual retired pose; expected: At most one dispatch attempt.
+    // visible: False when navigating away or losing live data.
+    // Exception: None. A mismatch terminates the check.
+    const auto retire = [&](int64_t now, Pose pose, Cue expected = Cue::None, bool visible = true) {
+        clock_us = now;
+        submissions = 0;
+        CODY::update_cody_now_sound(f.effects, visible ? &observed : nullptr, pose, nullptr, now);
+        require(submissions == (expected == Cue::None ? 0U : 1U), "unexpected Cody Now sound");
+        if (expected != Cue::None) {
+            require(recorded.cue_id == static_cast<uint32_t>(expected) &&
+                recorded.channel == LUNASHELL_AUDIO_PET && recorded.mix_role == LUNASHELL_AUDIO_MIX_EFFECT &&
+                recorded.samples && recorded.sample_count > 0, "incorrect Cody Now effect or playback priority");
+        }
+    };
+    technical.received_at_us = 1000000;
+    activity.state = Activity::Working;
+    retire(1000000, Pose::Quiet);
+    activity.state = Activity::Running;
+    retire(1100000, Pose::Typing, Cue::Editing);
+    ++activity.revision;
+    ++technical.revision;
+    retire(1200000, Pose::Typing); // A newer publication of the same visible action.
+    retire(1300000, Pose::Quiet, Cue::None, false);
+    retire(1400000, Pose::Typing); // Reopening on a retained command is quiet.
+
+    technical.compaction = Compaction::Active;
+    technical.compaction_sequence = 1;
+    busy = true;
+    retire(1500000, Pose::Compacting, Cue::MuseTensionA);
+    busy = false;
+    retire(1600000, Pose::Compacting, Cue::MuseTensionA);
+    retire(1700000, Pose::Compacting);
+    technical.compaction = Compaction::Refreshed;
+    retire(1800000, Pose::Quiet);
+    retire(1900000, Pose::Typing); // Resuming the interrupted animation must not repeat typing.
+
+    activity.state = Activity::Working;
+    retire(2000000, Pose::Quiet);
+    activity.state = Activity::Running;
+    technical.received_at_us = 2000000;
+    technical.activity_age_at_receive_us = 3900000;
+    busy = true;
+    retire(2050000, Pose::Typing, Cue::Editing);
+    retire(2100000, Pose::Typing); // The busy deadline comes from the original event age.
+    technical.received_at_us = 2110000;
+    technical.activity_age_at_receive_us = 0;
+    busy = false;
+    retire(2110000, Pose::Typing);
+
+    std::strcpy(activity.chat_id, "chat-b");
+    retire(2200000, Pose::Typing); // A late sample from the old chat does not correlate.
+    std::strcpy(technical.chat_id, "chat-b");
+    std::strcpy(technical.turn_id, "turn-b");
+    retire(2300000, Pose::Typing); // An already-running action in the newly followed chat is quiet.
+    activity.state = Activity::Working;
+    retire(2400000, Pose::Quiet);
+    activity.state = Activity::Running;
+    suppress = true;
+    retire(2500000, Pose::Typing, Cue::Editing);
+    suppress = false;
+    retire(2600000, Pose::Typing); // Turning sound on does not replay a suppressed effect.
+    activity.state = Activity::Working;
+    retire(2700000, Pose::Quiet);
+    activity.state = Activity::Running;
+    technical.activity_age_at_receive_us = 4000000;
+    retire(2800000, Pose::Typing);
+}
+
 // No parameters. The display's retired presentation yields one opportunity per independent reaction.
 // Exception: None. A mismatch terminates the check.
 void muse_presentation_edges()
@@ -492,6 +580,7 @@ int main()
     battery_edges();
     voice_edges();
     muse_variant_rotation();
+    cody_now_sound_edges();
     muse_presentation_edges();
     std::puts("Device sound contracts passed.");
 }

@@ -11,9 +11,12 @@ uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
 for authenticated vNext state synchronization. Pairing requires local Wi-Fi
 and IP connectivity.
 
-CCP **0.7.4** provides one local owner for Codex and the Windows/Linux companion
-control panel. Codex activity and semantic questions retain their own identities.
-The panel reads genuine native MCP presence and original activity freshness.
+CCP **0.7.4** includes voice conversations and the local Studio telemetry reader and handles native tool records
+with the call identity after the arguments. Its local control protocol remains **0.7.1**
+so a newly installed client can read the broker owned by an already open Codex chat.
+The installed plugin owns the local connection between Codex and Cody.
+Codex activity and semantic questions retain their own identities.
+The broker reports native MCP presence and retains the original activity timestamps.
 Its signed READY handshake retains the 0.6.4 endpoint-binding contract. Signed READY binds a fresh
 broker challenge to the observed device endpoint. Cody validates the endpoint
 and returns matching COMMITTED before the broker admits presence, events or
@@ -28,15 +31,11 @@ directory or arguments. A real MCP transport renews its own ten-second lease.
 Without it, a broker started by a hook exits after 60 seconds without another
 hook; a running Codex window alone is not that transport. Inspect the native
 resolved MCP configuration and startup result when diagnosing idle disconnects.
-The companion panel can explicitly retain the same owner while the widget is
-open or in its tray, including with Codex closed. That lifetime request is not
-an MCP lease and cannot establish Codex presence. The existing widget guardian
-remains responsible for its child processes; no OS startup service is installed.
 
-## Local companion control
+## Local broker control
 
-The native Windows/Linux panel calls `mcp/ccp_server.py --control <operation>`
-with a bounded JSON object on stdin. Output is one `{ "result": ... }` or
+The local control command `mcp/ccp_server.py --control <operation>` accepts
+a bounded JSON object on stdin. Output is one `{ "result": ... }` or
 `{ "error": { "code": ..., "message": ... } }` envelope. Secrets are never
 command-line arguments or returned by status reads.
 
@@ -75,13 +74,14 @@ also carries `provider_source`; source identity is `codex` or `local`. A genuine
 open native MCP transport selects Codex even without an active chat. Activity
 freshness remains independent; stale work becomes unavailable. Device status
 additionally requires a retained authenticated connection without pending pairing.
-A disconnected device reports unavailable instead of claiming what its physical
-display currently shows. Polling and widget lifetime cannot create native presence.
+A disconnected device reports its display status as unavailable. Codex presence
+requires an active native MCP lease.
 
-Without Codex, the device keeps its local companion mode. The computer-side
-control panel still needs the PC running. Existing name and clock operations use
-the original authenticated acknowledgement flow; an applied ACK confirms settings
-handling, not physical rendering.
+Without Codex, the device keeps its local companion mode. Name and clock
+operations use the authenticated acknowledgement flow. An applied ACK confirms
+that the device handled the setting.
+
+Cody Studio can observe the current plugin with the authenticated, read-only `studio/telemetry` operation. It reuses the per-user control service at `127.0.0.1:42119`. Run `.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase W04` from the repository root. For a specific chat on this PC, Studio also offers the explicit Session source. See the [native simulator guide](../../../cody-device/simulator/windows/studio.md#live-codex-on-windows).
 
 Windows retains per-user DPAPI. Linux uses `secret-tool` and an unlocked Secret
 Service, with private state under `$XDG_STATE_HOME/cody-companion` or
@@ -279,7 +279,7 @@ remain explicit; neither a timer nor a network heartbeat proves completion.
 Recipient delivery and device closure remain distinct confirmations through
 EVENTACK and FIND `events=3`. A question surviving broker restart is retired
 before a new one is offered. See the [wire contract](protocol/CCP1.md) and
-[Communication Atlas](../../../docs/cody/cody-ccp-connection-atlas-v1.pdf).
+[notification guide](../../../docs/cody/notifications.md).
 
 
 Native PC-approval attention is limited to one successfully queued notice per
@@ -424,7 +424,7 @@ For physical LAN use, allow Python private UDP traffic on ports 42117 and 42118.
 
 ## Pair or retain Cody
 
-On Cody, open **Setup > Connect Codex**. For a first association, give Codex the
+On Cody, open **Settings > Connections > Codex**. For a first association, give Codex the
 code visible on screen 12. Discovery requires exactly one cryptographically
 matching offer. Saved state alone is not completed pairing or current presence.
 
@@ -506,10 +506,11 @@ path rules and reads only bounded Git checkout metadata.
 `mcp__codex_apps__github_fetch_file` becomes `Tool: GitHub: read file`, and
 `functions.exec_command` becomes `Tool: Run command`. Unknown identities retain
 their complete readable server/method spelling with underscores replaced by
-spaces. An overlong label explicitly reports the display limit. Correlation IDs
-and work phases do not change. The hook supplies the tool ID, not its catalog
-title; a wrapper such as `functions.exec` is labeled as a tool script without
-examining its arguments or inferring nested operations.
+spaces. An overlong label explicitly reports the display limit. The hook
+supplies the tool ID and uses it to correlate starts and completions. A
+`functions.exec` wrapper has a shell label only when it contains one admitted
+literal shell call. The public Cody build form may show its approved option
+values. Other recognized commands use a fixed executable and verb label.
 
 One hidden broker serves the PC's chats. MCP clients renew independent leases;
 closing one chat does not stop the others. Transport retries wait 1, 3, 10 and
@@ -625,7 +626,7 @@ setup and pairing require explicit steps.
 
 ## Explicit simulator connection
 
-Open `.\scripts\device.ps1 simulator -Ccp` from the root, select **Connect Codex**
+Open `.\scripts\device.ps1 simulator-preview -Ccp` from the root, select **Connect Codex**
 and read the code. Explicitly request **Cody Studio SIMULATED** in Codex, with
 `include_simulator:true` for discovery/pairing. The real CCP1 exchange uses loopback
 `127.0.0.1:42117` and separately protected

@@ -7,6 +7,20 @@
 // These records never enter the physical device or an authenticated CCP link.
 namespace CODY::host_onboarding {
 
+inline constexpr char kStudioNoticeId[] = "00000000000000000000000000000012";
+
+// No parameters. Prime the simulated PC inbox and enable Cody's reaction for this Studio case.
+// Exception: The source must be seeded with connected Wi-Fi and cannot replace a pending notice.
+esp_err_t prepare_notice_source();
+
+// No parameters. Deliver one informational update to the prepared inbox.
+// Exception: Rejects an absent peer, expired lease or a previously published notice.
+esp_err_t publish_notice();
+
+// request_id: Exact retained notice chosen by the normal touch handler.
+// Exception: Rejects another ID or inactive source; the notice remains unread on success.
+esp_err_t select_studio_notice(const char *request_id);
+
 // snapshot: Explicit host-only scenario, never an observation of attached hardware.
 // now_us: Monotonic scenario time in the same domain as the original samples.
 // Exception: Rejects invalid time before replacing any onboarding projection.

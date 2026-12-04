@@ -4,6 +4,8 @@
 #include <cstdint>
 #include "CODY_scene.hpp"
 
+namespace LUNASHELL { struct ClockSnapshot; }
+
 namespace CODY {
 
 enum class ScreensaverPhase : uint8_t { Disabled, Waiting, Visible };
@@ -24,6 +26,14 @@ inline constexpr int64_t kScreensaverFrameUs = 40000;
 struct ScreensaverPresentation {
     static constexpr uint16_t kGrid = 65;
     std::array<uint16_t, kGrid * kGrid> pixels{};
+    std::array<char, 32> date{};
+    std::array<char, 6> time{};
+    CODY2D::TextLine date_line{};
+    CODY2D::TextLine time_line{};
+    uint16_t minute = 1440;
+    uint8_t month = 0;
+    uint8_t day = 0;
+    uint8_t weekday = 0;
     uint32_t frame = 0;
     uint32_t revision = 0;
     bool valid = false;
@@ -42,10 +52,11 @@ void update_screensaver(ScreensaverModel &model, bool eligible,
 void dismiss_screensaver(ScreensaverModel &model, int64_t now_us);
 
 // model: Immutable active animation state from the device model.
-// presentation: Persistent grid retained until the full display frame retires.
-// content: Receives the borrowed globe raster and fixed damage bounds.
+// clock: Aged local civil time from the same dashboard snapshot as the status icons.
+// presentation: Persistent grid and clock text retained until the full display frame retires.
+// content: Receives the borrowed globe and readout with their full damage bounds.
 // Exception: Returns invalid phase or exhausted revision; no dynamic allocation.
-esp_err_t prepare_screensaver(const ScreensaverModel &model,
+esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::ClockSnapshot &clock,
     ScreensaverPresentation &presentation, SceneContent &content);
 
 } // namespace CODY

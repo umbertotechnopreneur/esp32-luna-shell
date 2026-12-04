@@ -34,6 +34,21 @@ inline esp_err_t prepare_selected_label_window(SelectedLabel &label, const CODY2
             label.bounds.width, span, origin);
         if (error != ESP_OK) return error;
         x = static_cast<int16_t>(x + origin);
+        // The raster window includes partially intersecting glyphs. Keep the
+        // first and last characters intact as the access-point details scroll.
+        if (origin < 0) {
+            uint32_t first_width = 0;
+            const auto measured = CODY2D::measure_text_width(font, {span.characters, 1}, first_width);
+            if (measured != ESP_OK) return measured;
+            x = static_cast<int16_t>(x + first_width);
+            ++span.characters;
+            --span.length;
+        }
+        uint32_t visible_width = 0;
+        const auto measured = CODY2D::measure_text_width(font, span, visible_width);
+        if (measured != ESP_OK) return measured;
+        if (span.length > 0 && static_cast<int>(x) + static_cast<int>(visible_width) >
+            label.bounds.x + label.bounds.width) --span.length;
     } else {
         x = static_cast<int16_t>(x + (label.bounds.width - label.width) / 2U);
     }

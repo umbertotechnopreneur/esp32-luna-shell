@@ -94,6 +94,24 @@ bool inside_circle(const DamageRect &bounds)
     return true;
 }
 
+// content: Unbanded body or ordered immutable bands inside the round panel.
+// Returns true only when each drawable area fits and the damage envelope is exact.
+bool valid_content_body(const SceneContent &content)
+{
+    if (content.body_band_count == 0) return content.body_bands == nullptr && inside_circle(content.bounds);
+    if (content.body_bands == nullptr) return false;
+    DamageRect envelope = content.body_bands[0];
+    for (uint8_t i = 0; i < content.body_band_count; ++i) {
+        const auto &band = content.body_bands[i];
+        if (!inside_circle(band) || (i > 0 && content.body_bands[i - 1].bottom > band.top)) return false;
+        envelope.left = std::min(envelope.left, band.left);
+        envelope.right = std::max(envelope.right, band.right);
+        envelope.bottom = band.bottom;
+    }
+    return envelope.left == content.bounds.left && envelope.top == content.bounds.top &&
+        envelope.right == content.bounds.right && envelope.bottom == content.bounds.bottom;
+}
+
 // line: Prepared full-canvas text layout with a nonempty bounded extent.
 DamageRect text_bounds(const CODY2D::TextLine &line)
 {
@@ -508,17 +526,24 @@ esp_err_t set_scene_content(SceneFrame &frame, const SceneContent &content)
         }
     }
     const bool empty = content.draw_rows == nullptr && content.state == nullptr && empty_bounds(content.bounds);
+    if (empty && (content.body_bands != nullptr || content.body_band_count != 0)) return ESP_ERR_INVALID_ARG;
     if (content.heading.scale != 0) {
         const auto &heading = content.heading.bounds;
         if (empty || heading.x < content.bounds.left || heading.y < content.bounds.top ||
             heading.x + heading.width > content.bounds.right || heading.y + heading.height > content.bounds.bottom) {
             return ESP_ERR_INVALID_SIZE;
         }
+        if (content.body_band_count != 0 && !inside_circle({heading.x, heading.y,
+            static_cast<uint16_t>(heading.x + heading.width), static_cast<uint16_t>(heading.y + heading.height)})) {
+            return ESP_ERR_INVALID_SIZE;
+        }
     }
     const auto &caption = content.leading_caption_bounds;
     const bool has_caption = !empty_bounds(caption);
+    const auto title = text_bounds(frame.title);
+    const bool beside_title = caption.right <= title.left || caption.left >= title.right;
     if (has_caption && (empty || !frame.title.valid || !inside_circle(caption) ||
-        caption.bottom > text_bounds(frame.title).top || caption.bottom > content.bounds.top)) {
+        (!beside_title && caption.bottom > title.top) || caption.bottom > content.bounds.top)) {
         ESP_LOGE(kTag, "Scene leading caption bounds rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_SIZE));
         return ESP_ERR_INVALID_SIZE;
     }
@@ -532,7 +557,7 @@ esp_err_t set_scene_content(SceneFrame &frame, const SceneContent &content)
     // A hidden title still has prepared font metrics, but occupies no display rows.
     if (!frame.valid || frame.definition == nullptr || !frame.title.valid || content.id != SceneElementId::Content ||
         (!empty && (content.draw_rows == nullptr || content.state == nullptr ||
-         !inside_circle(content.bounds) ||
+         !valid_content_body(content) ||
          (frame.definition->title_visible && content.bounds.top < text_bounds(frame.title).bottom)))) {
         ESP_LOGE(kTag, "Scene content rejected: id=%u (%s)", to_index(content.id),
             esp_err_to_name(ESP_ERR_INVALID_ARG));
@@ -653,6 +678,7 @@ esp_err_t plan_scene_damage(const SceneFrame &previous, const SceneFrame &curren
         }
     }
     const bool content_regions_changed =
+        old_content.body_bands != new_content.body_bands || old_content.body_band_count != new_content.body_band_count ||
         !same_damage_bounds(old_content.bounds, new_content.bounds) ||
         !same_damage_bounds(old_content.leading_caption_bounds, new_content.leading_caption_bounds) ||
         !same_damage_bounds(old_content.bottom_action_bounds, new_content.bottom_action_bounds);
@@ -741,15 +767,14 @@ esp_err_t draw_scene_rows(const SceneFrame &frame, CODY2D::Surface strip,
     if (error != ESP_OK || frame.content.draw_rows == nullptr) {
         return error;
     }
-    const DamageRect slots[]{frame.content.leading_caption_bounds, frame.content.bounds,
-                             frame.content.bottom_action_bounds};
-    for (const auto &bounds : slots) {
+    const auto &content = frame.content;
+    const auto draw_slot = [&](const DamageRect &bounds) -> esp_err_t {
         if (first_row >= bounds.bottom || first_row + strip.height <= bounds.top ||
             first_column >= bounds.right || first_column + strip.width <= bounds.left) {
-            continue;
+            return ESP_OK;
         }
         // Each borrowed slot stays inside its own circular chord. The leading
-        // caption cannot paint across the title, and the bottom action keeps its narrower width.
+        // caption stays above or beside the title, and the bottom action keeps its narrower width.
         const uint16_t top = std::max(first_row, bounds.top);
         const uint16_t left = std::max(first_column, bounds.left);
         const uint16_t bottom = std::min<uint16_t>(first_row + strip.height, bounds.bottom);
@@ -760,12 +785,17 @@ esp_err_t draw_scene_rows(const SceneFrame &frame, CODY2D::Surface strip,
         content_strip.width = right - left;
         content_strip.height = bottom - top;
         content_strip.pixel_capacity -= offset;
-        const esp_err_t content_error = frame.content.draw_rows(frame.content.state, content_strip, top, left);
+        const esp_err_t content_error = content.draw_rows(content.state, content_strip, top, left);
         if (content_error != ESP_OK) {
             ESP_LOGE(kTag, "Scene content draw failed (%s)", esp_err_to_name(content_error));
             return content_error;
         }
-    }
-    return ESP_OK;
+        return ESP_OK;
+    };
+    error = draw_slot(content.leading_caption_bounds);
+    if (content.body_band_count == 0 && error == ESP_OK) error = draw_slot(content.bounds);
+    for (uint8_t i = 0; error == ESP_OK && i < content.body_band_count; ++i)
+        error = draw_slot(content.body_bands[i]);
+    return error == ESP_OK ? draw_slot(content.bottom_action_bounds) : error;
 }
 } // namespace CODY

@@ -1,3 +1,7 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\README.md`<br>
+> **Path relative to the repository root** `README.md`
+
 # ESP32 Luna Shell / Cody Companion
 
 ![Platform: ESP32-S3](https://img.shields.io/badge/platform-ESP32--S3-0078D4)
@@ -9,21 +13,20 @@ and check usage without picking up a phone. The device talks to the Codex plugin
 on the same local Wi-Fi network.
 
 The VibeWare floppy animation hands off to the Muse character. Tap the
-character for a playful reaction with Cody's touch sound when enabled. Hold
-BOOT for two seconds to open Options and use Connections for Wi-Fi setup and
-Codex pairing. A short BOOT press returns to Home.
+character for a playful reaction. Press **BOOT** once to open the quick menu.
+Choose **Settings**, then **Connections**, to set up Wi-Fi or link your PC.
 
 - **Codex at a glance.** The dashboard distinguishes a connected app, a linked
-  PC and active discovery. Authenticated questions and turn-ready events can
+  PC and a search for a saved PC. Questions and ready replies from your PC can
   wake the display from connected standby and play a cue when sounds are enabled.
 - **Account and device screens.** Browse reset, limits, usage, credits, context
   and About. A five-pixel perimeter shows the current weekly allowance on the statistics
-  screens when a valid sample is available. Open About from Options > Device to
+  screens when a valid sample is available. Choose **About** in the quick menu to
   see CPU and memory, build details, VibeWare and a QR for this GitHub repository.
-- **Physical controls.** PWR toggles standby and wake; a short BOOT press returns
-  to Home, while holding BOOT for two seconds opens Options. A shake
-  returns to the first enabled statistics page. Optional voice input uses the
-  paired local link. The standard profile keeps the microphone pipeline disabled.
+- **Physical controls.** Press **PWR** to put Cody to sleep or wake it. Swipe down
+  from the top of an ordinary page to return Home. Hold **BOOT** for two seconds
+  to open Settings on the standard build or to request voice input on builds
+  that include it.
 
 **Luna Shell** is the other interface in this repository. It uses Espressif's
 ESP-Brookesia and shares the same hardware layer.
@@ -66,14 +69,12 @@ Standby, wake and battery behavior are described in the
 
 ## Pick a door
 
-- **Use Cody:** [setup and navigation](docs/cody/navigation.md), the
-  [Navigation Atlas](docs/cody/cody-navigation-atlas-v1.pdf), the [PC plugin](cody-desktop/plugins/cody-codex-plugin/README.md)
-  and [Linux plugin installation](cody-desktop/plugins/cody-codex-plugin/README.md#install-on-linux).
-- **Desktop widget:** [OpenAI Usage](cody-desktop/widgets/codex-status/README.md), a standalone
-  Windows/Linux widget for Codex allowance, tokens, credits and reset countdown.
+- [Use Cody](docs/cody/navigation.md) for setup, everyday controls and replies.
+- [Connect the PC plugin](cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody) or
+  [install the plugin on Linux](cody-desktop/plugins/cody-codex-plugin/README.md#install-on-linux).
 - **Build something:** [Cody's native 2D interface](docs/cody/README.md),
   [Luna's Brookesia interface](docs/luna-shell/README.md), or the [shared hardware layer](docs/bsp/README.md).
-- **Find the details:** [documentation and atlases](docs/README.md),
+- **Find the details:** [documentation](docs/README.md),
   [device console](scripts/README.md), and [open work](TODO.md).
 
 Development uses **ESP-IDF 6.0.2** and, for Luna, **ESP-Brookesia 0.8** with LVGL.
@@ -83,8 +84,8 @@ entry point; [AGENTS.md](AGENTS.md) has the working agreements.
 ## Checkout layout
 
 - [cody-device/](cody-device/) contains the ESP32 firmware, hardware references, assets and host simulator.
-- [cody-desktop/](cody-desktop/) contains the Cody Codex plugin and the OpenAI Usage widget.
-- [docs/](docs/README.md) contains the project documentation and atlases.
+- [cody-desktop/](cody-desktop/) contains the Cody Codex plugin.
+- [docs/](docs/README.md) contains user guides, engineering references and the screen catalog.
 - [scripts/](scripts/README.md) contains the device console and development tools; run device operations through `scripts/device.ps1` from the repository root.
 - `artifacts/` holds generated local output.
 - `.agents/` contains repository agent plugin configuration, and `.github/` contains GitHub rulesets.
@@ -135,3 +136,7 @@ To learn what VibeWare means and why I started it, read the manifesto above.
   </a><br>
   <em>Human Intent, AI Execution, Plenty of Token</em>
 </p>
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\README.md`<br>
+> **Path relative to the repository root** `README.md`

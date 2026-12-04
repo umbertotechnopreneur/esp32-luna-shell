@@ -28,7 +28,8 @@ esp_err_t s_start_result = ESP_ERR_NOT_FINISHED;
 // Keep existing interactive playback as the default for callers predating Studio.
 // Automated capture may explicitly opt out before any audio route is opened.
 uint32_t s_output_mode = 0;
-constexpr std::size_t kProbeCapacity = 65536;
+// Retain the earlier UI effects as well as the clip emitted after a peer timeout.
+constexpr std::size_t kProbeCapacity = 262144;
 std::mutex s_probe_mutex;
 std::array<int16_t, kProbeCapacity> s_probe_samples{};
 CodyHostAudioProbe s_probe{1, sizeof(CodyHostAudioProbe), 0, 0, 0,
@@ -300,14 +301,15 @@ CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_read(int16_t *samples, std
 }
 
 // receipt: Exact-sized observation of the firmware playback snapshot owner.
-// Exception: Rejects other modes and preserves source errors without writing output.
+// Exception: Rejects silent mode and preserves backend or source errors.
 CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_playback(CodyHostAudioPlaybackProbe *receipt,
     std::size_t receipt_size)
 {
     if (!receipt) return ESP_ERR_INVALID_ARG;
     if (receipt_size != sizeof(CodyHostAudioPlaybackProbe)) return ESP_ERR_INVALID_SIZE;
     std::lock_guard<std::mutex> start_lock(s_start_mutex);
-    if (s_output_mode != 2) return ESP_ERR_INVALID_STATE;
+    if (!s_start_attempted || s_output_mode == 1) return ESP_ERR_INVALID_STATE;
+    if (s_start_result != ESP_OK) return s_start_result;
     LUNASHELL::PlaybackSnapshot playback{};
     const auto error = CODY::host_onboarding::read_playback(playback);
     if (error != ESP_OK) return error;
@@ -325,6 +327,24 @@ CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_playback(CodyHostAudioPlay
     *receipt = result;
     return ESP_OK;
 }
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+// Consumed by simulator diagnostics in both host-output and PCM-probe mode.
+CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_speech_status(uint32_t *request_id,
+    uint32_t *state, uint32_t *samples, uint32_t *rate, esp_err_t *last_error)
+{
+    if (!request_id || !state || !samples || !rate || !last_error) return ESP_ERR_INVALID_ARG;
+    LUNASHELL::SpeechObservation observation{};
+    const auto error = LUNASHELL::DeviceSnapshotService::instance().readSpeechObservation(observation);
+    if (error != ESP_OK) return error;
+    *request_id = observation.speech.request_id;
+    *state = static_cast<uint32_t>(observation.speech.state);
+    *samples = observation.speech.pcm_samples;
+    *rate = observation.speech.sample_rate_hz;
+    *last_error = observation.speech.last_error;
+    return ESP_OK;
+}
+#endif
 
 // No parameters: registers the host stream then initializes the unmodified audio owner.
 // Call before the production settings bootstrap, which alone may open the policy gate.

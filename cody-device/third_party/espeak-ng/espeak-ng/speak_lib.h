@@ -28,7 +28,7 @@
 #include <stdio.h>
 #include <stddef.h>
 
-#if defined(_WIN32) || defined(_WIN64)
+#if (defined(_WIN32) || defined(_WIN64)) && !defined(CODY_HOST_SIMULATOR)
 #ifdef LIBESPEAK_NG_EXPORT
 #define ESPEAK_API __declspec(dllexport)
 #else

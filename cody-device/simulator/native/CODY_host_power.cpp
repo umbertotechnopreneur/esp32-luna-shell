@@ -27,6 +27,9 @@ struct HostPower {
     esp_err_t (*farewell)() = nullptr;
     esp_err_t (*shutdown)() = nullptr;
     esp_err_t (*shutdown_error)(esp_err_t) = nullptr;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+    esp_err_t (*speech_shutdown)(bool) = nullptr;
+#endif
     uint32_t override_seconds = 0;
     uint64_t revision = 0;
     std::chrono::steady_clock::time_point last_activity = std::chrono::steady_clock::now();
@@ -217,6 +220,19 @@ extern "C" esp_err_t cody_host_power_touch()
 
 // No parameters: restart requires a host lifecycle owner that is not yet available.
 extern "C" esp_err_t LUNASHELL_power_manager_request_restart(void) { return ESP_ERR_NOT_SUPPORTED; }
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+// seal: Native speech shutdown hook, retained by the simulated power owner.
+extern "C" esp_err_t LUNASHELL_power_manager_register_speech_shutdown(esp_err_t (*seal)(bool))
+{
+    if (!s_power) return ESP_ERR_NO_MEM;
+    if (!seal) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_power->mutex);
+    if (s_power->speech_shutdown) return ESP_ERR_INVALID_STATE;
+    s_power->speech_shutdown = seal;
+    return ESP_OK;
+}
+#endif
 
 // request_id: An unsupported host reset never assigns an operation identity.
 // Exception: Rejects null, otherwise returns NOT_SUPPORTED without altering settings.

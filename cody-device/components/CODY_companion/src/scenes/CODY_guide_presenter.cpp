@@ -1,24 +1,12 @@
 #include "CODY_guide_presenter.hpp"
 #include "CODY_ui_components.hpp"
 #include "CODY_theme_generated.hpp"
-#include "scene_data.hpp"
+#include "CODY_typography.hpp"
 #include "sdkconfig.h"
 #include <iterator>
 
 namespace CODY {
 namespace {
-struct GuideCommand { const char *label; const char *detail; };
-constexpr GuideCommand kTouch[]{{"SWIPE", "Change pages"}, {"SWIPE DOWN", "Home from top edge"}, {"TAP", "Select an action"}};
-constexpr GuideCommand kSofia[]{
-#if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
-    {"SAY SOPHIA", "Can wake from standby"}, {"ON DEVICE", "Detected locally"}, {"SETTINGS", "Change Sofia in Behavior"}
-#else
-    {"SOFIA", "Wake word is unavailable"}, {"FIRMWARE", "Requires wake-word build"}, {"SETTINGS", "Available when supported"}
-#endif
-};
-constexpr GuideCommand kOffline[]{{"WI-FI", "Connect when ready"}, {"CODEX", "Link your PC separately"}, {"NEXT", "Swipe for project QR"}};
-static_assert(std::size(kTouch) == std::size(kSofia) && std::size(kSofia) == std::size(kOffline));
-
 // view: Owner-provided output, with room for one more complete line.
 // text: Immutable catalog caption.
 // font: Existing immutable title or body font.
@@ -57,31 +45,35 @@ esp_err_t prepare_guide_presentation(OptionsPage page, bool first_run,
     if (page == OptionsPage::GuideProject) {
         presentation.project_qr = qr_available && save_error == ESP_OK;
         return presentation.project_qr ? ESP_OK : centered(save_error != ESP_OK ? "Save failed. Swipe again" :
-            "QR unavailable", 200, SceneData::body_font, Theme::text_detail);
+            "QR unavailable", 200, Typography::secondary(), Theme::text_detail);
     }
-    constexpr const char *buttons[]{"BOOT tap: menu",
+    constexpr const char *buttons[]{"Tap BOOT for the menu",
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
-        "Hold BOOT 2s: voice",
+        "Hold BOOT 2s for voice",
 #else
-        "Hold BOOT 2s: settings",
+        "Hold BOOT 2s for settings",
 #endif
-        "PWR: sleep / wake", "Hold PWR 3s: off"};
-    constexpr const char *touch[]{"Swipe to change pages", "Swipe down for Home", "Tap to select"};
+        "Tap PWR to sleep or wake", "Hold PWR 3s to turn off"};
+    constexpr const char *touch[]{"Swipe to change pages", "Swipe from the top for Home", "Tap a row to open it"};
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
-    constexpr const char *sofia[]{"Say Sophia to wake", "Detected on device", "Settings: Behavior"};
+    constexpr const char *sofia[]{"Say Sophia to wake Cody", "Turn voice wake on or off", "under Wake & idle"};
 #else
-    constexpr const char *sofia[]{"Wake word unavailable", "Not in this firmware", "Swipe to continue"};
+    constexpr const char *sofia[]{"Voice wake is unavailable", "Use the PWR button", "to wake Cody"};
 #endif
-    constexpr const char *offline[]{"Wi-Fi when ready", "Connect Codex separately", "Swipe for project"};
-    constexpr const char *thanks[]{"Thanks for joining us", "Let's get started", "From the Cody team"};
+    constexpr const char *offline[]{"You can use Cody offline", "To go online later, open", "Settings > Connections"};
+    constexpr const char *thanks[]{"Open Notifications via BOOT"};
     const auto *lines = page == OptionsPage::GuideButtons ? buttons :
         page == OptionsPage::GuideTouch ? touch : page == OptionsPage::GuideSofia ? sofia :
         page == OptionsPage::GuideThanks ? thanks : offline;
     const size_t line_count = page == OptionsPage::GuideThanks ? 1U : save_error != ESP_OK ? 2U :
         page == OptionsPage::GuideButtons && save_error == ESP_OK ? 4U : 3U;
+    constexpr uint16_t caption_top = 277;
+    constexpr uint16_t caption_step = 25;
+    constexpr uint16_t buttons_caption_step = 22;
+    const auto spacing = line_count == 4U ? buttons_caption_step : caption_step;
     for (size_t i = 0; i < line_count; ++i) {
-        const auto error = centered(lines[i], static_cast<uint16_t>(277U + i * 25U),
-            SceneData::body_font, Theme::text_primary);
+        const auto error = centered(lines[i], static_cast<uint16_t>(caption_top + i * spacing),
+            Typography::secondary(), Theme::text_primary);
         if (error != ESP_OK) return error;
     }
     if (page == OptionsPage::GuideThanks)
@@ -89,7 +81,7 @@ esp_err_t prepare_guide_presentation(OptionsPage page, bool first_run,
     else if (first_run)
         presentation.footer = GuideFooter::Skip;
     if (save_error != ESP_OK) return centered("Save failed. Try again",
-        page == OptionsPage::GuideThanks ? 303 : 327, SceneData::body_font, Theme::text_primary);
+        page == OptionsPage::GuideThanks ? 303 : 327, Typography::secondary(), Theme::text_primary);
     return ESP_OK;
 }
 

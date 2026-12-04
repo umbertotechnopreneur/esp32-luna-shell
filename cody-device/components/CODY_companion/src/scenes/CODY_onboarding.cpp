@@ -35,6 +35,7 @@
 #include "CODY_activity_observation.hpp"
 #include "CODY_codex_event_presentation.hpp"
 #include "CODY_muse_frame.hpp"
+#include "CODY_menu_portrait.hpp"
 #include "CODY_pixel_avatar.hpp"
 #include "CODY_wifi_menu_art.hpp"
 
@@ -49,14 +50,16 @@
 #include <limits>
 #include <new>
 
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) || (defined(CODY_HOST_REAL_AUDIO) && CONFIG_LUNASHELL_BUILD_ENABLE_TTS)
 #include "esp_attr.h"
 #endif
 
 #include "CODY2D_controls.hpp"
 #include "CODY_title_style.hpp"
+#include "CODY_typography.hpp"
 #include "CODY_ui_components.hpp"
 #include "CODY_flat_menu.hpp"
+#include "CODY_screen_resources.hpp"
 #include "CODY_muse_themes.hpp"
 #include "CODY_settings.hpp"
 #include "CODY_page_marks.hpp"
@@ -74,7 +77,6 @@
 #endif
 #include "scene_data.hpp"
 #include "home_dashboard_fonts.hpp"
-#include "navigation_data.hpp"
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -107,6 +109,7 @@ esp_err_t start_audio_audition();
 #endif
 
 namespace {
+namespace WifiLayout = ScreenLayout::Wifi;
 constexpr char kTag[] = "CODY_onboarding";
 #if defined(CODY_DEVICE_UI_ONLY)
 constexpr bool kDeviceFirstSetup = true;
@@ -117,15 +120,12 @@ constexpr char kInstallUrl[] = "https://play.google.com/store/apps/details?id=co
 constexpr char kAppleInstallUrl[] = "https://apps.apple.com/app/esp-ble-provisioning/id1473590141";
 constexpr CODY2D::Rect kHomePairButton{73, 282, 320, 48};
 constexpr CODY2D::Rect kHomeLocalWifiButton{83, 337, 300, 48};
-constexpr CODY2D::Rect kHomeMenuMascot{169, 150, 128, 128};
+// Three display pixels per source cell keep Cody sharp between the radio name and actions.
+constexpr CODY2D::Rect kHomeMenuMascot{137, 106, 192, 192};
 constexpr CODY2D::Rect kRestartMascot{137, 190, 192, 192};
 constexpr CODY2D::Rect kIntroApple{112, 305, 110, 70};
 constexpr CODY2D::Rect kIntroAndroid{244, 305, 110, 70};
 constexpr DamageRect kHomeMenuContent{73, 80, 393, 385};
-static_assert(wifi_menu_art::kPair.width + wifi_menu_art::kChoiceIconSize + wifi_menu_art::kChoiceGap <=
-    kHomePairButton.width && wifi_menu_art::kPair.height <= kHomePairButton.height);
-static_assert(wifi_menu_art::kWifi.width + wifi_menu_art::kChoiceIconSize + wifi_menu_art::kChoiceGap <=
-    kHomeLocalWifiButton.width && wifi_menu_art::kWifi.height <= kHomeLocalWifiButton.height);
 constexpr CODY2D::Rect kAndroidButton{83, 154, 145, 42};
 constexpr CODY2D::Rect kAppleButton{238, 154, 145, 42};
 // Largest centered square below the title whose corners remain inside the round panel.
@@ -147,7 +147,7 @@ constexpr CODY2D::Rect kLeftCardBounds{73, 260, 154, 104};
 constexpr CODY2D::Rect kRightCardBounds{239, 260, 154, 104};
 constexpr CODY2D::Rect kOptionsBounds{153, 376, 160, 52};
 constexpr CODY2D::Rect kKeepPcBounds{83, 302, 90, 90};
-constexpr CODY2D::Rect kPairPcBounds{188, 302, 90, 90};
+constexpr CODY2D::Rect kPairPcBounds{181, 302, 104, 90};
 constexpr CODY2D::Rect kForgetPcBounds{293, 302, 90, 90};
 constexpr CODY2D::Rect kSetupCodexBounds = kDeviceFirstSetup
     ? CODY2D::Rect{78, 170, 140, 158} : CODY2D::Rect{93, 230, 280, 56};
@@ -188,6 +188,14 @@ constexpr uint16_t kCodexPairingContentTop = 140;
 constexpr uint16_t kCodexPairingCodeTop = kDeviceFirstSetup ? 236 : 338;
 constexpr uint16_t kPcWaitCaptionTop = kDeviceFirstSetup ? 256 : 300;
 constexpr uint16_t kPcWaitDetailTop = kDeviceFirstSetup ? 284 : 327;
+// The native title occupies 40 rows and each body line 25. The footer starts at row 352.
+constexpr uint16_t kPcPortraitTitleTop = 67;
+constexpr CODY2D::Rect kPcPortraitBounds{137, 109, 192, 192};
+constexpr uint16_t kPcPortraitCaptionTop = kPcPortraitBounds.y + kPcPortraitBounds.height;
+constexpr uint16_t kPcPortraitDetailTop = 327;
+constexpr int64_t kPcSmileStartUs = 240000;
+constexpr int64_t kPcSmileEndUs = 1040000;
+constexpr int64_t kPcGreetingEndUs = 1500000;
 constexpr CODY2D::Rect kOfflineDisc{191, 76, 84, 84};
 constexpr CODY2D::Rect kOfflineGlyph{203, 88, 60, 60};
 constexpr CODY2D::Rect kGuideGlyph{206, 66, 54, 54};
@@ -197,10 +205,11 @@ constexpr CODY2D::Rect kGuideDownloadBounds{93, 274, 280, 62};
 constexpr CODY2D::Rect kGuidePairBounds{93, 348, 280, 64};
 constexpr CODY2D::Rect kOfflineSetupBounds{93, 272, 280, 58};
 constexpr CODY2D::Rect kOfflineLaterBounds{153, 350, 160, 50};
+constexpr uint16_t kOfflineHintTop = 250;
 // One grid keeps the category rows aligned with the Options menu.
 constexpr uint16_t kOptionsTitleTop = 82;
-constexpr uint16_t kPreferenceLeft = kDeviceFirstSetup ? 93 : 113;
-constexpr uint16_t kPreferenceWidth = kDeviceFirstSetup ? 280 : 240;
+constexpr uint16_t kPreferenceLeft = kDeviceFirstSetup ? ScreenLayout::kMenuRowLeft : 113;
+constexpr uint16_t kPreferenceWidth = kDeviceFirstSetup ? ScreenLayout::kMenuRowWidth : 240;
 constexpr uint16_t kPreferenceTop = kDeviceFirstSetup ? 130 : 194;
 constexpr uint16_t kPreferenceHeight = kDeviceFirstSetup ? 56 : 50;
 constexpr uint16_t kPreferenceStep = kDeviceFirstSetup ? 58 : 60;
@@ -221,8 +230,6 @@ constexpr uint8_t kPairingDebugLineCount = 6;
 #endif
 constexpr uint8_t kContentLineCapacity = 8;
 constexpr size_t kDebugLineBytes = 64;
-constexpr auto kForwardBounds = UI::kForwardBounds;
-constexpr auto kBackBounds = UI::kBackBounds;
 constexpr int64_t kHelloReadableHoldUs = 1000000;
 constexpr bool kPairingDebugEnabled = LUNASHELL::build_mode::kDevelopmentDiagnosticsEnabled;
 constexpr bool kCodexIntegrationEnabled = CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX;
@@ -262,8 +269,11 @@ enum class Work : uint8_t {
     EventSpeech,
     SaveTourStep,
     SyncNetworkTime,
+    SaveCounterPin,
 };
 using NavigationDirection = UI::NavigationDirection;
+constexpr auto kBackDamage = UI::lateral_navigation_bounds(NavigationDirection::Previous);
+constexpr auto kNextDamage = UI::lateral_navigation_bounds(NavigationDirection::Next);
 enum class CodexConnectionIntent : uint8_t { Setup, Retry, ConfirmReplacement };
 enum class CodexCleanup : uint8_t { None, Cancel, Forget };
 enum class OnboardingAction : uint8_t {
@@ -332,6 +342,7 @@ enum class OnboardingAction : uint8_t {
     SkipTour = 69,
     WhatsAppSetup = 70,
     ReplayTutorial = 71,
+    BackToSettings = 72,
 };
 enum class GestureAxis : uint8_t { Undecided, Horizontal, Vertical };
 
@@ -408,9 +419,13 @@ struct EventChoiceControl {
     CODY2D::TextLine second{};
 };
 
+enum class PcPortrait : uint8_t { None, Looking, Turning, Smiling, Resting };
+enum class RecoveryCause : uint8_t { Pc, WifiDisconnected, WifiReconnecting, WifiUnavailable };
+
 // Display-task-owned buffers for one prepared route. TextLine borrows these
 // buffers, so serialized route preparation controls their lifetime and PSRAM access.
 struct ContentView {
+    RecoveryCause recovery_cause = RecoveryCause::WifiUnavailable;
     CODY2D::TextLine lines[kContentLineCapacity]{};
     uint8_t line_count = 0;
     uint16_t visible_characters[kContentLineCapacity]{};
@@ -450,6 +465,7 @@ struct ContentView {
     bool restart_mascot = false;
     bool startup_mascot = false;
     bool pc_alert_detail = false;
+    PcPortrait pc_portrait = PcPortrait::None;
     char wifi_menu_name[wifi_menu_art::kNameLength + 1U]{};
     char error_text[32]{};
     char debug_text[kContentLineCapacity][kDebugLineBytes]{};
@@ -472,11 +488,20 @@ bool s_whatsapp_exit_pending = false;
 // The display worker keeps the static menu pose off its call stack.
 alignas(PixelAvatarFrame) EXT_RAM_BSS_ATTR uint8_t s_wifi_mascot_storage[sizeof(PixelAvatarFrame)]{};
 PixelAvatarFrame &s_wifi_mascot = *new (s_wifi_mascot_storage) PixelAvatarFrame{};
+alignas(PixelAvatarFrame) EXT_RAM_BSS_ATTR uint8_t s_menu_portrait_storage[sizeof(PixelAvatarFrame)]{};
+PixelAvatarFrame &s_menu_portrait = *new (s_menu_portrait_storage) PixelAvatarFrame{};
 #else
 PixelAvatarFrame s_wifi_mascot{};
+PixelAvatarFrame s_menu_portrait{};
 #endif
+decltype(PixelAvatarFrame::palette) s_menu_portrait_classic{};
+decltype(PixelAvatarFrame::dim_palette) s_menu_portrait_classic_dim{};
+uint8_t s_menu_portrait_theme = 0;
 uint8_t s_wifi_mascot_theme = 0;
 bool s_wifi_mascot_static = true;
+// Active only for a fresh READY received while the matching connection is being awaited.
+int64_t s_pc_greeting_started_us = -1;
+uint32_t s_pc_portrait_attempt = 0;
 StartupConnectionModel s_startup_connection{};
 uint32_t s_startup_mascot_frame_ms = UINT32_MAX;
 bool s_startup_avatar_only = false;
@@ -534,6 +559,45 @@ void refresh_wifi_mascot_theme()
     reset_muse_animation(0);
 }
 
+// portrait: One step of the visible PC-link gesture; static entries use Looking or Resting.
+// background: Native color surrounding the opaque, integer-scaled portrait.
+// Exception: Returns INVALID_STATE when the display-owned Muse frame cannot be composed.
+esp_err_t prepare_pc_portrait(PcPortrait portrait, uint16_t background)
+{
+    // This content and the Wi-Fi menu are mutually exclusive display owners of the same pixel grid.
+    PixelAvatarInput input{PixelAvatarPose::Idle, 1000, 1000, kPixelAvatarReactionMs};
+    input.style.character_theme = s_wifi_mascot_theme;
+    input.style.particles.count = 0;
+    input.style.pose.motion = 0;
+    input.style.pose_transition_seconds = 0;
+    input.style.face.left_eye = input.style.face.right_eye = MuseEyeStyle::Normal;
+    input.style.face.mouth = MuseMouthStyle::Smile;
+    if (portrait == PcPortrait::Looking) {
+        input.style.pose.body_x = 3.0f;
+        input.style.pose.gaze_x = 1.0f;
+        input.style.face.mouth = MuseMouthStyle::Thoughtful;
+    } else if (portrait == PcPortrait::Turning) {
+        input.style.pose.body_x = 1.0f;
+        input.style.pose.gaze_x = 0.4f;
+        input.style.pose.right_hand_y = -2.0f;
+    } else if (portrait == PcPortrait::Smiling) {
+        input.style.face.left_eye = input.style.face.right_eye = MuseEyeStyle::Happy;
+        input.style.face.mouth = MuseMouthStyle::Grin;
+        input.style.pose.body_y = -2.0f;
+        input.style.pose.right_hand_x = 2.0f;
+        input.style.pose.right_hand_y = -6.0f;
+    }
+    const auto result = compose_muse_frame(s_wifi_mascot, input);
+    if (result != PixelAvatarComposeStatus::Ok) {
+        ESP_LOGE(kTag, "PC portrait composition failed: %u", static_cast<unsigned>(result));
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_wifi_mascot.palette[0] = s_wifi_mascot.dim_palette[0] = background;
+    s_wifi_mascot_static = false;
+    s_view.pc_portrait = portrait;
+    return ESP_OK;
+}
+
 // elapsed_ms: Bounded boot-window time, quantized to the existing Muse cadence.
 // background: Current scene background; the existing Wi-Fi avatar buffer is reused exclusively.
 // Exception: Returns the actual composition failure without allocating another pixel grid.
@@ -585,15 +649,15 @@ esp_err_t compose_startup_mascot(uint32_t elapsed_ms, uint16_t background)
 }
 
 enum class LocalWifiPage : uint8_t { None, Networks, Password, ConfirmOpen, Connecting };
+enum class LocalWifiControl : int8_t { Swipe = -2, None, FirstRow, SecondRow, ThirdRow, Scan, Confirm, Continue, Back };
 struct LocalWifiView {
     CODY2D::TextLine subtitle{};
     CODY2D::TextLine detail{};
-    CODY2D::CapsuleControl rows[4]{};
-    CODY2D::TextLine network_signals[3]{};
+    CODY2D::CapsuleControl rows[WifiLayout::kRowsPerPage]{};
+    CODY2D::TextLine network_signals[WifiLayout::kRowsPerPage]{};
     CODY2D::CapsuleControl scan{};
     CODY2D::CapsuleControl confirm{};
-    char labels[4][34]{};
-    char signal_labels[3][16]{};
+    char labels[WifiLayout::kRowsPerPage][34]{};
     char detail_text[64]{};
     bool failure_visible = false;
     TextEntry entry{};
@@ -607,6 +671,7 @@ struct LocalWifiView {
     char selected_ssid[33]{};
     LUNASHELL_wifi_selection_t selected_ap{};
     uint64_t presented_revision = 0;
+    uint64_t touch_scan_revision = 0;
     uint32_t scan_baseline_generation = 0;
     uint32_t selected_scan_generation = 0;
     uint32_t connection_attempt_baseline = 0;
@@ -616,7 +681,7 @@ struct LocalWifiView {
     uint8_t offset = 0;
     uint8_t hourglass_frame = 0;
     int8_t selected_network = -1;
-    int8_t touch_control = -1;
+    LocalWifiControl touch_control = LocalWifiControl::None;
     CODY2D::Point touch_start{};
     CODY2D::Point touch_last{};
     uint16_t touch_rotation = 0;
@@ -740,7 +805,6 @@ bool s_home_wifi_pairing_direct = false;
 bool s_home_wifi_intro = false;
 bool s_home_wifi_apple = false;
 bool s_home_wifi_exit_pending = false;
-uint8_t s_home_wifi_chrome_opacity = 0;
 bool s_companion_seen_selection = false;
 int64_t s_session_ended_at_us = -1;
 LUNASHELL::CodexActivitySnapshot s_presented_activity{};
@@ -839,9 +903,14 @@ uint32_t s_codex_replacement_attempt = 0;
 bool s_codex_manage_pending = false;
 bool s_codex_manage_repair = false;
 CodexCleanup s_codex_cleanup = CodexCleanup::None;
+CodexCleanup s_codex_retry_cleanup = CodexCleanup::None;
 bool s_codex_defer_after_cleanup = false;
 bool s_codex_cleanup_admitted = false;
 bool s_codex_error_visible = false;
+bool s_codex_wifi_required = false;
+Route s_codex_parent = Route::SetupMenu;
+OptionsPage s_codex_choice_guide_parent = OptionsPage::GuideOffline;
+CodexConnectionIntent s_codex_retry_intent = CodexConnectionIntent::Setup;
 bool s_options_failure_visible = false;
 bool s_home_closing_codex = false;
 bool s_codex_error_allows_setup = false;
@@ -893,7 +962,7 @@ bool s_relay_attempted = false;
 QrModules *s_encoding_target = nullptr;
 #if defined(CODY_DEVICE_UI_ONLY)
 constexpr char kAboutProjectUrl[] = "https://github.com/umbertotechnopreneur/esp32-luna-shell";
-constexpr char kAboutProjectHeading[] = "Scan for more info";
+constexpr char kAboutProjectHeading[] = "Cody on GitHub";
 // Leave the shared page marks below the complete four-module QR quiet zone.
 constexpr CODY2D::Rect kAboutProjectBounds{117, 128, 232, 232};
 QrModules s_about_project_qr{};
@@ -1296,6 +1365,10 @@ void execute_command(const Command &command, Result &result)
         result.error = reconcile_audio_preferences();
         return;
     }
+    if (command.work == Work::SaveCounterPin) {
+        result.error = persist_companion_preference(PreferenceId::CounterPin, command.preference_value);
+        return;
+    }
     if (command.work == Work::SaveAudioPreference) {
         if (command.generation != s_presentation_generation.load(std::memory_order_acquire)) {
             result.error = ESP_ERR_INVALID_STATE;
@@ -1446,14 +1519,16 @@ void action_worker(void *context)
 // work: Explicit radio, Codex-link or QR preparation action.
 // attempt: Current canonical attempt identity; never an inferred UI list position.
 // session: Current canonical provisioning-session identity, or zero for other actions.
+// preference_value: Confirmed counter pin, or zero for other actions.
 // Exception: Rejects a busy mailbox, failed worker notification or relay worker allocation.
-esp_err_t enqueue(Work work, uint32_t attempt, uint32_t session = 0)
+esp_err_t enqueue(Work work, uint32_t attempt, uint32_t session = 0, uint32_t preference_value = 0)
 {
     if (s_worker == nullptr || s_work_busy.load(std::memory_order_acquire)) {
         ESP_LOGE(kTag, "Action mailbox unavailable (%s)", esp_err_to_name(ESP_ERR_INVALID_STATE));
         return ESP_ERR_INVALID_STATE;
     }
     s_command = {work, s_generation, attempt, session};
+    s_command.preference_value = preference_value;
     s_command_pending = true;
     ++s_navigation_revision;
     s_work_busy.store(true, std::memory_order_release);
@@ -1655,6 +1730,13 @@ esp_err_t prepare_debug_caption(const char *text, uint16_t top, CODY2D::TextLine
 }
 #endif
 
+// No parameters. Only setup-owned discovery has a pairing parent; Home owns its passive waiting view.
+bool has_codex_setup_parent()
+{
+    return s_route == Route::CodexChoice || s_route == Route::ConnectCodex12 ||
+        s_route == Route::SetupComplete13 || (s_route == Route::LookingForPc14 && (s_codex_owned || s_first_run_guide));
+}
+
 // No parameters: primary setup actions use a captioned footer, not lateral arrows.
 bool uses_footer_action()
 {
@@ -1665,6 +1747,7 @@ bool uses_footer_action()
         s_route == Route::ConnectCodex12 || s_route == Route::SetupComplete13 || s_route == Route::LookingForPc14 ||
         s_route == Route::CodexChoice || s_route == Route::SetupMenu || s_route == Route::NetworkWait ||
         s_route == Route::CodexReplace || s_route == Route::CodexForget || s_route == Route::CodexForgotten ||
+        s_route == Route::Lost32 ||
         is_codex_event_route(s_route);
 }
 
@@ -1770,10 +1853,13 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = "Cancel";
         break;
     case OnboardingAction::Retry:
-        label = "Try again";
+        label = ScreenText::kTryAgain;
         break;
     case OnboardingAction::Continue:
         label = "Continue";
+        break;
+    case OnboardingAction::BackToSettings:
+        label = ScreenText::kBackToSettings;
         break;
     case OnboardingAction::Next:
         label = "Next";
@@ -1796,12 +1882,12 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
     case OnboardingAction::CharacterThemes: label = "Themes"; break;
     case OnboardingAction::IdleOptions: label = "Idle display"; break;
     case OnboardingAction::QuietHours: label = "Quiet hours"; break;
-    case OnboardingAction::QuietToggle: label = "Quiet hours"; break;
-    case OnboardingAction::QuietStart: label = "Start"; break;
-    case OnboardingAction::QuietEnd: label = "End"; break;
-    case OnboardingAction::QuietHour: label = "Hour -"; break;
-    case OnboardingAction::QuietMinute: label = "Minute -"; break;
-    case OnboardingAction::QuietSave: label = "Save"; break;
+    case OnboardingAction::QuietToggle: label = "Mute on a schedule"; break;
+    case OnboardingAction::QuietStart: label = "Start time"; break;
+    case OnboardingAction::QuietEnd: label = "End time"; break;
+    case OnboardingAction::QuietHour: label = "Hour"; break;
+    case OnboardingAction::QuietMinute: label = "Minute"; break;
+    case OnboardingAction::QuietSave: label = "Save time"; break;
     case OnboardingAction::OpenTime:
         label = "Time";
         break;
@@ -1812,7 +1898,7 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = s_birth_intro_scheduled ? "Next restart" : "Replay intro";
         break;
     case OnboardingAction::SynthOptions:
-        label = "Synth Voice";
+        label = "Read aloud";
         break;
     case OnboardingAction::TestSynthVoice:
 #if CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
@@ -1879,11 +1965,13 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = "Pair again";
         break;
     case OnboardingAction::ForgetPairing:
-    case OnboardingAction::ConfirmForget:
         label = "Forget link";
         break;
+    case OnboardingAction::ConfirmForget:
+        label = "Forget";
+        break;
     case OnboardingAction::KeepSaved:
-        label = "Keep link";
+        label = "Keep";
         break;
     case OnboardingAction::FactoryReset:
         label = "Factory reset";
@@ -2053,7 +2141,7 @@ esp_err_t prepare_connection_action(OnboardingAction action, bool enabled,
         return ESP_ERR_INVALID_ARG;
     }
     const char *label = codex ? "Codex" : "Wi-Fi";
-    const char *hint = codex ? "PC link" : "Join network";
+    const char *hint = codex ? "Link your PC" : "Join network";
     const auto bounds = codex ? kSetupCodexBounds : kSetupWifiBounds;
     const auto center_x = static_cast<int16_t>(bounds.x + bounds.width / 2);
     control = {};
@@ -2063,14 +2151,15 @@ esp_err_t prepare_connection_action(OnboardingAction action, bool enabled,
     control.icon_color = enabled ? (codex ? Theme::primary_muted : kWifiReadyMint) : kPairingCaption;
     control.icon_center = {center_x, kConnectionIconY};
 
-    const auto &font = SceneData::body_font;
     const uint16_t color = enabled ? kPairingTitle : kPairingCaption;
     // caption: Complete caption for this column.
+    // font: The label or supporting-text face.
     // top: Logical row inside the touch area.
     // caption_color: Main caption or subordinate hint color.
     // line: Receives the centered text.
     // Exception: Preserves the native layout error or rejects a wide caption.
-    const auto prepare_line = [&](const char *caption, int16_t top, uint16_t caption_color, CODY2D::TextLine &line) {
+    const auto prepare_line = [&](const char *caption, const CODY2D::MonoFont &font,
+                                  int16_t top, uint16_t caption_color, CODY2D::TextLine &line) {
         const CODY2D::TextSpan text{caption, static_cast<uint16_t>(std::strlen(caption))};
         uint32_t width = 0;
         const auto error = CODY2D::measure_text_width(font, text, width);
@@ -2083,8 +2172,8 @@ esp_err_t prepare_connection_action(OnboardingAction action, bool enabled,
         return CODY2D::prepare_text_line(font, text,
             {static_cast<int16_t>(center_x - static_cast<int16_t>(width / 2)), top}, caption_color, line);
     };
-    const auto error = prepare_line(label, 264, color, control.caption);
-    return error == ESP_OK ? prepare_line(hint, 296, kPairingCaption, second) : error;
+    const auto error = prepare_line(label, Typography::system(), 264, color, control.caption);
+    return error == ESP_OK ? prepare_line(hint, Typography::secondary(), 296, kPairingCaption, second) : error;
 }
 
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
@@ -2186,7 +2275,7 @@ esp_err_t prepare_saved_pc_action(OnboardingAction action, bool enabled,
         control.bounds = kPairPcBounds;
         control.icon = Icon::Retry;
         control.icon_color = Theme::primary_muted;
-        label = "Re-pair";
+        label = "Pair again";
         break;
     case OnboardingAction::ForgetPairing:
         control.bounds = kForgetPcBounds;
@@ -2199,12 +2288,9 @@ esp_err_t prepare_saved_pc_action(OnboardingAction action, bool enabled,
     control.enabled = enabled;
     const auto center = static_cast<int16_t>(control.bounds.x + control.bounds.width / 2U);
     control.icon_center = {center, 329};
-    const auto length = static_cast<uint16_t>(std::strlen(label));
-    const auto &font = SceneData::body_font;
-    const uint16_t width = (length - 1U) * font.advance + font.width;
-    return CODY2D::prepare_text_line(font, {label, length},
-        {static_cast<int16_t>(center - width / 2U), 361},
-        enabled ? kPairingTitle : kPairingCaption, control.caption);
+    return UI::prepare_text(Typography::system(), label,
+        {control.bounds.x, 352, control.bounds.width, 32},
+        enabled ? kPairingTitle : kPairingCaption, control.caption, 16);
 }
 
 // action: Explicit route action; never inferred from an English label.
@@ -2229,6 +2315,11 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
         return prepare_saved_pc_action(action, enabled, s_view.action, s_view.action_second_line);
     }
     if (s_home_wifi_flow && s_route == Route::Invitation05) {
+        if (action == OnboardingAction::PairCody) {
+            s_view.action_second_line = {};
+            return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Bluetooth, Theme::primary_muted,
+                kHomePairButton, enabled, s_view.action);
+        }
         return prepare_button(action, label, kHomePairButton, enabled, false,
             s_view.action, s_view.action_second_line);
     }
@@ -2270,7 +2361,8 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
     const bool card = s_route == Route::CodexChoice ||
         s_route == Route::NetworkWait || s_route == Route::CodexReplace || s_route == Route::CodexForget;
     const auto bounds = card ? kRightCardBounds : uses_footer_action() ? single_action_bounds() :
-        action == OnboardingAction::Cancel ? kBackBounds : kForwardBounds;
+        UI::lateral_navigation_button(action == OnboardingAction::Cancel ?
+            NavigationDirection::Previous : NavigationDirection::Next).bounds;
     if (uses_footer_action()) {
         return prepare_button(action, label, bounds, enabled, card,
             s_view.action, s_view.action_second_line);
@@ -2298,8 +2390,9 @@ esp_err_t prepare_alternative(OnboardingAction action, bool enabled)
         return prepare_saved_pc_action(action, enabled, s_view.alternative, s_view.alternative_second_line);
     }
     if (s_home_wifi_flow && s_route == Route::Invitation05 && action == OnboardingAction::LocalWifi) {
-        return prepare_button(action, label, kHomeLocalWifiButton, enabled, false,
-            s_view.alternative, s_view.alternative_second_line);
+        s_view.alternative_second_line = {};
+        return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Wifi, Theme::secondary_default,
+            kHomeLocalWifiButton, enabled, s_view.alternative);
     }
     if (s_home_wifi_flow && s_route == Route::Install06 && action == OnboardingAction::AndroidApp) {
         return prepare_button(action, label, kAndroidButton, enabled, false,
@@ -2468,10 +2561,15 @@ esp_err_t draw_preference_row(const PreferenceControl &preference, CODY2D::Surfa
     // its deliberately absent icon has no icon-center geometry to validate.
     if (!kDeviceFirstSetup ||
         (preference.action == OnboardingAction::ReplayTutorial && control.icon == CODY2D::ActionIcon::None)) {
-        return UI::draw_text_action(control, strip, first_row, first_column);
+        auto error = UI::draw_text_action(control, strip, first_row, first_column);
+        if (error == ESP_OK && preference.value.valid) {
+            error = CODY2D::draw_text_rows(preference.value, preference.value.text.length,
+                strip, first_row, first_column);
+        }
+        return error;
     }
-    return FlatMenuRow::draw(control, control.bounds.height < 40U ? 24U : 30U,
-        strip, first_row, first_column);
+    return FlatMenuRow::draw(control, control.bounds.height < 40U ? 24U : FlatMenuRow::kIconSize,
+        strip, first_row, first_column, preference.value);
 }
 
 // view: Display-owned menu text that is retained through frame retirement.
@@ -2501,19 +2599,15 @@ bool update_wifi_menu_name(ContentView &view, const LUNASHELL::BleSnapshot &ble)
 // strip: Valid content-clipped RGB565 tile.
 // first_row: Logical tile y origin.
 // first_column: Logical tile x origin.
-// Exception: Returns the original avatar or icon drawing error.
+// Exception: Returns the original avatar, icon or caption raster error.
 esp_err_t draw_wifi_menu(const ContentView &view, CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
 {
-    using namespace wifi_menu_art;
-    draw_identity(view.wifi_menu_name, strip, first_row, first_column);
     auto error = draw_pixel_avatar_rows(s_wifi_mascot, kHomeMenuMascot, strip, first_row, first_column);
     if (error == ESP_OK && view.actions_visible) {
-        error = draw_choice(kPair, CODY2D::ActionIcon::Bluetooth, view.action.bounds,
-            strip, first_row, first_column);
+        error = UI::draw_text_action(view.action, strip, first_row, first_column);
     }
     if (error == ESP_OK && view.actions_visible) {
-        error = draw_choice(kWifi, CODY2D::ActionIcon::Wifi, view.alternative.bounds,
-            strip, first_row, first_column);
+        error = UI::draw_text_action(view.alternative, strip, first_row, first_column);
     }
     return error;
 }
@@ -2590,6 +2684,9 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
     if (error == ESP_OK && (view.restart_mascot || view.startup_mascot)) {
         error = draw_pixel_avatar_rows(s_wifi_mascot, kRestartMascot, strip, first_row, first_column);
     }
+    if (error == ESP_OK && view.pc_portrait != PcPortrait::None) {
+        error = draw_pixel_avatar_rows(s_wifi_mascot, kPcPortraitBounds, strip, first_row, first_column);
+    }
 #if defined(CODY_DEVICE_UI_ONLY)
     if (error == ESP_OK && view.button_illustration && view.actions_visible) {
         error = draw_button_illustration(strip, first_row, first_column);
@@ -2627,7 +2724,10 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
         !(s_home_wifi_flow && s_route == Route::Pairing07)) {
         // Reveal the complete action atomically after the main line finishes.
         const bool settings_footer = s_route == Route::MakeItYours10 && view.action.caption.valid;
-        if (settings_footer) {
+        if (s_route == Route::Lost32 ||
+            (s_route == Route::ConnectCodex12 && s_codex_error_visible && view.action_id == OnboardingAction::Retry)) {
+            error = CODY2D::draw_capsule_rows(view.action, strip, first_row, first_column);
+        } else if (settings_footer) {
             error = draw_gradient_action_caption(view.action.caption, view.action_visible_characters,
                 view.action.enabled, view.action.bounds, strip, first_row, first_column);
         } else {
@@ -2673,7 +2773,7 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
                 const auto &theme = kMuseCharacterThemes[preference.requested_value];
                 const uint32_t colors[] = {theme.fur_rgb, theme.face_rgb, theme.outline_rgb, theme.accent_rgb};
                 for (size_t swatch = 0; row_error == ESP_OK && swatch < std::size(colors); ++swatch) {
-                    const int px = preference.control.bounds.x + 48 + static_cast<int>(swatch) * 18;
+                    const int px = preference.control.bounds.x + FlatMenuRow::kTextInset + static_cast<int>(swatch) * 18;
                     const int py = preference.control.bounds.y + 34;
                     const int left = std::max<int>(px, first_column);
                     const int right = std::min<int>(px + 12, first_column + strip.width);
@@ -2688,9 +2788,6 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
                         static_cast<uint16_t>(bottom - top)}, color);
                 }
             }
-            if (row_error == ESP_OK && preference.value.valid)
-                row_error = CODY2D::draw_text_rows(preference.value, preference.value.text.length,
-                    strip, first_row, first_column);
             return row_error;
         });
     }
@@ -2833,9 +2930,8 @@ esp_err_t attach_content(SceneFrame &scene)
     } else if (s_route == Route::CodexReplace) {
         content.bottom_action_bounds = {153, 376, 313, 428};
     } else if (s_route == Route::CodexForget) {
-        // Narrative below the two cards uses its narrower circular chord.
-        // Only the actual card rectangles remain interactive.
-        content.bottom_action_bounds = {113, 376, 353, 416};
+        content.bounds = {73, 213, 393, 364};
+        content.bottom_action_visible = false;
     } else if (content.bottom_action_visible && !choice) {
         const auto &bounds = s_view.action.bounds;
         content.bottom_action_bounds = {bounds.x, bounds.y,
@@ -2852,16 +2948,18 @@ esp_err_t attach_content(SceneFrame &scene)
         if (s_view.alternative_id != OnboardingAction::None) {
             content.control_bounds[0] = {73, 260, 227, 364};
         }
-        if (s_route == Route::SetupMenu || s_route == Route::CodexReplace || s_route == Route::CodexForget ||
+        if (has_codex_setup_parent() ||
+            s_route == Route::SetupMenu || s_route == Route::CodexReplace || s_route == Route::CodexForget ||
+            s_route == Route::Lost32 ||
             (kDeviceFirstSetup && s_route == Route::Invitation05) ||
             options_back_available()) {
-            content.control_bounds[0] = {10, 203, 70, 263};
+            content.control_bounds[0] = kBackDamage;
         }
-        content.control_bounds[1] = options_next_page_available() ? DamageRect{396, 203, 456, 263} :
+        content.control_bounds[1] = options_next_page_available() ? kNextDamage :
             choice && s_route != Route::SetupMenu ? DamageRect{239, 260, 393, 364} : content.bottom_action_bounds;
     } else {
-        content.control_bounds[0] = {10, 203, 70, 263};
-        content.control_bounds[1] = {396, 203, 456, 263};
+        content.control_bounds[0] = kBackDamage;
+        content.control_bounds[1] = kNextDamage;
     }
     if (on_maintenance_page() && maintenance_pending()) {
         content.control_bounds[0] = {};
@@ -2877,17 +2975,7 @@ esp_err_t attach_content(SceneFrame &scene)
             content.leading_caption_bounds = {icon.x, icon.y, static_cast<uint16_t>(icon.x + icon.width),
                 static_cast<uint16_t>(icon.y + icon.height)};
         }
-        if (s_route == Route::NetworkWait) {
-            content.bounds = {kOfflineSetupBounds.x, 223,
-                static_cast<uint16_t>(kOfflineSetupBounds.x + kOfflineSetupBounds.width),
-                static_cast<uint16_t>(kOfflineSetupBounds.y + kOfflineSetupBounds.height)};
-            content.bottom_action_bounds = {kOfflineLaterBounds.x, kOfflineLaterBounds.y,
-                static_cast<uint16_t>(kOfflineLaterBounds.x + kOfflineLaterBounds.width),
-                static_cast<uint16_t>(kOfflineLaterBounds.y + kOfflineLaterBounds.height)};
-            content.control_bounds[0] = {kOfflineSetupBounds.x, kOfflineSetupBounds.y,
-                content.bounds.right, content.bounds.bottom};
-            content.control_bounds[1] = content.bottom_action_bounds;
-        } else if (s_route == Route::Invitation05) {
+        if (s_route == Route::Invitation05) {
             content.bounds = {kGuideDownloadBounds.x, kGuideCaptionTop,
                 static_cast<uint16_t>(kGuideDownloadBounds.x + kGuideDownloadBounds.width),
                 static_cast<uint16_t>(kGuideDownloadBounds.y + kGuideDownloadBounds.height)};
@@ -2897,11 +2985,24 @@ esp_err_t attach_content(SceneFrame &scene)
             content.control_bounds[1] = content.bottom_action_bounds;
         } else if (s_route == Route::Install06) {
             content.bounds.top = 139;
-            content.control_bounds[0] = {10, 203, 70, 263};
+            content.control_bounds[0] = kBackDamage;
         } else if (s_route == Route::Hello04) {
             // The saved SSID can occupy two full rows above Tap to pair.
             content.bounds = {83, 223, 383, kSingleActionBounds.y};
         }
+    }
+    if (kDeviceFirstSetup && s_route == Route::NetworkWait && !s_startup_network_passive) {
+        // The animated Muse has its own display layer. These slots belong to the
+        // offline caption and its actions even when there is no static header icon.
+        content.bounds = {kOfflineSetupBounds.x, kOfflineHintTop,
+            static_cast<uint16_t>(kOfflineSetupBounds.x + kOfflineSetupBounds.width),
+            static_cast<uint16_t>(kOfflineSetupBounds.y + kOfflineSetupBounds.height)};
+        content.bottom_action_bounds = {kOfflineLaterBounds.x, kOfflineLaterBounds.y,
+            static_cast<uint16_t>(kOfflineLaterBounds.x + kOfflineLaterBounds.width),
+            static_cast<uint16_t>(kOfflineLaterBounds.y + kOfflineLaterBounds.height)};
+        content.control_bounds[0] = {kOfflineSetupBounds.x, kOfflineSetupBounds.y,
+            content.bounds.right, content.bounds.bottom};
+        content.control_bounds[1] = content.bottom_action_bounds;
     }
     if (kDeviceFirstSetup && s_route == Route::Online09) {
         // The two SSID rows fit above Continue.
@@ -2917,7 +3018,7 @@ esp_err_t attach_content(SceneFrame &scene)
             content.bottom_action_bounds = {kFooterBounds.x, kFooterBounds.y,
                 static_cast<uint16_t>(kFooterBounds.x + kFooterBounds.width),
                 static_cast<uint16_t>(kFooterBounds.y + kFooterBounds.height)};
-            content.control_bounds[0] = {10, 203, 70, 263};
+            content.control_bounds[0] = kBackDamage;
             content.control_bounds[1] = {kFirstRunNetworkBounds.x, kFirstRunNetworkBounds.y,
                 static_cast<uint16_t>(kFirstRunNetworkBounds.x + kFirstRunNetworkBounds.width),
                 static_cast<uint16_t>(kFirstRunNetworkBounds.y + kFirstRunNetworkBounds.height)};
@@ -2930,12 +3031,15 @@ esp_err_t attach_content(SceneFrame &scene)
         content.control_bounds[0] = {};
         content.control_bounds[1] = content.bottom_action_bounds;
     }
+    if (s_view.pc_portrait != PcPortrait::None) {
+        content.bounds = {93, kPcPortraitBounds.y, 373, kSingleActionBounds.y};
+    }
     if (kDeviceFirstSetup && s_route == Route::CodexReplace) {
         // All three open actions belong to the body; the lateral Back remains separate.
         content.bounds = {83, 174, 383, 392};
         content.bottom_action_visible = false;
         content.bottom_action_bounds = {};
-        content.control_bounds[0] = {10, 203, 70, 263};
+        content.control_bounds[0] = kBackDamage;
         content.control_bounds[1] = {83, 302, 383, 392};
     }
     if (s_home_wifi_flow && (s_route == Route::Invitation05 || s_route == Route::Install06 || s_route == Route::Pairing07)) {
@@ -2943,8 +3047,8 @@ esp_err_t attach_content(SceneFrame &scene)
         content.leading_caption_bounds = {};
         content.bottom_action_visible = false;
         content.bottom_action_bounds = {};
-        content.control_bounds[0] = {10, 203, 70, 263};
-        content.control_bounds[1] = s_view.wifi_menu ? DamageRect{} : DamageRect{396, 203, 456, 263};
+        content.control_bounds[0] = kBackDamage;
+        content.control_bounds[1] = s_view.wifi_menu ? DamageRect{} : kNextDamage;
         if (s_view.wifi_menu) {
             const auto error = prepare_styled_title(scene.title.text, {73, 83, 320, 21}, content.heading, 3, true);
             if (error != ESP_OK) return error;
@@ -2956,7 +3060,7 @@ esp_err_t attach_content(SceneFrame &scene)
         content.leading_caption_bounds = {};
         content.bottom_action_visible = false;
         content.bottom_action_bounds = {};
-        content.control_bounds[0] = {};
+        content.control_bounds[0] = kBackDamage;
         content.control_bounds[1] = {};
     }
     content.draw_rows = draw_content;
@@ -2964,7 +3068,7 @@ esp_err_t attach_content(SceneFrame &scene)
         // The broad narrative/card region ends before the narrower bottom chord.
         content.bounds = {73, 196, 393, 380};
         if (s_view.pc_alert_detail) content.bounds.top = 191;
-        content.control_bounds[0] = {};
+        content.control_bounds[0] = s_event_plan.back ? kBackDamage : DamageRect{};
         content.control_bounds[1] = {};
         content.bottom_action_bounds = {};
         content.bottom_action_visible = false;
@@ -2981,17 +3085,18 @@ esp_err_t attach_content(SceneFrame &scene)
         }
         if (s_route == Route::DecisionQueue || s_route == Route::DecisionChoices27 || s_route == Route::DecisionConfirm27 ||
             s_route == Route::CheckFailures24) {
-            content.control_bounds[0] = {10, 203, 70, 263};
+            content.control_bounds[0] = kBackDamage;
         }
         if (s_route == Route::DecisionConfirm27) {
             content.bounds.top = event_presentation::kReviewPanel.y;
         }
         content.control_bounds[1] = content.bottom_action_bounds;
-        if (s_event_plan.back) content.control_bounds[0] = {10, 203, 70, 263};
+        if (s_event_plan.back) content.control_bounds[0] = kBackDamage;
     }
     if (s_route == Route::MakeItYours10) {
-        // Options pages use swipe for both peer navigation and return to their parent.
-        content.control_bounds[0] = {};
+        // Peer pages can swipe. Damage the lateral slot when their Back affordance changes.
+        content.control_bounds[0] = options_back_available() && !maintenance_pending()
+            ? kBackDamage : DamageRect{};
         content.control_bounds[1] = content.bottom_action_bounds;
     }
     if (content.control_bounds[1].left == 396 && content.control_bounds[1].top == 203 &&
@@ -3168,7 +3273,7 @@ void notify_companion_transition(Route previous, Route destination,
 const char *options_title()
 {
     if (s_preference_error != ESP_OK) return "Save failed";
-    if (s_options_page == OptionsPage::QuietEdit) return s_quiet_draft.editing_start ? "Quiet start" : "Quiet end";
+    if (s_options_page == OptionsPage::QuietEdit) return s_quiet_draft.editing_start ? "Start time" : "End time";
     if (s_options_page == OptionsPage::RestartConfirm && s_restart_error != ESP_OK) return "Restart failed";
     if (!kDeviceFirstSetup && s_options_page == OptionsPage::Menu) return "Options 1/2";
     if (!kDeviceFirstSetup && s_options_page == OptionsPage::MenuMore) return "Options 2/2";
@@ -3205,7 +3310,8 @@ esp_err_t prepare_quick_guide_content(SceneFrame &scene)
     if (guide.project_qr) { s_view.qr = s_about_project_qr; s_view.qr_bounds = kLargeQrBounds; }
 #endif
     const auto footer = guide.footer == GuideFooter::Skip ? OnboardingAction::SkipTour :
-        guide.footer == GuideFooter::Continue ? OnboardingAction::Continue :
+        guide.footer == GuideFooter::Continue ?
+            (s_first_run_guide ? OnboardingAction::Continue : OnboardingAction::BackToSettings) :
         guide.footer == GuideFooter::Done ? OnboardingAction::Done : OnboardingAction::None;
     auto action_error = prepare_action(footer, footer != OnboardingAction::None && !s_command_pending);
     if (action_error != ESP_OK || s_options_page != OptionsPage::GuideThanks) return action_error;
@@ -3232,15 +3338,16 @@ esp_err_t append_retry_row(uint16_t top)
     row.action = OnboardingAction::Retry;
     CODY2D::TextLine unused{};
     const CODY2D::Rect bounds{kPreferenceLeft, top, kPreferenceWidth, kPreferenceHeight};
-    auto error = prepare_button(row.action, "Retry", bounds, !s_command_pending, false, row.control, unused);
+    auto error = prepare_button(row.action, nullptr, bounds, !s_command_pending, false, row.control, unused);
     if (error == ESP_OK) {
         row.control.icon = CODY2D::ActionIcon::Retry;
         row.control.icon_color = Theme::accent_warm;
         row.control.icon_center = {static_cast<int16_t>(bounds.x + 18U),
             static_cast<int16_t>(bounds.y + bounds.height / 2U)};
-        error = CODY2D::prepare_text_line(SceneData::body_font, {"Retry", 5},
+        const auto &font = Typography::system();
+        error = CODY2D::prepare_text_line(font, {"Try again", 9},
             {static_cast<int16_t>(bounds.x + 48U),
-             static_cast<int16_t>(bounds.y + (bounds.height - SceneData::body_font.height) / 2U)},
+             static_cast<int16_t>(bounds.y + (bounds.height - font.height) / 2U)},
             kPairingTitle, row.control.caption);
     }
     if (error == ESP_OK) ++s_view.preference_count;
@@ -3431,18 +3538,9 @@ MenuAppearance menu_appearance(OnboardingAction action)
 esp_err_t prepare_menu_row(const char *label, const MenuAppearance &appearance,
     CODY2D::CapsuleControl &control, CODY2D::TextLine &detail, char (&storage)[48])
 {
-    constexpr uint16_t kTextInset = 63;
-    constexpr uint16_t kTrailingSpace = 10;
-    const auto &bounds = control.bounds;
-    if (bounds.width <= kTextInset + kTrailingSpace) return ESP_ERR_INVALID_SIZE;
-    control.icon = appearance.icon;
-    control.icon_color = appearance.color;
-    control.icon_center = {static_cast<int16_t>(bounds.x + 33U), static_cast<int16_t>(bounds.y + bounds.height / 2U)};
     detail = {};
-    return FlatMenuRow::prepare_label(HomeFonts::heading_font, label,
-        {static_cast<uint16_t>(bounds.x + kTextInset), bounds.y,
-         static_cast<uint16_t>(bounds.width - kTextInset - kTrailingSpace), bounds.height},
-        kPairingTitle, storage, sizeof(storage), control.caption);
+    FlatMenuRow::prepare_icon(control, appearance.icon, appearance.color);
+    return FlatMenuRow::prepare_title(control, Typography::system(), label, storage, sizeof(storage), false);
 }
 
 // action: Stable destination or explicit settings action.
@@ -3480,7 +3578,7 @@ void format_quiet_time(uint16_t minute, char (&value)[6])
 }
 
 // action: Stable local quiet-hours control.
-// value: Optional printable value copied into display-owned storage.
+// value: Two-digit editor component or short status copied into display-owned storage.
 // enabled: Whether the row admits a released touch.
 // Exception: Returns the original control or text preparation error.
 esp_err_t append_quiet_row(OnboardingAction action, const char *value, bool enabled)
@@ -3495,29 +3593,24 @@ esp_err_t append_quiet_row(OnboardingAction action, const char *value, bool enab
     CODY2D::TextLine unused{};
     if (error == ESP_OK) error = prepare_button(action, kDeviceFirstSetup ? nullptr : label,
         {kPreferenceLeft, top, kPreferenceWidth, kPreferenceHeight}, enabled, false, row.control, unused);
-    if (error == ESP_OK) {
-        row.control.icon = CODY2D::ActionIcon::Clock;
-        row.control.icon_color = Theme::accent_warm;
-        row.control.icon_center = {static_cast<int16_t>(kPreferenceLeft + 18U), static_cast<int16_t>(top + kPreferenceHeight / 2U)};
-        error = FlatMenuRow::prepare_label(SceneData::body_font, label,
-            {static_cast<uint16_t>(kPreferenceLeft + 48U), static_cast<uint16_t>(top + (value ? 2U : 14U)),
-             static_cast<uint16_t>(kPreferenceWidth - 58U), SceneData::body_font.height},
-            kPairingTitle, row.label_text, sizeof(row.label_text), row.control.caption);
-    }
-    if (error == ESP_OK && value != nullptr) {
+    if (error != ESP_OK) return error;
+    FlatMenuRow::prepare_icon(row.control, CODY2D::ActionIcon::Clock, Theme::accent_warm);
+    const auto value_color = enabled ? Theme::secondary_default : kPairingCaption;
+    if (action == OnboardingAction::QuietHour || action == OnboardingAction::QuietMinute) {
+        // Fixed-width signs flank the value in the same halves that receive the touch.
+        std::snprintf(row.label_text, sizeof(row.label_text), "-     %s     +", value);
+        error = UI::prepare_text(Typography::system(), label,
+            {kPreferenceLeft, top, kPreferenceWidth, Typography::system().height},
+            kPairingTitle, row.control.caption, 6);
+        if (error == ESP_OK) error = UI::prepare_text(SceneData::body_font, row.label_text,
+            {kPreferenceLeft, static_cast<uint16_t>(top + 26U), kPreferenceWidth, SceneData::body_font.height},
+            value_color, row.value, sizeof(row.label_text) - 1U);
+    } else {
+        error = FlatMenuRow::prepare_title(row.control, Typography::system(), label,
+            row.label_text, sizeof(row.label_text), true);
         std::snprintf(row.value_text, sizeof(row.value_text), "%s", value);
-        error = CODY2D::prepare_text_line(SceneData::body_font,
-            {row.value_text, static_cast<uint16_t>(std::strlen(row.value_text))},
-            {static_cast<int16_t>(kPreferenceLeft + 48U), static_cast<int16_t>(top + 28U)},
-            Theme::secondary_default, row.value);
-    }
-    if (error == ESP_OK && (action == OnboardingAction::QuietHour || action == OnboardingAction::QuietMinute)) {
-        if (s_view.line_count >= kContentLineCapacity) return ESP_ERR_INVALID_SIZE;
-        const auto index = s_view.line_count;
-        error = CODY2D::prepare_text_line(SceneData::body_font, {"+", 1},
-            {static_cast<int16_t>(kPreferenceLeft + kPreferenceWidth - 48U), static_cast<int16_t>(top + 2U)},
-            kPairingTitle, s_view.lines[index]);
-        if (error == ESP_OK) { s_view.instant_lines[index] = true; ++s_view.line_count; }
+        if (error == ESP_OK) error = FlatMenuRow::prepare_detail(row.control, Typography::secondary(),
+            row.value_text, value_color, row.value);
     }
     if (error == ESP_OK) ++s_view.preference_count;
     return error;
@@ -3582,27 +3675,6 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         if (error == ESP_OK) error = append_retry_row(330);
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-    if (s_options_page == OptionsPage::SynthVoice &&
-        (s_speech_test_state == LUNASHELL::SpeechState::Failed ||
-         s_speech_test_state == LUNASHELL::SpeechState::Unavailable)) {
-        s_options_failure_visible = true;
-        error = set_scene_title(scene, {"Voice unavailable", 17});
-        std::snprintf(s_view.error_text, sizeof(s_view.error_text), "Error: 0x%lx",
-            static_cast<unsigned long>(s_speech_test_error));
-        if (error == ESP_OK) error = prepare_caption("Could not play voice", 260, s_view.lines[0]);
-        if (error == ESP_OK) error = prepare_caption(s_view.error_text, 286, s_view.lines[1]);
-        s_view.line_count = 2;
-        auto &row = s_view.preferences[0];
-        row = {};
-        row.action = OnboardingAction::TestSynthVoice;
-        CODY2D::TextLine unused{};
-        if (error == ESP_OK) error = prepare_button(row.action, "Try voice again", {93, 330, 280, 56},
-            !s_command_pending, false, row.control, unused);
-        if (error == ESP_OK) s_view.preference_count = 1;
-        return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
-    }
-#endif
     if (on_options_menu()) {
         constexpr OnboardingAction legacy_actions[] = {
             OnboardingAction::Connections, OnboardingAction::CodexStatistics,
@@ -3689,11 +3761,13 @@ esp_err_t prepare_options_content(SceneFrame &scene,
             }
         } else {
             format_quiet_time(s_quiet_draft.minute, value);
-            error = append_quiet_row(OnboardingAction::QuietHour, value, available && !s_command_pending);
-            if (error == ESP_OK) error = append_quiet_row(OnboardingAction::QuietMinute, value, available && !s_command_pending);
+            const char hour[] = {value[0], value[1], '\0'};
+            error = append_quiet_row(OnboardingAction::QuietHour, available ? hour : "--", available && !s_command_pending);
+            if (error == ESP_OK) error = append_quiet_row(OnboardingAction::QuietMinute,
+                available ? value + 3 : "--", available && !s_command_pending);
             const bool equal = available && quiet.enabled && s_quiet_draft.minute ==
                 (s_quiet_draft.editing_start ? quiet.end_minute : quiet.start_minute);
-            if (error == ESP_OK) error = append_quiet_row(OnboardingAction::QuietSave, nullptr,
+            if (error == ESP_OK) error = append_quiet_row(OnboardingAction::QuietSave, available ? value : "N/A",
                 available && !equal && !s_command_pending);
             if (error == ESP_OK && equal) {
                 error = prepare_caption("Times must differ", 320, s_view.lines[s_view.line_count]);
@@ -3703,6 +3777,31 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
     const auto &observation = *captured;
+    const bool voice_test_page = s_options_page == OptionsPage::SynthVoice;
+    const auto sounds = voice_test_page ? project_settings_preference(PreferenceId::Sounds, observation)
+                                       : PreferencePresentation{};
+    const bool sounds_on = sounds.available && sounds.active;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+    if (voice_test_page && sounds_on &&
+        (s_speech_test_state == LUNASHELL::SpeechState::Failed ||
+         s_speech_test_state == LUNASHELL::SpeechState::Unavailable)) {
+        s_options_failure_visible = true;
+        error = set_scene_title(scene, {"Voice unavailable", 17});
+        std::snprintf(s_view.error_text, sizeof(s_view.error_text), "Error: 0x%lx",
+            static_cast<unsigned long>(s_speech_test_error));
+        if (error == ESP_OK) error = prepare_caption("Could not play voice", 260, s_view.lines[0]);
+        if (error == ESP_OK) error = prepare_caption(s_view.error_text, 286, s_view.lines[1]);
+        s_view.line_count = 2;
+        auto &row = s_view.preferences[0];
+        row = {};
+        row.action = OnboardingAction::TestSynthVoice;
+        CODY2D::TextLine unused{};
+        if (error == ESP_OK) error = prepare_button(row.action, "Try voice again", {93, 330, 280, 56},
+            !s_command_pending, false, row.control, unused);
+        if (error == ESP_OK) s_view.preference_count = 1;
+        return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
+    }
+#endif
     struct Row {
         PreferenceId identity;
         const char *label;
@@ -3716,14 +3815,15 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         {PreferenceId::Orientation, "Orientation", Icon::Orientation, Theme::accent_cyan},
     };
     static constexpr Row ring_rows[] = {
-        {PreferenceId::AssistantQuotaRing, "Assistant quota", Icon::Statistics, Theme::secondary_default},
+        {PreferenceId::AssistantQuotaRing, "Usage ring", Icon::Statistics, Theme::secondary_default},
         {PreferenceId::BatteryRing, "Battery ring", Icon::PlanPro, Theme::accent_cyan},
     };
     static constexpr Row time_rows[] = {
         {PreferenceId::AutoTime, "Auto time", Icon::Clock, Theme::accent_warm},
     };
     static constexpr Row synth_rows[] = {
-        {PreferenceId::SynthEnabled, kDeviceFirstSetup ? "Enable Synth Voice" : "Synth voice", Icon::Sound, Theme::accent_warm},
+        {PreferenceId::SynthEnabled, "Read aloud", Icon::Sound, Theme::accent_warm},
+        {PreferenceId::Sounds, ScreenText::kSoundsLabel, Icon::Sound, Theme::accent_warm},
     };
     static constexpr Row more_behavior_rows[] = {
         {PreferenceId::Sofia, "Sofia", Icon::Microphone, Theme::accent_cyan},
@@ -3733,7 +3833,7 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         {PreferenceId::CounterMode, "Counter mode", Icon::Statistics, Theme::accent_cyan},
     };
     static constexpr Row alarm_rows[] = {
-        {PreferenceId::WeeklyAlarm, "Weekly usage", Icon::Clock, Theme::accent_warm},
+        {PreferenceId::WeeklyAlarm, "Weekly limit alerts", Icon::Clock, Theme::accent_warm},
     };
     static constexpr Row idle_rows[] = {
         {PreferenceId::IdleMode, "After inactivity", Icon::Motion, Theme::primary_muted},
@@ -3756,10 +3856,10 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         {PreferenceId::Dictation, "Dictation", Icon::Microphone, Theme::primary_muted},
 #endif
         {PreferenceId::ShakeWake, "Shake sleep/wake", Icon::Motion, Theme::secondary_default},
-        {PreferenceId::Sounds, "Sounds", Icon::Sound, Theme::accent_warm},
+        {PreferenceId::Sounds, ScreenText::kSoundsLabel, Icon::Sound, Theme::accent_warm},
     };
     static_assert(std::size(display_rows) + 1U <= kPreferencesPerPage);
-    static_assert(std::size(synth_rows) <= kPreferencesPerPage);
+    static_assert(std::size(synth_rows) + 1U <= kPreferencesPerPage);
     static_assert(std::size(behavior_rows) + 1U <= kPreferencesPerPage);
     static_assert(std::size(more_behavior_rows) + 2U <= kPreferencesPerPage);
     static_assert(std::size(more_settings_rows) + 3U <= kPreferencesPerPage);
@@ -3795,6 +3895,8 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     }
     const uint16_t first_row_top = kPreferenceTop;
     const auto &font = SceneData::body_font;
+    const auto &label_font = kDeviceFirstSetup ? Typography::system() : font;
+    const auto &value_font = kDeviceFirstSetup ? Typography::secondary() : font;
     for (size_t index = 0; index < row_count; ++index) {
         const auto &row = rows[index];
         auto &target = s_view.preferences[s_view.preference_count];
@@ -3856,25 +3958,27 @@ esp_err_t prepare_options_content(SceneFrame &scene,
             available && !manual_locked && !s_command_pending};
         target.control.corner_radius = 12;
         target.control.border_color = active && available ? Theme::controls_primary_border : Theme::controls_secondary_border;
-        target.control.icon = kDeviceFirstSetup && (!theme_row || active) ? row.icon : Icon::None;
-        target.control.icon_color = available ? row.color : kPairingCaption;
-        target.control.icon_center = {static_cast<int16_t>(kPreferenceLeft + 18U),
-            static_cast<int16_t>(top + kPreferenceHeight / 2U)};
-        const int16_t text_top = static_cast<int16_t>(top +
-            (kDeviceFirstSetup ? 2U : (kPreferenceHeight - font.height) / 2U));
-        const uint16_t label_left = static_cast<uint16_t>(kPreferenceLeft + (kDeviceFirstSetup ? 48U : 12U));
-        error = FlatMenuRow::prepare_label(font, row.label,
-            {label_left, static_cast<uint16_t>(text_top),
-             static_cast<uint16_t>(kPreferenceLeft + kPreferenceWidth - label_left - 10U), font.height},
-            kPairingTitle, target.label_text, sizeof(target.label_text), target.control.caption);
-        const uint16_t count = static_cast<uint16_t>(std::strlen(value));
-        const uint16_t value_width = (count - 1U) * font.advance + font.width;
-        if (error == ESP_OK && !theme_row) {
-            error = CODY2D::prepare_text_line(font, {value, count},
-                {static_cast<int16_t>(kDeviceFirstSetup ? kPreferenceLeft + 48U :
-                    kPreferenceLeft + kPreferenceWidth - 8U - value_width),
-                 static_cast<int16_t>(kDeviceFirstSetup ? top + 28U : text_top)},
-                available && active ? Theme::secondary_default : kPairingCaption, target.value);
+        FlatMenuRow::prepare_icon(target.control, kDeviceFirstSetup && (!theme_row || active) ? row.icon : Icon::None,
+            available ? row.color : kPairingCaption);
+        const uint16_t value_color = available && active ? Theme::secondary_default : kPairingCaption;
+        if (kDeviceFirstSetup) {
+            error = FlatMenuRow::prepare_title(target.control, label_font, row.label,
+                target.label_text, sizeof(target.label_text), true);
+            if (error == ESP_OK) error = FlatMenuRow::prepare_detail(target.control, value_font,
+                theme_row ? nullptr : value, value_color, target.value);
+        } else {
+            const auto text_top = static_cast<uint16_t>(top + (kPreferenceHeight - font.height) / 2U);
+            error = FlatMenuRow::prepare_label(label_font, row.label,
+                {static_cast<uint16_t>(kPreferenceLeft + 12U), text_top,
+                 static_cast<uint16_t>(kPreferenceWidth - 22U), label_font.height},
+                kPairingTitle, target.label_text, sizeof(target.label_text), target.control.caption);
+            if (error == ESP_OK && !theme_row) {
+                const auto count = static_cast<uint16_t>(std::strlen(value));
+                const uint16_t value_width = (count - 1U) * font.advance + font.width;
+                error = CODY2D::prepare_text_line(value_font, {value, count},
+                    {static_cast<int16_t>(kPreferenceLeft + kPreferenceWidth - 8U - value_width),
+                     static_cast<int16_t>(text_top)}, value_color, target.value);
+            }
         }
         if (error != ESP_OK) {
             return error;
@@ -3950,20 +4054,28 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         error = prepare_button(target.action, "Sync time", {kPreferenceLeft, top, kPreferenceWidth, kPreferenceHeight},
             connected && state != LUNASHELL::NetworkTimeSyncState::Pending && !s_command_pending, false, target.control, unused);
         if (error == ESP_OK) {
-            target.control.icon = Icon::Retry;
-            target.control.icon_color = Theme::accent_warm;
-            target.control.icon_center = {static_cast<int16_t>(kPreferenceLeft + 18U), static_cast<int16_t>(top + kPreferenceHeight / 2U)};
-            error = CODY2D::prepare_text_line(font, {"Sync time", 9},
-                {static_cast<int16_t>(kPreferenceLeft + 48U), static_cast<int16_t>(top + 2U)}, kPairingTitle, target.control.caption);
+            FlatMenuRow::prepare_icon(target.control, Icon::Retry, Theme::accent_warm);
+            error = FlatMenuRow::prepare_title(target.control, label_font, "Sync time",
+                target.label_text, sizeof(target.label_text), true);
         }
-        if (error == ESP_OK) error = CODY2D::prepare_text_line(font, {status, static_cast<uint16_t>(std::strlen(status))},
-            {static_cast<int16_t>(kPreferenceLeft + 48U), static_cast<int16_t>(top + 28U)}, kPairingCaption, target.value);
+        if (error == ESP_OK) error = FlatMenuRow::prepare_detail(target.control, value_font,
+            status, kPairingCaption, target.value);
         if (error != ESP_OK) return error;
         ++s_view.preference_count;
     }
     if (s_options_page == OptionsPage::DisplayRings) {
         error = append_options_action(OnboardingAction::ScheduleBirthIntro, !s_command_pending && !s_birth_intro_scheduled);
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
+    }
+    if (s_options_page == OptionsPage::Alarms && kDeviceFirstSetup) {
+        error = UI::prepare_text(Typography::secondary(), "When your allowance drops to",
+            {kPreferenceLeft, 221, kPreferenceWidth, 28}, Theme::text_secondary, s_view.lines[0], 32);
+        if (error == ESP_OK) error = UI::prepare_text_with_fallback(Typography::system(), "70%, 50%, 20%, 10% or 5%",
+            {kPreferenceLeft, 250, kPreferenceWidth, 32}, Theme::text_bright, s_view.lines[1], 32, &Typography::secondary());
+        if (error != ESP_OK) return error;
+        s_view.line_count = 2;
+        s_view.instant_lines[0] = true;
+        s_view.instant_lines[1] = true;
     }
     if (s_options_page == OptionsPage::Time || s_options_page == OptionsPage::Alarms ||
         s_options_page == OptionsPage::IdleOptions || s_options_page == OptionsPage::ThemesFirst ||
@@ -3993,19 +4105,26 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         if (!kDeviceFirstSetup) return prepare_action(OnboardingAction::MoreBehaviorSettings, !s_command_pending);
         return prepare_action(OnboardingAction::None, false);
     }
-    if (s_options_page == OptionsPage::SynthVoice) {
-        error = append_options_action(OnboardingAction::TestSynthVoice,
+    if (voice_test_page) {
+        const char *hint = !sounds.available ? ScreenText::kVoiceTestSoundsUnknown :
+            !sounds_on ? ScreenText::kVoiceTestEnableSounds : nullptr;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-            !s_command_pending && (s_speech_test_id == 0 ||
-                s_speech_test_state == LUNASHELL::SpeechState::Completed ||
-                s_speech_test_state == LUNASHELL::SpeechState::Cancelled ||
-                s_speech_test_state == LUNASHELL::SpeechState::Suppressed ||
-                s_speech_test_state == LUNASHELL::SpeechState::Failed ||
-                s_speech_test_state == LUNASHELL::SpeechState::Unavailable)
+        const bool can_test = sounds_on && !s_command_pending && (s_speech_test_id == 0 ||
+            s_speech_test_state == LUNASHELL::SpeechState::Completed ||
+            s_speech_test_state == LUNASHELL::SpeechState::Cancelled ||
+            s_speech_test_state == LUNASHELL::SpeechState::Suppressed);
 #else
-            false
+        constexpr bool can_test = false;
+        if (sounds_on) hint = ScreenText::kVoiceTestUnavailable;
 #endif
-        );
+        error = append_options_action(OnboardingAction::TestSynthVoice, can_test);
+        if (error == ESP_OK && hint != nullptr) {
+            const auto y = static_cast<uint16_t>(kPreferenceTop + s_view.preference_count * kPreferenceStep + 10U);
+            error = UI::prepare_text(Typography::secondary(), hint, {kPreferenceLeft, y, kPreferenceWidth, 24},
+                Theme::text_secondary, s_view.lines[0], 31);
+            s_view.instant_lines[0] = true;
+            s_view.line_count = 1;
+        }
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
     return prepare_action(OnboardingAction::Done, !s_command_pending);
@@ -4090,28 +4209,16 @@ esp_err_t update_factory_reset(SceneFrame &scene, bool &changed)
 // Exception: Returns exact native text/capacity/geometry errors without changing the shared plan.
 esp_err_t append_event_line(const event_presentation::Line &line)
 {
-    const auto &font = SceneData::body_font;
     const size_t count = std::strlen(line.text);
-    if (count == 0 || count >= kDebugLineBytes || s_view.line_count >= kContentLineCapacity ||
-        line.top + font.height > 419) {
+    if (count == 0 || count >= kDebugLineBytes || s_view.line_count >= kContentLineCapacity) {
         ESP_LOGE(kTag, "Shared event line bounds rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_SIZE));
         return ESP_ERR_INVALID_SIZE;
     }
     const uint8_t index = s_view.line_count;
     auto &buffer = s_view.debug_text[index];
     std::memcpy(buffer, line.text, count + 1U);
-    const uint16_t width = static_cast<uint16_t>((count - 1U) * font.advance + font.width);
-    const uint16_t marker_space = line.chat_waiting ? event_presentation::kChatWaitingDotSpace : 0;
-    const uint16_t group_width = width + marker_space;
-    const int horizontal = (group_width + 1U) / 2U;
-    const int vertical = static_cast<int>(line.top + font.height - 1U) - 233;
-    if (horizontal * horizontal + vertical * vertical > 233 * 233) {
-        ESP_LOGE(kTag, "Shared event line exceeds circular chord (%s)", esp_err_to_name(ESP_ERR_INVALID_SIZE));
-        return ESP_ERR_INVALID_SIZE;
-    }
-    const esp_err_t error = CODY2D::prepare_text_line(font, {buffer, static_cast<uint16_t>(count)},
-        {static_cast<int16_t>((466U - group_width) / 2U + marker_space), static_cast<int16_t>(line.top)},
-        event_presentation::line_color(line, 0), s_view.lines[index]);
+    const esp_err_t error = event_presentation::prepare_line(line, {buffer, static_cast<uint16_t>(count)},
+        0, s_view.lines[index]);
     if (error != ESP_OK) {
         ESP_LOGE(kTag, "Shared event line geometry failed (%s)", esp_err_to_name(error));
         return error;
@@ -4257,7 +4364,14 @@ esp_err_t prepare_event_content(SceneFrame &scene)
     if (error == ESP_OK && s_event_plan.title[0] != '\0') {
         error = set_scene_title(scene, {s_event_plan.title,
             static_cast<uint16_t>(std::strlen(s_event_plan.title))});
-        if (error == ESP_OK) { scene.title.color = s_event_plan.title_color; }
+        if (error == ESP_OK) {
+            scene.title.color = s_event_plan.title_color;
+            if (s_view.pc_alert_detail) {
+                // Reserve the band between the title and the read-only panel for Cody.
+                scene.title.origin.y = 72;
+                scene.title.bounds.y = 72;
+            }
+        }
     }
     return error;
 }
@@ -4274,9 +4388,14 @@ SceneDefinition with_pairing_theme(SceneDefinition base, uint16_t title_top)
 
 // route: Device-first setup or Options identity.
 // base: Registered definition with static lifetime.
+// Exception: None. Each themed definition retains its original scene identity.
 const SceneDefinition &device_scene_definition(Route route, const SceneDefinition &base)
 {
     switch (route) {
+    case Route::Lost32: {
+        static const auto definition = with_pairing_theme(base, 82);
+        return definition;
+    }
     case Route::SetupMenu: {
         static const auto definition = [&base] {
             auto connections = with_pairing_theme(base, kOptionsTitleTop);
@@ -4305,6 +4424,10 @@ const SceneDefinition &device_scene_definition(Route route, const SceneDefinitio
     }
     case Route::CodexReplace: {
         static const auto definition = with_pairing_theme(base, 126);
+        return definition;
+    }
+    case Route::CodexForget: {
+        static const auto definition = with_pairing_theme(base, 140);
         return definition;
     }
     case Route::Online09: {
@@ -4353,7 +4476,11 @@ const SceneDefinition &device_scene_definition(Route route, const SceneDefinitio
         return definition;
     }
     case Route::LookingForPc14: {
-        static const auto definition = with_pairing_theme(base, kCodexPairingTitleTop);
+        static const auto definition = with_pairing_theme(base, kPcPortraitTitleTop);
+        return definition;
+    }
+    case Route::Connected15: {
+        static const auto definition = with_pairing_theme(base, kPcPortraitTitleTop);
         return definition;
     }
     case Route::MakeItYours10: {
@@ -4366,7 +4493,8 @@ const SceneDefinition &device_scene_definition(Route route, const SceneDefinitio
     }
     case Route::NetworkWait: {
         if (base.id == SceneId::NetworkWait) {
-            static const auto definition = with_pairing_theme(base, 180);
+            // The close-up's visible silhouette sits between the heading and recovery hint.
+            static const auto definition = with_pairing_theme(base, 67);
             return definition;
         }
         static const auto passive_definition = [&base] {
@@ -4430,11 +4558,11 @@ esp_err_t prepare_startup_content(SceneFrame &scene)
     switch (status.phase) {
     case Phase::WifiStarting: caption = "Starting Wi-Fi"; break;
     case Phase::WifiJoining: caption = "Joining saved Wi-Fi"; break;
-    case Phase::WifiAddress: caption = "Waiting for an IP address"; break;
-    case Phase::WifiRetry: caption = "Wi-Fi waiting to retry"; break;
+    case Phase::WifiAddress: caption = "Finishing Wi-Fi setup"; break;
+    case Phase::WifiRetry: caption = "Trying Wi-Fi again"; break;
     case Phase::WifiUnavailable: caption = "Wi-Fi unavailable"; break;
-    case Phase::PcReconnecting: caption = "Looking for saved PC"; break;
-    case Phase::PcWaiting: caption = "Waiting for PC"; break;
+    case Phase::PcReconnecting: caption = "Looking for your PC"; break;
+    case Phase::PcWaiting: caption = "Waiting for your PC"; break;
     case Phase::PcUnavailable: caption = "PC connection unavailable"; break;
     case Phase::Ready: caption = kCodexIntegrationEnabled ? "PC connected" : "Ready to go"; break;
     default: break;
@@ -4459,9 +4587,20 @@ esp_err_t prepare_startup_content(SceneFrame &scene)
     return prepare_action(OnboardingAction::Later, true);
 }
 
+// wifi: Canonical association and address state. An absent observation makes no Wi-Fi claim.
+// Exception: None.
+RecoveryCause connection_recovery_cause(const LUNASHELL::WifiSnapshot *wifi)
+{
+    if (wifi == nullptr || !wifi->data_valid || wifi->data_stale || !wifi->connection_state_valid ||
+        !wifi->started) return RecoveryCause::WifiUnavailable;
+    if (!wifi->connected) return RecoveryCause::WifiDisconnected;
+    if (!wifi->ip_acquired || wifi->ip_address[0] == '\0') return RecoveryCause::WifiReconnecting;
+    return RecoveryCause::Pc;
+}
+
 // route: Explicit atlas identity; no navigation is inferred from array position.
 // scene: Receives a fully validated immutable layout and caller-owned content.
-// wifi: Coherent radio observation required by the device-first connection status pages.
+// wifi: Coherent radio observation required by device-first connection status and optional for recovery.
 // Exception: Returns the real scene, catalog, text or content preparation error.
 esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnapshot *wifi = nullptr)
 {
@@ -4568,6 +4707,8 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
     }
     // QR state is retired on every departure, including cancellation and failure.
     wipe(&s_view, sizeof(s_view));
+    s_pc_greeting_started_us = -1;
+    s_pc_portrait_attempt = route == Route::LookingForPc14 && s_codex_owned ? s_codex_attempt : 0;
     s_swipe_active = false;
     ++s_navigation_revision;
     ++s_text_generation;
@@ -4629,17 +4770,24 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         if (error == ESP_OK) {
             s_view.wifi_menu = true;
             update_wifi_menu_name(s_view, s_connection_status.ble);
-            error = prepare_action(OnboardingAction::PairCody, true);
+            error = wifi_menu_art::prepare_identity(s_view.wifi_menu_name, s_view.lines[0]);
+            if (error == ESP_OK) {
+                s_view.line_count = 1;
+                s_view.instant_lines[0] = true;
+                error = prepare_action(OnboardingAction::PairCody, true);
+            }
         }
         if (error == ESP_OK) error = prepare_alternative(OnboardingAction::LocalWifi, true);
     } else if (s_home_wifi_flow && route == Route::Invitation05) {
         static constexpr char title[] = "Bluetooth setup";
         error = set_scene_title(prepared, {title, sizeof(title) - 1U});
         if (error == ESP_OK) {
-            const char *steps[] = {"1. Get Espressif app", "2. Scan Cody QR in app", "3. Choose your Wi-Fi", "TAP BELOW TO CHOOSE"};
+            const char *steps[] = {"1. Get Espressif app", "2. Scan Cody QR in app", "3. Choose your Wi-Fi", "Choose your phone type"};
             const uint16_t tops[] = {140, 180, 220, 270};
             for (uint8_t index = 0; index < 4; ++index) {
-                error = prepare_caption(steps[index], tops[index], s_view.lines[index], 300);
+                error = index == 3 ? UI::prepare_text(Typography::secondary(), steps[index],
+                    {83, tops[index], 300, 25}, Theme::text_secondary, s_view.lines[index], 31) :
+                    prepare_caption(steps[index], tops[index], s_view.lines[index], 300);
                 if (error != ESP_OK) break;
                 ++s_view.line_count;
             }
@@ -4768,11 +4916,13 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         static constexpr char title[] = "Forget this PC?";
         error = set_scene_title(prepared, {title, sizeof(title) - 1U});
         if (error == ESP_OK) {
-            error = prepare_caption("Wi-Fi stays saved", 384, s_view.lines[0]);
+            error = UI::prepare_text(Typography::system(), "Your Wi-Fi stays saved",
+                {83, 213, 300, 32}, kPairingCaption, s_view.lines[0], 31);
             s_view.line_count = 1;
         }
         if (error == ESP_OK) {
             error = prepare_action(OnboardingAction::ConfirmForget, true);
+            s_view.action.caption.color = Theme::accent_error_icon;
         }
         if (error == ESP_OK) {
             error = prepare_alternative(OnboardingAction::KeepSaved, true);
@@ -4796,8 +4946,10 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
             s_view.lines[0].color = kPairingCaption;
             s_view.line_count = 1;
         } else if (kDeviceFirstSetup && route == Route::NetworkWait) {
-            error = prepare_caption("Connect Cody to Wi-Fi", 223, s_view.lines[0]);
-            s_view.lines[0].color = kPairingCaption;
+            const char *heading = s_startup_wifi_error == ESP_OK ? "Offline" : "Connection unavailable";
+            error = set_scene_title(prepared, {heading, static_cast<uint16_t>(std::strlen(heading))});
+            if (error == ESP_OK) error = UI::prepare_text(Typography::secondary(), "Connect Cody to Wi-Fi",
+                {93, kOfflineHintTop, 280, 25}, kPairingCaption, s_view.lines[0], 31);
             s_view.line_count = 1;
         }
         if (error == ESP_OK) {
@@ -4853,12 +5005,14 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
             error = prepare_action(code_ready ? OnboardingAction::Cancel : OnboardingAction::None, code_ready);
         }
     } else if (route == Route::CodexCleanup || route == Route::CodexForgotten) {
-        const char *title = route == Route::CodexForgotten ? "Link removed" : "One moment";
+        const bool forgotten = route == Route::CodexForgotten;
+        const bool forgetting = s_codex_cleanup == CodexCleanup::Forget;
+        const char *title = forgotten ? "PC forgotten" : forgetting ? "Forgetting PC" : "Closing pairing";
         error = set_scene_title(prepared, {title, static_cast<uint16_t>(std::strlen(title))});
         if (error == ESP_OK) {
-            const char *message = route == Route::CodexForgotten ? "Ready for a new PC" :
-                s_codex_cleanup == CodexCleanup::Forget ? "Removing saved link" : "Closing pairing";
-            error = prepare_caption(message, 300, s_view.lines[0]);
+            const char *message = forgotten ? "Ready to pair again" : forgetting ? "Keeping your Wi-Fi" : "Please wait";
+            error = UI::prepare_text(Typography::secondary(), message,
+                {113, 300, 240, 28}, kPairingCaption, s_view.lines[0], 31);
             s_view.line_count = 1;
         }
         if (error == ESP_OK) {
@@ -4871,15 +5025,60 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         if (error == ESP_OK) {
             error = prepare_action(OnboardingAction::LetsGo, true);
         }
+    } else if (route == Route::Lost32) {
+        if (wifi == nullptr) {
+            const auto status = LUNASHELL::DeviceSnapshotService::instance().readHardwareStatus(s_connection_status);
+            if (status == ESP_OK) wifi = &s_connection_status.wifi;
+            else ESP_LOGW(kTag, "Connection recovery Wi-Fi observation unavailable (%s)", esp_err_to_name(status));
+        }
+        s_view.recovery_cause = connection_recovery_cause(wifi);
+        const char *title = ScreenText::kCodexConnectionLost;
+        const char *hint = ScreenText::kCodexReconnectHint;
+        auto action = OnboardingAction::Retry;
+        switch (s_view.recovery_cause) {
+        case RecoveryCause::WifiDisconnected:
+            title = ScreenText::kWifiDisconnected;
+            hint = ScreenText::kWifiRecoveryHint;
+            action = OnboardingAction::LocalWifi;
+            break;
+        case RecoveryCause::WifiReconnecting:
+            title = ScreenText::kWifiReconnecting;
+            hint = ScreenText::kWifiReconnectingHint;
+            action = OnboardingAction::LocalWifi;
+            break;
+        case RecoveryCause::WifiUnavailable:
+            hint = ScreenText::kWifiStatusUnavailable;
+            break;
+        case RecoveryCause::Pc:
+            break;
+        }
+        error = set_scene_title(prepared, {title, static_cast<uint16_t>(std::strlen(title))});
+        if (error == ESP_OK) {
+            error = prepare_caption(hint, ScreenLayout::kConnectionRecoveryCaptionTop, s_view.lines[0]);
+            s_view.line_count = 1;
+            s_view.instant_lines[0] = true;
+        }
+        if (error == ESP_OK) {
+            error = prepare_action(action, true);
+            s_view.action.top_color = s_view.action.bottom_color = Theme::primary_muted;
+            s_view.action.border_color = 0;
+            s_view.action.caption.color = Theme::surface_pairing;
+        }
     } else if (route == Route::LookingForPc14) {
         static constexpr char title[] = "Waiting for PC";
         error = set_scene_title(prepared, {title, sizeof(title) - 1U});
+        if (error == ESP_OK && kDeviceFirstSetup) {
+            refresh_wifi_mascot_theme();
+            error = prepare_pc_portrait(PcPortrait::Looking, definition->background_rgb565);
+        }
         s_view.line_count = 1;
         if (error == ESP_OK) {
-            error = prepare_caption("Open Codex on your PC", kPcWaitCaptionTop, s_view.lines[0]);
+            error = prepare_caption(ScreenText::kCodexReconnectHint, kDeviceFirstSetup ? kPcPortraitCaptionTop : kPcWaitCaptionTop,
+                s_view.lines[0]);
         }
         if (error == ESP_OK) {
-            error = prepare_caption("Pairing stays saved", kPcWaitDetailTop, s_view.lines[1]);
+            error = prepare_caption("Pairing stays saved", kDeviceFirstSetup ? kPcPortraitDetailTop : kPcWaitDetailTop,
+                s_view.lines[1]);
             if (kDeviceFirstSetup) {
                 s_view.lines[1].color = kPairingCaption;
             }
@@ -4889,10 +5088,18 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
             error = prepare_action(OnboardingAction::Later, true);
         }
     } else if (route == Route::Connected15) {
-        error = prepare_caption(kCodexConnectedCaption, 300, s_view.lines[0]);
-        s_view.line_count = 1;
-        if (error == ESP_OK) {
-            error = prepare_caption("Start a chat in Codex", 327, s_view.lines[1]);
+        if (kDeviceFirstSetup) {
+            static constexpr char title[] = "PC connected";
+            error = set_scene_title(prepared, {title, sizeof(title) - 1U});
+            if (error == ESP_OK) {
+                refresh_wifi_mascot_theme();
+                error = prepare_pc_portrait(PcPortrait::Resting, definition->background_rgb565);
+            }
+            if (error == ESP_OK) error = prepare_caption("Start a chat in Codex", kPcPortraitCaptionTop, s_view.lines[0]);
+            s_view.line_count = 1;
+        } else {
+            error = prepare_caption(kCodexConnectedCaption, 300, s_view.lines[0]);
+            if (error == ESP_OK) error = prepare_caption("Start a chat in Codex", 327, s_view.lines[1]);
             s_view.line_count = 2;
         }
         if (error == ESP_OK) {
@@ -5377,8 +5584,10 @@ esp_err_t present_local_companion(int64_t active_time_us, SceneFrame &scene, boo
 // active_time_us: Pausable UI clock used only for session dwell and description scrolling.
 // scene: Current frame replaced only when visible state or selected identity changes.
 // changed: Receives whether scene content needs a new native render.
+// wifi: Current canonical association and address observation from the same display tick.
 // Exception: Returns the original layout/text error without disguising it as connection success.
-esp_err_t present_companion_activity_content(int64_t active_time_us, SceneFrame &scene, bool &changed)
+esp_err_t present_companion_activity_content(int64_t active_time_us, SceneFrame &scene, bool &changed,
+    const LUNASHELL::WifiSnapshot *wifi)
 {
     if (!is_companion_route(s_route)) {
         return ESP_OK;
@@ -5393,11 +5602,29 @@ esp_err_t present_companion_activity_content(int64_t active_time_us, SceneFrame 
     const auto &link = s_technical_observation.link;
     const auto &technical = s_technical_observation.technical;
     const int64_t now_us = esp_timer_get_time();
-    if (!LUNASHELL::codex_presence::ready_current(link, now_us) ||
-        !LUNASHELL::codex_presence::is_open(link.app_presence, now_us)) {
+    const bool transport_ready = LUNASHELL::codex_presence::ready_current(link, now_us);
+    const auto cause = connection_recovery_cause(wifi);
+    const bool wifi_needs_recovery = cause == RecoveryCause::WifiDisconnected ||
+        (s_route == Route::Lost32 && cause == RecoveryCause::WifiReconnecting);
+    // A current LAN loss takes priority over the old READY lease. Otherwise only
+    // the retained transport can establish a disconnect; chat hooks cannot.
+    const bool transport_lost = !transport_ready && link.data_valid && !link.data_stale && link.retained_link_present &&
+        ((home_is_reconnecting(link) && link.last_error != ESP_OK) ||
+            (link.state == CodexState::Connected && link.ready_at_us > 0 && now_us >= link.ready_at_us));
+    if (s_home_codex && (wifi_needs_recovery || transport_lost)) {
+        if (s_route == Route::Lost32 && s_view.recovery_cause == cause) return ESP_OK;
+        const Route previous = s_route;
+        const auto error = enter_route(Route::Lost32, scene, wifi);
+        if (error == ESP_OK) {
+            notify_companion_transition(previous, Route::Lost32, link.activity.state, link.activity.chat_id);
+            changed = true;
+        }
+        return error;
+    }
+    if (!transport_ready || !LUNASHELL::codex_presence::is_open(link.app_presence, now_us)) {
         return present_local_companion(active_time_us, scene, changed);
     }
-    const bool restoring_codex = !s_home_codex || s_local_presentation_valid;
+    const bool restoring_codex = !s_home_codex || s_local_presentation_valid || s_route == Route::Lost32;
     if (restoring_codex) {
         // Source restoration is a visible transition even before the first ACTIVITY.
         s_local_presentation_valid = false;
@@ -5713,15 +5940,17 @@ esp_err_t present_companion_activity_content(int64_t active_time_us, SceneFrame 
 // active_time_us: Existing pausable display clock, never a new periodic worker.
 // scene: Home frame borrowing stable owner captions until retirement.
 // changed: Accumulates native scene damage and finite-footer motion or retirement.
+// wifi: Current canonical observation if one was acquired by the caller.
 // Exception: Returns original content, token or native glyph preparation failures.
-esp_err_t present_companion_activity(int64_t active_time_us, SceneFrame &scene, bool &changed)
+esp_err_t present_companion_activity(int64_t active_time_us, SceneFrame &scene, bool &changed,
+    const LUNASHELL::WifiSnapshot *wifi = nullptr)
 {
-    esp_err_t error = present_companion_activity_content(active_time_us, scene, changed);
+    esp_err_t error = present_companion_activity_content(active_time_us, scene, changed, wifi);
     if (error != ESP_OK) {
         s_command_hints.sampled_us = -1;
         return error;
     }
-    if (!s_home_codex) {
+    if (!s_home_codex || s_route == Route::Lost32) {
         // Pause the finite footer lifetime without replaying its completed passes.
         s_command_hints.sampled_us = -1;
         changed = changed || scene.command_hints != nullptr;
@@ -5806,12 +6035,18 @@ esp_err_t present_companion_activity(int64_t active_time_us, SceneFrame &scene, 
 
 // scene: Current screen replaced by a truthful retry view on screen 12.
 // error: Original CCP1 operation or canonical-state failure.
-// detail: Optional recovery instruction derived from a known prerequisite failure.
+// wifi_required: A fresh Wi-Fi observation identified a missing LAN prerequisite.
 // Exception: Returns content preparation errors without replacing the real CCP1 error.
-esp_err_t show_codex_error(SceneFrame &scene, esp_err_t error, const char *detail = nullptr)
+esp_err_t show_codex_error(SceneFrame &scene, esp_err_t error, bool wifi_required = false)
 {
+    const esp_err_t cause = error == ESP_OK ? ESP_ERR_INVALID_STATE : error;
+    // Repeated observations must leave an already revealed Retry and Back actionable.
+    if (s_route == Route::ConnectCodex12 && s_codex_error_visible &&
+        s_view.action_id == OnboardingAction::Retry && s_codex_visible_error == cause &&
+        s_codex_wifi_required == wifi_required) return ESP_OK;
     s_codex_error_visible = true;
-    s_codex_visible_error = error == ESP_OK ? ESP_ERR_INVALID_STATE : error;
+    s_codex_wifi_required = wifi_required;
+    s_codex_visible_error = cause;
     wipe(s_codex_code, sizeof(s_codex_code));
     esp_err_t presentation_error = enter_route(Route::ConnectCodex12, scene);
     if (presentation_error != ESP_OK) {
@@ -5829,8 +6064,8 @@ esp_err_t show_codex_error(SceneFrame &scene, esp_err_t error, const char *detai
         "Error: 0x%lx",
         static_cast<unsigned long>(s_codex_visible_error)
     );
-    if (kDeviceFirstSetup && detail != nullptr) {
-        presentation_error = prepare_caption(detail, kPcWaitCaptionTop, s_view.lines[0]);
+    if (wifi_required) {
+        presentation_error = prepare_caption("Connect Wi-Fi first", kPcWaitCaptionTop, s_view.lines[0]);
         if (presentation_error == ESP_OK) {
             presentation_error = prepare_caption(s_view.error_text, kPcWaitDetailTop, s_view.lines[1]);
             s_view.lines[1].color = kPairingCaption;
@@ -5842,6 +6077,9 @@ esp_err_t show_codex_error(SceneFrame &scene, esp_err_t error, const char *detai
     }
     if (presentation_error == ESP_OK) {
         presentation_error = prepare_action(OnboardingAction::Retry, true);
+        s_view.action.top_color = s_view.action.bottom_color = Theme::primary_muted;
+        s_view.action.border_color = 0;
+        s_view.action.caption.color = Theme::surface_pairing;
     }
     return presentation_error == ESP_OK ? attach_content(scene) : presentation_error;
 }
@@ -5851,6 +6089,7 @@ esp_err_t show_codex_error(SceneFrame &scene, esp_err_t error, const char *detai
 // Exception: Returns presentation and discovery-admission errors through the retry view.
 esp_err_t resume_codex_connection(SceneFrame &scene, const LUNASHELL::CodexLinkSnapshot &link)
 {
+    s_codex_retry_intent = CodexConnectionIntent::Retry;
     s_codex_attempt = link.attempt_id;
     s_codex_owned = true;
     s_codex_error_visible = false;
@@ -5858,7 +6097,7 @@ esp_err_t resume_codex_connection(SceneFrame &scene, const LUNASHELL::CodexLinkS
     s_last_codex_change_us = -1;
     s_codex_discovery_presented = false;
     // A current READY or an already running discovery needs no restart.
-    const bool connected = link.state == CodexState::Connected;
+    const bool connected = LUNASHELL::codex_presence::ready_current(link, esp_timer_get_time());
     if (connected && s_first_run_guide) {
         s_codex_owned = false;
         return navigate_guide_page(scene, OptionsPage::GuideThanks);
@@ -5875,6 +6114,10 @@ esp_err_t resume_codex_connection(SceneFrame &scene, const LUNASHELL::CodexLinkS
 // Exception: Returns canonical snapshot, mailbox or presentation errors unchanged.
 esp_err_t begin_codex_connection(SceneFrame &scene, CodexConnectionIntent intent)
 {
+    s_codex_retry_cleanup = CodexCleanup::None;
+    if (s_route == Route::CodexChoice || s_route == Route::SetupMenu) s_codex_parent = s_route;
+    // A replacement that previously failed must be reviewed again before rotating the saved PC.
+    s_codex_retry_intent = intent == CodexConnectionIntent::ConfirmReplacement ? CodexConnectionIntent::Setup : intent;
     LUNASHELL::ConnectivityObservation observation{};
     esp_err_t error = LUNASHELL::DeviceSnapshotService::instance()
         .readConnectivityObservation(observation);
@@ -5887,6 +6130,24 @@ esp_err_t begin_codex_connection(SceneFrame &scene, CodexConnectionIntent intent
             scene,
             codex_link.last_error != ESP_OK ? codex_link.last_error : ESP_ERR_INVALID_STATE
         );
+    }
+    const auto &wifi = observation.radios.wifi;
+    const bool wifi_known = wifi.data_valid && !wifi.data_stale;
+    const bool wifi_ready = wifi_known && wifi.connected && wifi.ip_acquired && wifi.ip_address[0] != '\0';
+    if (s_route == Route::ConnectCodex12 && s_codex_error_visible && !codex_link.command_pending) {
+        if (s_codex_owned && codex_link.attempt_id == s_codex_attempt &&
+            codex_link.state == CodexState::Pairing && codex_link.pairing_window_active) {
+            // A failed code read must reuse its own live window, without opening another.
+            s_codex_error_visible = false;
+            error = enter_route(Route::ConnectCodex12, scene);
+            if (error == ESP_OK) error = enqueue(Work::CodexCopyCode, s_codex_attempt);
+            return error == ESP_OK ? ESP_OK : show_codex_error(scene, error);
+        }
+        if (wifi_known && !wifi_ready && !codex_link.pairing_window_active) {
+            const auto opened = open_wifi_setup_from_home(scene);
+            if (opened == ESP_OK) s_codex_owned = false;
+            return opened;
+        }
     }
     if (intent == CodexConnectionIntent::ConfirmReplacement &&
         (s_route != Route::CodexReplace ||
@@ -5909,16 +6170,13 @@ esp_err_t begin_codex_connection(SceneFrame &scene, CodexConnectionIntent intent
     s_codex_error_visible = false;
     s_codex_error_allows_setup = false;
     wipe(s_codex_code, sizeof(s_codex_code));
+    if (!wifi_ready) {
+        return show_codex_error(scene, wifi.last_error != ESP_OK ? wifi.last_error : ESP_ERR_INVALID_STATE, wifi_known);
+    }
     if ((codex_link.retained_link_present || codex_link.pending_pairing_present) &&
         !codex_link.pairing_repair_required && intent == CodexConnectionIntent::Retry) {
         // Retry never rotates a retained identity or opens another code window.
         return resume_codex_connection(scene, codex_link);
-    }
-    const auto &wifi = observation.radios.wifi;
-    if (!wifi.data_valid || wifi.data_stale || !wifi.connected ||
-        !wifi.ip_acquired || wifi.ip_address[0] == '\0') {
-        const char *detail = wifi.data_valid && !wifi.data_stale ? "Connect Wi-Fi first" : nullptr;
-        return show_codex_error(scene, wifi.last_error != ESP_OK ? wifi.last_error : ESP_ERR_INVALID_STATE, detail);
     }
     error = enter_route(Route::ConnectCodex12, scene);
     if (error == ESP_OK) {
@@ -5934,6 +6192,7 @@ esp_err_t begin_codex_connection(SceneFrame &scene, CodexConnectionIntent intent
 // Exception: Returns canonical/admission failures; completion is observed separately.
 esp_err_t begin_codex_cleanup(SceneFrame &scene, CodexCleanup cleanup)
 {
+    s_codex_retry_cleanup = cleanup;
     LUNASHELL::ConnectivityObservation observation{};
     esp_err_t error = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(observation);
     if (error != ESP_OK) {
@@ -5941,6 +6200,7 @@ esp_err_t begin_codex_cleanup(SceneFrame &scene, CodexCleanup cleanup)
     }
     const auto &link = observation.radios.codex_link;
     if (!link.data_valid || link.data_stale || link.command_pending ||
+        (cleanup == CodexCleanup::Cancel && s_codex_attempt != link.attempt_id) ||
         (cleanup == CodexCleanup::Forget &&
          (s_route != Route::CodexForget || link.attempt_id != s_codex_replacement_attempt))) {
         ESP_LOGE(kTag, "CCP cleanup rejected: state or confirmation changed (%s)", esp_err_to_name(ESP_ERR_INVALID_STATE));
@@ -5949,7 +6209,7 @@ esp_err_t begin_codex_cleanup(SceneFrame &scene, CodexCleanup cleanup)
     s_codex_cleanup = cleanup;
     s_codex_cleanup_admitted = false;
     s_codex_attempt = link.attempt_id;
-    s_codex_owned = false;
+    s_codex_error_visible = false;
     wipe(s_codex_code, sizeof(s_codex_code));
     error = enter_route(Route::CodexCleanup, scene);
     if (error == ESP_OK) {
@@ -6210,6 +6470,81 @@ esp_err_t update_timeout_cleanup(SceneFrame &scene,
 
 } // namespace
 
+// No parameters. The display worker calls this before any live animation or Studio request.
+// Exception: Logs and returns any fixed-pose composition failure.
+esp_err_t initialize_menu_portrait()
+{
+    PixelAvatarInput portrait{PixelAvatarPose::Idle, 1000, 1000, kPixelAvatarReactionMs};
+    portrait.style.particles.count = 0;
+    portrait.style.pose.motion = 0;
+    portrait.style.face.left_eye = portrait.style.face.right_eye = MuseEyeStyle::Normal;
+    portrait.style.face.mouth = MuseMouthStyle::Smile;
+    reset_muse_animation(0);
+    const auto portrait_status = compose_muse_frame(s_menu_portrait, portrait);
+    reset_muse_animation(0);
+    if (portrait_status != PixelAvatarComposeStatus::Ok) {
+        ESP_LOGE(kTag, "Menu portrait composition failed: %u", static_cast<unsigned>(portrait_status));
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_menu_portrait.palette[0] = s_menu_portrait.dim_palette[0] = Theme::surface_canvas;
+    s_menu_portrait_classic = s_menu_portrait.palette;
+    s_menu_portrait_classic_dim = s_menu_portrait.dim_palette;
+    s_menu_portrait_theme = 0;
+    return ESP_OK;
+}
+
+// No parameters. The single display owner changes only the palette of its cached idle pose.
+// Exception: An unavailable theme retains the last confirmed palette.
+esp_err_t prepare_menu_portrait()
+{
+    LUNASHELL::CodyCharacterThemeObservation theme{};
+    const auto error = LUNASHELL::DeviceSnapshotService::instance().readCodyCharacterThemeObservation(theme);
+    if (error != ESP_OK || !theme.valid || theme.last_error != ESP_OK ||
+        theme.theme >= kMuseCharacterThemes.size() || theme.theme == s_menu_portrait_theme) return ESP_OK;
+    s_menu_portrait.palette = s_menu_portrait_classic;
+    s_menu_portrait.dim_palette = s_menu_portrait_classic_dim;
+    apply_muse_character_theme(s_menu_portrait, theme.theme);
+    s_menu_portrait_theme = theme.theme;
+    return ESP_OK;
+}
+
+// bounds: Small face slot or 192 x 192 body slot, in logical display coordinates.
+// strip: Borrowed RGB565 tile.
+// first_row: Logical tile y origin.
+// first_column: Logical tile x origin.
+// Exception: Returns original tile errors and rejects unsupported portrait geometry.
+esp_err_t draw_menu_portrait_rows(CODY2D::Rect bounds, CODY2D::Surface strip,
+    uint16_t first_row, uint16_t first_column)
+{
+    if (bounds.width == 192 && bounds.height == 192) {
+        return draw_pixel_avatar_rows(s_menu_portrait, bounds, strip, first_row, first_column);
+    }
+    if (bounds.width != kMenuPortraitWidth || bounds.height != kMenuPortraitHeight) return ESP_ERR_INVALID_SIZE;
+    const auto error = CODY2D::validate_surface(strip);
+    if (error != ESP_OK) return error;
+    const int top = std::max<int>(bounds.y, first_row);
+    const int bottom = std::min<int>(bounds.y + bounds.height, first_row + strip.height);
+    const int left = std::max<int>(bounds.x, first_column);
+    const int right = std::min<int>(bounds.x + bounds.width, first_column + strip.width);
+    for (int row = top; row < bottom; ++row) {
+        const int y = row - bounds.y;
+        const auto *source = s_menu_portrait.cells.data() + (10 + y / 2) * kPixelAvatarGridSize + 18;
+        auto *destination = strip.pixels + (row - first_row) * strip.stride;
+        for (int column = left; column < right; ++column) {
+            const int x = column - bounds.x;
+            const int dx = 2 * x + 1 - kMenuPortraitWidth;
+            const int dy = 2 * y + 1 - kMenuPortraitHeight;
+            const auto index = source[x / 2];
+            // A soft crop around the hood keeps the isolated face from ending in a flat body cut.
+            if (index != 0 && dx * dx + dy * dy <= kMenuPortraitHeight * kMenuPortraitHeight) {
+                destination[column - first_column] = CODY2D::rgb565_native_to_stored(
+                    s_menu_portrait.palette[index], strip.byte_order);
+            }
+        }
+    }
+    return ESP_OK;
+}
+
 // text: Complete immutable speech text copied to worker-owned bounded storage.
 // text_bytes: Exact nonzero byte count, at most kSpeechMaximumTextBytes.
 // event_id: Authenticated event identity, at most 32 bytes.
@@ -6318,7 +6653,7 @@ void cancel_onboarding_touch()
 {
     s_swipe_active = false;
     s_local_wifi.keyboard_touch = {};
-    s_local_wifi.touch_control = -1;
+    s_local_wifi.touch_control = LocalWifiControl::None;
     s_activity_touch_pressed = false;
 }
 
@@ -6331,10 +6666,14 @@ void suspend_onboarding_command_hints()
 // No parameters: retire routes and QR state without erasing saved settings or replaying the boot footer.
 void reset_onboarding()
 {
+    s_pc_greeting_started_us = -1;
+    s_pc_portrait_attempt = 0;
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
     s_studio_maintenance_inspection = false;
     s_studio_event_inspection = false;
     s_studio_provisioning_debug_inspection = false;
+    set_studio_whatsapp_pairing(false);
+    s_whatsapp_exit_pending = false;
 #endif
     clear_text_entry(s_local_wifi.entry);
     clear_text_entry_view(s_local_wifi.keyboard);
@@ -6401,8 +6740,13 @@ void reset_onboarding()
     s_codex_cleanup = CodexCleanup::None;
     s_codex_defer_after_cleanup = false;
     s_codex_cleanup_admitted = false;
+    s_codex_retry_cleanup = CodexCleanup::None;
     s_codex_error_allows_setup = false;
     s_codex_visible_error = ESP_OK;
+    s_codex_wifi_required = false;
+    s_codex_retry_intent = CodexConnectionIntent::Setup;
+    s_codex_parent = Route::SetupMenu;
+    s_codex_choice_guide_parent = OptionsPage::GuideOffline;
     wipe(s_codex_code, sizeof(s_codex_code));
     s_hello_completed_at_us = -1;
     s_local_failure = false;
@@ -6556,6 +6900,7 @@ bool onboarding_codex_tools_active()
 // No parameters: true on the existing connected dashboard route.
 bool onboarding_dashboard_active()
 {
+    if (s_pc_greeting_started_us >= 0) return false;
     switch (s_route) {
     case Route::Connected15:
     case Route::Project17:
@@ -6570,6 +6915,11 @@ bool onboarding_dashboard_active()
     default:
         return false;
     }
+}
+
+bool onboarding_connection_lost_active()
+{
+    return s_route == Route::Lost32;
 }
 
 // No parameters: the display worker uses the retained route rather than event text.
@@ -6618,7 +6968,7 @@ uint8_t onboarding_connection_mascot()
         (s_command.work == Work::Start || s_command.work == Work::Retry);
     if (s_route == Route::Pairing07 && s_view.qr.side == 0 && s_command_pending &&
         (s_pairing_owned || pairing_start)) return 1;
-    if (s_route == Route::LookingForPc14 && s_codex_owned && s_codex_discovery_presented &&
+    if (!kDeviceFirstSetup && s_route == Route::LookingForPc14 && s_codex_owned && s_codex_discovery_presented &&
         s_view.header_icon == CODY2D::ActionIcon::None) return 1;
     return 0;
 }
@@ -6649,7 +6999,8 @@ uint8_t onboarding_connection_activity_phase(int64_t now_us)
         return 0;
     }
     const bool preparing_code = s_route == Route::ConnectCodex12 && !s_codex_error_visible && s_codex_code[0] == '\0';
-    const bool waiting_for_pc = s_route == Route::LookingForPc14 && s_view.header_icon == CODY2D::ActionIcon::None;
+    const bool waiting_for_pc = s_route == Route::LookingForPc14 && s_view.pc_portrait == PcPortrait::None &&
+        s_view.header_icon == CODY2D::ActionIcon::None;
     if (preparing_code || waiting_for_pc) {
         const auto step = std::max<int64_t>(now_us, 0) / kCodexWaitingStepUs % std::size(kCodexWaitingColors);
         return static_cast<uint8_t>(std::size(kWifiConnectingHighlightTop) + step + 1U);
@@ -6731,7 +7082,8 @@ bool can_open_wifi_setup_from_home()
 esp_err_t open_wifi_setup_from_home(SceneFrame &scene)
 {
     if (!can_open_wifi_setup_from_home()) return ESP_ERR_INVALID_STATE;
-    const Route return_route = s_route == Route::SetupMenu || s_route == Route::NetworkWait ||
+    const Route return_route = s_route == Route::SetupMenu || s_route == Route::NetworkWait || s_route == Route::Lost32 ||
+        (s_route == Route::ConnectCodex12 && s_codex_error_visible) ||
         (kDeviceFirstSetup && s_route == Route::Hello04) ? s_route : Route::None;
     s_home_wifi_flow = true;
     s_home_wifi_pairing_direct = false;
@@ -6799,6 +7151,33 @@ esp_err_t draw_wifi_hourglass(CODY2D::Surface strip, uint16_t first_row, uint16_
     return ESP_OK;
 }
 
+// source: Security reported for this access point by the scan owner.
+// selection: Receives the equivalent security accepted by the station connection API.
+bool local_wifi_security(LUNASHELL::WifiNetworkSecurity source, LUNASHELL_wifi_selected_security_t &selection)
+{
+    using Security = LUNASHELL::WifiNetworkSecurity;
+    switch (source) {
+    case Security::Open: selection = LUNASHELL_WIFI_SELECTED_OPEN; return true;
+    case Security::Wpa2Personal: selection = LUNASHELL_WIFI_SELECTED_WPA2; return true;
+    case Security::Wpa3Personal: selection = LUNASHELL_WIFI_SELECTED_WPA3; return true;
+    case Security::Wpa2Wpa3Personal: selection = LUNASHELL_WIFI_SELECTED_WPA2_WPA3; return true;
+    default: return false;
+    }
+}
+
+// view: Retained scanned AP identity from the selected row.
+// scan: Canonical scan to compare, including its completed generation and BSSID.
+bool local_wifi_selection_matches(const LocalWifiView &view, const LUNASHELL::WifiScanSnapshot &scan)
+{
+    if (scan.state != LUNASHELL::WifiScanState::Complete || scan.generation != view.selected_scan_generation ||
+        view.selected_network < 0 || view.selected_network >= scan.count) return false;
+    const auto &network = scan.networks[view.selected_network];
+    LUNASHELL_wifi_selected_security_t security{};
+    return local_wifi_security(network.security, security) && security == view.selected_ap.security &&
+        std::memcmp(network.bssid, view.selected_ap.bssid, sizeof(network.bssid)) == 0 &&
+        std::strncmp(network.ssid, view.selected_ssid, sizeof(network.ssid)) == 0;
+}
+
 // state: Retained local Wi-Fi view, including selected-label scrolling state.
 // strip: Borrowed RGB565 tile.
 // first_row: Logical y origin of the tile.
@@ -6809,6 +7188,10 @@ esp_err_t draw_local_wifi_rows(const void *state, CODY2D::Surface strip,
     uint16_t first_row, uint16_t first_column)
 {
     const auto &view = *static_cast<const LocalWifiView *>(state);
+    // Keep the original SSID in its measured row during the starting hold.
+    // The full security and BSSID remain available as the selected label scrolls.
+    const bool show_selected_details = view.selected_label.line.valid &&
+        (view.selected_label.offset != 0 || view.selected_label.width <= view.selected_label.bounds.width);
     esp_err_t error = ESP_OK;
     if (view.page == LocalWifiPage::Password) {
         error = view.keyboard_content.draw_rows(&view.keyboard, strip, first_row, first_column);
@@ -6828,34 +7211,28 @@ esp_err_t draw_local_wifi_rows(const void *state, CODY2D::Surface strip,
         const auto draw = [&](const CODY2D::CapsuleControl &control) {
             return control.caption.valid ? UI::draw_text_action(control, strip, first_row, first_column) : ESP_OK;
         };
-        for (size_t i = 0; i < 4 && error == ESP_OK; ++i) {
+        for (size_t i = 0; i < std::size(view.rows) && error == ESP_OK; ++i) {
             const auto &row = view.rows[i];
             if (view.page == LocalWifiPage::Networks && row.caption.valid) {
-                auto visual = row;
-                const bool selected = view.selected_network >= 0 &&
-                    view.selected_network == view.offset + static_cast<int>(i);
-                visual.icon = selected ? CODY2D::ActionIcon::Check : CODY2D::ActionIcon::Wifi;
-                visual.icon_center = {120, static_cast<int16_t>(row.bounds.y + row.bounds.height / 2U)};
-                visual.icon_color = selected ? Theme::secondary_bright : Theme::secondary_default;
-                if (selected) visual.caption = {}; // The full selected SSID is drawn in its scrolling viewport.
-                error = FlatMenuRow::draw(visual, 24, strip, first_row, first_column);
-                if (error == ESP_OK && i < std::size(view.network_signals) && view.network_signals[i].valid)
-                    error = CODY2D::draw_text_rows(view.network_signals[i], view.network_signals[i].text.length,
-                        strip, first_row, first_column);
-            } else {
-                error = draw(row);
+                const bool show_caption = !show_selected_details ||
+                    view.selected_network != view.offset + static_cast<int>(i);
+                error = FlatMenuRow::draw(row, FlatMenuRow::kIconSize, strip, first_row, first_column,
+                    view.network_signals[i], show_caption);
             }
         }
         if (error == ESP_OK && view.page == LocalWifiPage::Networks && !view.failure_visible && !view.scanning_requested &&
             view.scan_observation.count > 0) {
-            const auto pages = static_cast<uint8_t>((view.scan_observation.count + 2U) / 3U);
-            const auto selected = static_cast<uint8_t>(view.offset / 3U);
-            error = draw_page_marks(selected, pages, strip, first_row, first_column, 320);
+            const auto pages = static_cast<uint8_t>((view.scan_observation.count + WifiLayout::kRowsPerPage - 1U) /
+                WifiLayout::kRowsPerPage);
+            const auto selected = static_cast<uint8_t>(view.offset / WifiLayout::kRowsPerPage);
+            error = draw_page_marks(selected, pages, strip, first_row, first_column, WifiLayout::kPageMarksY);
         }
         if (error == ESP_OK) error = draw(view.scan);
-        if (error == ESP_OK) error = draw(view.confirm);
+        if (error == ESP_OK && view.confirm.caption.valid)
+            error = view.failure_visible ? draw(view.confirm)
+                : CODY2D::draw_capsule_rows(view.confirm, strip, first_row, first_column);
     }
-    if (error == ESP_OK && view.page == LocalWifiPage::Networks && !view.failure_visible && view.selected_network >= 0) {
+    if (error == ESP_OK && show_selected_details) {
         error = draw_selected_label(view.selected_label, strip, first_row, first_column);
     }
     return error;
@@ -6869,7 +7246,22 @@ esp_err_t prepare_local_wifi_button(const char *label, CODY2D::Rect bounds, bool
     if (error != ESP_OK) return error;
     control.top_color = control.bottom_color = Theme::surface_keyboard;
     control.border_color = 0;
-    control.corner_radius = 14;
+    control.corner_radius = WifiLayout::kRowCornerRadius;
+    return ESP_OK;
+}
+
+// label: Explicit next action for the selected access point.
+// bounds: Complete visible and touchscreen rectangle within the lower chord.
+// control: Receives the filled Wi-Fi action in the same palette as the keyboard Connect button.
+// Exception: Returns the original button preparation error.
+esp_err_t prepare_local_wifi_primary(const char *label, CODY2D::Rect bounds, CODY2D::CapsuleControl &control)
+{
+    const auto error = prepare_local_wifi_button(label, bounds, true, control);
+    if (error != ESP_OK) return error;
+    control.top_color = Theme::keyboard_connect_top;
+    control.bottom_color = Theme::keyboard_connect_bottom;
+    control.border_color = Theme::keyboard_connect_border;
+    control.caption.color = Theme::keyboard_ink;
     return ESP_OK;
 }
 
@@ -6891,37 +7283,39 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
     view.scan = {};
     view.confirm = {};
     esp_err_t error = ESP_OK;
-    if (view.page == LocalWifiPage::Networks && !view.failure_visible && view.selected_network >= view.offset &&
-        view.selected_network < view.offset + 3) {
+    const bool show_selection = view.page == LocalWifiPage::Networks && !view.failure_visible &&
+        !view.scanning_requested && view.selected_network >= view.offset &&
+        view.selected_network < view.offset + WifiLayout::kRowsPerPage &&
+        local_wifi_selection_matches(view, view.scan_observation);
+    if (show_selection) {
         char selected_caption[65]{};
         error = format_wifi_selection_caption(view.selected_ssid, view.selected_ap, selected_caption);
         if (error != ESP_OK) return error;
-        const auto row = static_cast<uint16_t>(view.selected_network - view.offset);
-        error = set_selected_label(view.selected_label, selected_caption, SceneData::body_font,
-            {141, static_cast<uint16_t>(146 + row * 56), 220, 25});
+        const auto row = static_cast<unsigned>(view.selected_network - view.offset);
+        const auto &font = Typography::system();
+        error = set_selected_label(view.selected_label, selected_caption, font,
+            FlatMenuRow::title_slot(WifiLayout::network_row(row), font, true));
     } else {
         view.selected_label = {};
     }
     StyledTitle heading{};
     if (view.page == LocalWifiPage::Password) {
-        if (error == ESP_OK) error = prepare_text_entry_view(view.entry, "Wi-Fi password", "Enter password",
-            SceneData::body_font, view.keyboard, view.keyboard_content, "Connect", "Replaces saved Wi-Fi");
-        if (error == ESP_OK) {
-            heading = view.keyboard_content.heading;
-            for (auto &key : view.keyboard.keys) {
-                key.top_color = key.bottom_color = Theme::surface_keyboard;
-                key.border_color = 0;
-            }
-        }
+        const char *title = view.detail_text[0] == '\0' ? ScreenText::kWifiPassword : view.detail_text;
+        if (error == ESP_OK) error = prepare_text_entry_view(view.entry, title, ScreenText::kConnect,
+            view.keyboard, view.keyboard_content);
     } else {
-        const char *heading_text = view.page == LocalWifiPage::Networks ? "Wi-Fi networks" :
-            view.page == LocalWifiPage::ConfirmOpen ? "Open network" : "Connecting";
+        const char *heading_text = view.page == LocalWifiPage::Networks ? ScreenText::kWifiNetworks :
+            view.page == LocalWifiPage::ConfirmOpen ? ScreenText::kOpenNetwork : ScreenText::kConnecting;
         if (error == ESP_OK) error = prepare_styled_title(
-            {heading_text, static_cast<uint16_t>(std::strlen(heading_text))}, {83, 75, 300, 25}, heading, 3, true);
+            {heading_text, static_cast<uint16_t>(std::strlen(heading_text))}, WifiLayout::kHeading, heading, 3, true);
         if (error == ESP_OK) {
-            const char *subtitle = view.page == LocalWifiPage::Networks ?
-                (view.detail_text[0] != '\0' && !view.scanning_requested ? view.detail_text : "Replaces saved Wi-Fi") :
-                view.page == LocalWifiPage::ConfirmOpen ? "Replaces saved Wi-Fi" : "Waiting for network";
+            const char *subtitle = "Waiting for network";
+            if (view.page == LocalWifiPage::Networks) {
+                subtitle = view.scanning_requested ? ScreenText::kNearbyWifiNetworks :
+                    view.detail_text[0] != '\0' ? view.detail_text : ScreenText::kSelectWifiNetwork;
+            } else if (view.page == LocalWifiPage::ConfirmOpen) {
+                subtitle = ScreenText::kOpenWifiHelp;
+            }
             error = prepare_caption(subtitle, view.failure_visible ? 260 : 106, view.subtitle, 300);
         }
         if (error == ESP_OK && view.page == LocalWifiPage::Networks && view.scanning_requested) {
@@ -6930,29 +7324,43 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
             error = prepare_caption(view.detail_text, 132, view.detail, 300);
         }
         if (error == ESP_OK && view.page == LocalWifiPage::Networks && !view.scanning_requested) {
-            for (uint8_t i = 0; !view.failure_visible && i < 3 && view.offset + i < view.scan_observation.count; ++i) {
+            for (uint8_t i = 0; !view.failure_visible && i < std::size(view.rows) &&
+                 view.offset + i < view.scan_observation.count; ++i) {
                 const auto &network = view.scan_observation.networks[view.offset + i];
-                const uint16_t row_top = static_cast<uint16_t>(145U + i * 56U);
-                error = prepare_local_wifi_button(nullptr, {93, row_top, 280, 52},
-                    !view.scanning_requested, view.rows[i]);
-                if (error == ESP_OK) error = prepare_wifi_network_row(network, view.rows[i],
-                    view.labels[i], view.signal_labels[i], view.network_signals[i]);
+                auto &row = view.rows[i];
+                row.bounds = WifiLayout::network_row(i);
+                row.corner_radius = WifiLayout::kRowCornerRadius;
+                const bool selected = show_selection && view.selected_network == view.offset + i;
+                error = prepare_wifi_network_row(network, row, view.labels[i], view.network_signals[i], selected);
                 if (error != ESP_OK) break;
             }
             if (error == ESP_OK && view.failure_visible && view.scan_observation.count > 0)
-                error = prepare_local_wifi_button("Show networks", {93, 294, 280, 38}, true, view.confirm);
-            if (error == ESP_OK) error = prepare_local_wifi_button("Scan for networks", {93, 342, 280, 38},
-                !view.scanning_requested && !s_command_pending, view.scan);
+                error = prepare_local_wifi_button(ScreenText::kShowNetworks, WifiLayout::kShowNetworks, true, view.confirm);
+            if (error == ESP_OK && show_selection)
+                error = prepare_local_wifi_primary(view.selected_ap.security == LUNASHELL_WIFI_SELECTED_OPEN ?
+                    ScreenText::kConnect : ScreenText::kEnterPassword, WifiLayout::kSelectionAction, view.confirm);
+            if (error == ESP_OK) error = prepare_local_wifi_button(ScreenText::kScanForNetworks,
+                show_selection ? WifiLayout::kSelectedScan : WifiLayout::kScan,
+                !s_command_pending, view.scan);
         } else if (error == ESP_OK && view.page == LocalWifiPage::ConfirmOpen) {
-            error = prepare_local_wifi_button("Connect", {103, 260, 260, 50}, true, view.confirm);
+            error = prepare_local_wifi_primary(ScreenText::kConnect, WifiLayout::kOpenConfirmation, view.confirm);
         }
     }
     if (error != ESP_OK) return error;
     SceneContent content{};
-    content.bounds = {73, 73, 393, 383};
+    if (view.page == LocalWifiPage::Password) {
+        content.bounds = view.keyboard_content.bounds;
+        content.body_bands = view.keyboard_content.body_bands;
+        content.body_band_count = view.keyboard_content.body_band_count;
+    } else {
+        const auto &bounds = WifiLayout::kContent;
+        const auto &scan = WifiLayout::kSelectedScan;
+        content.bounds = {bounds.x, bounds.y, static_cast<uint16_t>(bounds.x + bounds.width),
+            static_cast<uint16_t>(show_selection ? scan.y + scan.height : bounds.y + bounds.height)};
+    }
     content.bottom_action_visible = false;
     content.bottom_action_bounds = {};
-    content.control_bounds[0] = {10, 203, 70, 263};
+    if (view.page != LocalWifiPage::Password) content.control_bounds[0] = kBackDamage;
     content.state = &view;
     content.revision = ++view.revision;
     content.control_revision = ++s_navigation_revision;
@@ -6961,12 +7369,14 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
     return set_scene_content(scene, content);
 }
 
+// scene: The active Wi-Fi setup scene, which supplies the return route and background.
+// Exception: Returns the original scan observation or native layout error.
 esp_err_t open_local_wifi(SceneFrame &scene)
 {
     clear_text_entry(s_local_wifi.entry);
     clear_text_entry_view(s_local_wifi.keyboard);
     wipe(&s_local_wifi, sizeof(s_local_wifi));
-    s_local_wifi.touch_control = -1;
+    s_local_wifi.touch_control = LocalWifiControl::None;
     s_local_wifi.selected_network = -1;
     s_local_wifi.page = LocalWifiPage::Networks;
     auto error = LUNASHELL::DeviceSnapshotService::instance().readWifiScanObservation(s_local_wifi.scan_observation);
@@ -7010,10 +7420,9 @@ esp_err_t submit_local_wifi(SceneFrame &scene, bool open_network)
             }
         }
         if (!valid) {
-            clear_text_entry(view.entry);
-            clear_text_entry_view(view.keyboard);
-            view.page = LocalWifiPage::Networks;
-            std::snprintf(view.detail_text, sizeof(view.detail_text), "Invalid WPA password");
+            const char *hint = length < 8 ? "Use at least 8 characters" :
+                view.selected_ap.security == LUNASHELL_WIFI_SELECTED_WPA3 ? "Use at most 63 characters" : "Use 64 hex characters";
+            std::snprintf(view.detail_text, sizeof(view.detail_text), "%s", hint);
             return attach_local_wifi(scene);
         }
     }
@@ -7093,6 +7502,7 @@ esp_err_t update_local_wifi(SceneFrame &scene, int64_t active_time_us, bool scen
         if (result != ESP_OK) {
             view.scanning_requested = false;
             view.connect_submitted = false;
+            view.selected_network = -1;
             view.page = LocalWifiPage::Networks;
             view.failure_visible = true;
             std::snprintf(view.detail_text, sizeof(view.detail_text), "%s 0x%lx",
@@ -7106,10 +7516,8 @@ esp_err_t update_local_wifi(SceneFrame &scene, int64_t active_time_us, bool scen
     const auto scan_error = LUNASHELL::DeviceSnapshotService::instance().readWifiScanObservation(scan);
     if (scan_error == ESP_OK && scan.revision != view.presented_revision) {
         if (scan.count > 16) return ESP_ERR_INVALID_RESPONSE;
-        if (view.selected_network >= 0 && (scan.generation != view.selected_scan_generation ||
-            scan.state != LUNASHELL::WifiScanState::Complete || view.selected_network >= scan.count ||
-            std::memcmp(scan.networks[view.selected_network].bssid, view.selected_ap.bssid,
-                sizeof(view.selected_ap.bssid)) != 0)) view.selected_network = -1;
+        if (view.selected_network >= 0 && !local_wifi_selection_matches(view, scan)) view.selected_network = -1;
+        if (scan.generation != view.scan_observation.generation || view.offset >= scan.count) view.offset = 0;
         view.scan_observation = scan;
         view.presented_revision = scan.revision;
         if (scan.state == LUNASHELL::WifiScanState::Scanning && !view.scanning_requested) {
@@ -7171,7 +7579,8 @@ esp_err_t update_local_wifi(SceneFrame &scene, int64_t active_time_us, bool scen
                             std::snprintf(view.detail_text, sizeof(view.detail_text), "Saving setup");
                         }
                         redraw = true;
-                    } else if (s_pairing_guide_return == Route::Hello04 ||
+                    } else if (s_pairing_guide_return == Route::ConnectCodex12 ||
+                               s_pairing_guide_return == Route::Hello04 ||
                                s_pairing_guide_return == Route::NetworkWait) {
                         view.page = LocalWifiPage::None;
                         s_home_wifi_flow = false;
@@ -7196,7 +7605,7 @@ esp_err_t update_local_wifi(SceneFrame &scene, int64_t active_time_us, bool scen
     if (view.page == LocalWifiPage::Networks && !view.failure_visible && view.selected_network >= 0 &&
         view.selected_network >= view.offset && view.selected_network < view.offset + 3) {
         bool moved = false;
-        const auto error = advance_selected_label(view.selected_label, SceneData::body_font,
+        const auto error = advance_selected_label(view.selected_label, Typography::system(),
             active_time_us, scene_presented, moved);
         if (error != ESP_OK) return error;
         // Offset changes have their own narrow display damage; route changes
@@ -7229,6 +7638,13 @@ bool onboarding_selected_label_damage(DamageRect &bounds, uint16_t &offset)
     return true;
 }
 
+// scene: Current local Wi-Fi page retained by the display owner.
+// point: Acquired touch position in the current logical display rotation.
+// pressed: Whether a valid contact sample is available.
+// pressed_edge: True on the first valid sample of a new touch.
+// rotation: Rotation retained from the same input and rendering owner.
+// consumed: Whether the Wi-Fi view owns this gesture.
+// Exception: Preserves the original editor, presentation and connection errors.
 esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool pressed,
     bool pressed_edge, uint16_t rotation, bool &consumed)
 {
@@ -7238,34 +7654,52 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
     if (view.page == LocalWifiPage::Password) {
         TextEntryResult result = TextEntryResult::None;
         const auto error = handle_text_entry_touch(view.keyboard_touch, view.entry, point, pressed,
-            pressed_edge, rotation, esp_timer_get_time(), result, consumed);
+            pressed_edge, rotation, result, consumed);
         if (error != ESP_OK) return error;
         if (result == TextEntryResult::Submit) return submit_local_wifi(scene, false);
-        if (result == TextEntryResult::Changed) return attach_local_wifi(scene);
-        if (consumed) return ESP_OK;
-    }
-    const CODY2D::CapsuleControl back{kBackBounds, {}, 0, 0, true};
-    const auto hit = [&](CODY2D::Point p) -> int8_t {
-        if (s_home_wifi_chrome_opacity == 255 && CODY2D::capsule_contains(back, p)) return 11;
-        if (view.page == LocalWifiPage::Networks) {
-            for (int8_t i = 0; i < 3; ++i) if (view.rows[i].caption.valid && view.rows[i].enabled &&
-                CODY2D::capsule_contains(view.rows[i], p)) return i;
-            if (view.scan.caption.valid && view.scan.enabled && CODY2D::capsule_contains(view.scan, p)) return 5;
+        if (result == TextEntryResult::Cancel) {
+            clear_text_entry(view.entry);
+            clear_text_entry_view(view.keyboard);
+            view.page = LocalWifiPage::Networks;
+            view.failure_visible = false;
+            view.detail_text[0] = '\0';
+        } else if (result == TextEntryResult::Full) {
+            std::snprintf(view.detail_text, sizeof(view.detail_text), "64 characters maximum");
+        } else if (result == TextEntryResult::Changed) {
+            view.detail_text[0] = '\0';
+        } else {
+            return ESP_OK;
         }
-        if ((view.page == LocalWifiPage::ConfirmOpen || view.failure_visible) && view.confirm.caption.valid &&
-            CODY2D::capsule_contains(view.confirm, p)) return 6;
-        return -1;
+        return attach_local_wifi(scene);
+    }
+    const auto back = UI::lateral_navigation_button(NavigationDirection::Previous);
+    const auto hit = [&](CODY2D::Point p) -> LocalWifiControl {
+        if (back.contains(p)) return LocalWifiControl::Back;
+        if (view.page == LocalWifiPage::Networks) {
+            for (size_t i = 0; i < std::size(view.rows); ++i) {
+                if (FlatMenuRow::contains(view.rows[i], p)) return static_cast<LocalWifiControl>(i);
+            }
+            if (view.scan.caption.valid && CODY2D::capsule_contains(view.scan, p)) return LocalWifiControl::Scan;
+        }
+        if (view.confirm.caption.valid && CODY2D::capsule_contains(view.confirm, p)) {
+            return view.page == LocalWifiPage::Networks && !view.failure_visible ?
+                LocalWifiControl::Continue : LocalWifiControl::Confirm;
+        }
+        return LocalWifiControl::None;
     };
     if (pressed_edge) {
         view.touch_control = hit(point);
-        if (view.page == LocalWifiPage::Networks && !view.failure_visible && !view.scanning_requested && view.touch_control < 0 &&
-            point.x >= 73 && point.x < 393 && point.y >= 145 && point.y < 298) view.touch_control = -2;
+        const auto &pager = WifiLayout::kPagingGesture;
+        if (view.page == LocalWifiPage::Networks && !view.failure_visible && !view.scanning_requested &&
+            view.touch_control == LocalWifiControl::None && point.x >= pager.x && point.x < pager.x + pager.width &&
+            point.y >= pager.y && point.y < pager.y + pager.height) view.touch_control = LocalWifiControl::Swipe;
         view.touch_start = point;
         view.touch_last = point;
         view.touch_rotation = rotation;
+        view.touch_scan_revision = view.presented_revision;
         view.touch_moved = false;
     }
-    if (view.touch_control == -1) return ESP_OK;
+    if (view.touch_control == LocalWifiControl::None) return ESP_OK;
     consumed = true;
     if (pressed) {
         view.touch_last = point;
@@ -7275,27 +7709,36 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
             view.touch_moved = true;
         return ESP_OK;
     }
-    const int8_t control = view.touch_control;
-    view.touch_control = -1;
+    const LocalWifiControl control = view.touch_control;
+    view.touch_control = LocalWifiControl::None;
+    const bool row_touched = control >= LocalWifiControl::FirstRow && control <= LocalWifiControl::ThirdRow;
     const int swipe_x = view.touch_last.x - view.touch_start.x;
     const int swipe_y = view.touch_last.y - view.touch_start.y;
     if (view.page == LocalWifiPage::Networks && !view.failure_visible && !view.scanning_requested && rotation == view.touch_rotation &&
-        (control == -2 || (control >= 0 && control < 3)) &&
+        (control == LocalWifiControl::Swipe || row_touched) &&
         std::abs(swipe_x) >= 48 && std::abs(swipe_x) * 2 > std::abs(swipe_y) * 3) {
-        if (swipe_x > 0 && view.offset > 0) view.offset = static_cast<uint8_t>(view.offset - 3);
-        else if (swipe_x < 0 && view.offset + 3 < view.scan_observation.count)
-            view.offset = static_cast<uint8_t>(view.offset + 3);
+        if (swipe_x > 0 && view.offset > 0) view.offset = static_cast<uint8_t>(view.offset - WifiLayout::kRowsPerPage);
+        else if (swipe_x < 0 && view.offset + WifiLayout::kRowsPerPage < view.scan_observation.count)
+            view.offset = static_cast<uint8_t>(view.offset + WifiLayout::kRowsPerPage);
         else return ESP_OK;
         view.selected_network = -1;
+        view.detail_text[0] = '\0';
         return attach_local_wifi(scene);
     }
-    if (view.touch_moved || rotation != view.touch_rotation) return ESP_OK;
-    if (control == -2) return ESP_OK;
-    if (control == 11) {
+    if (view.touch_moved || rotation != view.touch_rotation || hit(view.touch_last) != control) return ESP_OK;
+    if (control == LocalWifiControl::Back) {
         clear_text_entry(view.entry);
         clear_text_entry_view(view.keyboard);
         if (view.page == LocalWifiPage::Networks) {
             view.page = LocalWifiPage::None;
+            if (s_pairing_guide_return == Route::Lost32) {
+                const auto error = enter_route(Route::Lost32, scene);
+                if (error == ESP_OK) {
+                    s_home_wifi_flow = false;
+                    s_pairing_guide_return = Route::None;
+                }
+                return error;
+            }
             return enter_route(Route::Invitation05, scene);
         }
         view.page = LocalWifiPage::Networks;
@@ -7304,7 +7747,7 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
         view.failure_visible = false;
         return attach_local_wifi(scene);
     }
-    if (control == 5) {
+    if (control == LocalWifiControl::Scan) {
         view.selected_network = -1;
         view.scan_baseline_generation = view.scan_observation.generation;
         const auto error = enqueue(Work::LocalWifiScan, 0);
@@ -7318,62 +7761,62 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
         }
         return attach_local_wifi(scene);
     }
-    if (control == 6) {
+    if (control == LocalWifiControl::Confirm) {
         if (view.page == LocalWifiPage::Networks && view.failure_visible) {
             view.failure_visible = false;
             view.detail_text[0] = '\0';
             return attach_local_wifi(scene);
         }
-        return submit_local_wifi(scene, true);
+        return view.page == LocalWifiPage::ConfirmOpen ? submit_local_wifi(scene, true) : ESP_OK;
     }
+    // The access point visible when the finger went down must still be current
+    // on release. The station also owns exact BSSID/security when connecting.
+    if (view.page != LocalWifiPage::Networks ||
+        view.presented_revision != view.touch_scan_revision ||
+        LUNASHELL::DeviceSnapshotService::instance().readWifiScanObservation(view.scan_scratch) != ESP_OK ||
+        view.scan_scratch.revision != view.touch_scan_revision ||
+        view.scan_scratch.state != LUNASHELL::WifiScanState::Complete) return ESP_OK;
+    if (control == LocalWifiControl::Continue) {
+        if (!local_wifi_selection_matches(view, view.scan_scratch)) return ESP_OK;
+        if (view.selected_ap.security == LUNASHELL_WIFI_SELECTED_OPEN) {
+            view.page = LocalWifiPage::ConfirmOpen;
+            std::snprintf(view.detail_text, sizeof(view.detail_text), "%s", ScreenText::kUnsecuredNetwork);
+        } else {
+            const auto error = begin_text_entry(view.entry, 64);
+            if (error != ESP_OK) return error;
+            view.detail_text[0] = '\0';
+            view.page = LocalWifiPage::Password;
+        }
+        view.selected_network = -1;
+        return attach_local_wifi(scene);
+    }
+    if (!row_touched) return ESP_OK;
     const size_t index = view.offset + static_cast<uint8_t>(control);
     if (index >= view.scan_observation.count || view.scan_observation.state != LUNASHELL::WifiScanState::Complete)
         return ESP_OK;
     const auto &network = view.scan_observation.networks[index];
-    using Security = LUNASHELL::WifiNetworkSecurity;
     bool printable_ssid = true;
     for (size_t i = 0; i < sizeof(network.ssid) && network.ssid[i] != '\0'; ++i) {
         const auto byte = static_cast<unsigned char>(network.ssid[i]);
         if (byte < 32 || byte > 126) { printable_ssid = false; break; }
     }
-    if (network.ssid[0] == '\0' || (network.security != Security::Open &&
-        network.security != Security::Wpa2Personal && network.security != Security::Wpa3Personal &&
-        network.security != Security::Wpa2Wpa3Personal) || !printable_ssid) {
+    LUNASHELL_wifi_selected_security_t security{};
+    if (network.ssid[0] == '\0' || !printable_ssid || !local_wifi_security(network.security, security)) {
         view.selected_network = -1;
         std::snprintf(view.detail_text, sizeof(view.detail_text), "%s",
             network.ssid[0] == '\0' ? "Hidden network unsupported" :
             !printable_ssid ? "Network name unsupported" : "Security unsupported");
         return attach_local_wifi(scene);
     }
-    const bool confirmed = view.selected_network == static_cast<int>(index) &&
-        view.selected_scan_generation == view.scan_observation.generation &&
-        std::memcmp(view.selected_ap.bssid, network.bssid, sizeof(network.bssid)) == 0 &&
-        std::strcmp(view.selected_ssid, network.ssid) == 0;
+    if (view.selected_network == static_cast<int8_t>(index) &&
+        local_wifi_selection_matches(view, view.scan_scratch)) return ESP_OK;
     std::memcpy(view.selected_ssid, network.ssid, sizeof(view.selected_ssid));
     view.selected_ssid[sizeof(view.selected_ssid) - 1] = '\0';
     std::memcpy(view.selected_ap.bssid, network.bssid, sizeof(view.selected_ap.bssid));
-    switch (network.security) {
-    case Security::Open: view.selected_ap.security = LUNASHELL_WIFI_SELECTED_OPEN; break;
-    case Security::Wpa2Personal: view.selected_ap.security = LUNASHELL_WIFI_SELECTED_WPA2; break;
-    case Security::Wpa3Personal: view.selected_ap.security = LUNASHELL_WIFI_SELECTED_WPA3; break;
-    case Security::Wpa2Wpa3Personal: view.selected_ap.security = LUNASHELL_WIFI_SELECTED_WPA2_WPA3; break;
-    default: return ESP_ERR_INVALID_STATE;
-    }
-    if (!confirmed) {
-        view.selected_network = static_cast<int8_t>(index);
-        view.selected_scan_generation = view.scan_observation.generation;
-        std::snprintf(view.detail_text, sizeof(view.detail_text), "Tap again to select");
-        return attach_local_wifi(scene);
-    }
-    view.selected_network = -1;
-    if (network.security == Security::Open) {
-        view.page = LocalWifiPage::ConfirmOpen;
-        std::snprintf(view.detail_text, sizeof(view.detail_text), "Unsecured network");
-    } else {
-        const auto error = begin_text_entry(view.entry, 64, true);
-        if (error != ESP_OK) return error;
-        view.page = LocalWifiPage::Password;
-    }
+    view.selected_ap.security = security;
+    view.selected_network = static_cast<int8_t>(index);
+    view.selected_scan_generation = view.scan_observation.generation;
+    view.detail_text[0] = '\0';
     return attach_local_wifi(scene);
 }
 
@@ -7394,12 +7837,6 @@ bool onboarding_qr_visible()
 OnboardingArtwork onboarding_artwork()
 {
     return onboarding_artwork_for_page();
-}
-
-// opacity: Last completely displayed chrome opacity for Home touch admission.
-void set_home_wifi_chrome_opacity(uint8_t opacity)
-{
-    s_home_wifi_chrome_opacity = opacity;
 }
 
 // No parameters: true only while the Home-launched Wi-Fi journey owns the scene.
@@ -7527,6 +7964,8 @@ static OptionsPage studio_options_page(const char *target)
         {"cody.settings.menu", OptionsPage::Menu},
         {"cody.settings.preferences", OptionsPage::MenuMore},
         {"cody.settings.device", OptionsPage::MenuMaintenance},
+        {"cody.settings.third-party", OptionsPage::MenuMaintenance},
+        {"cody.settings.model-prices", OptionsPage::MenuMaintenance},
         {"cody.settings.display", OptionsPage::Display},
         {"cody.settings.display-rings", OptionsPage::DisplayRings},
         {"cody.settings.time", OptionsPage::Time},
@@ -7561,6 +8000,7 @@ static Route studio_setup_route(const char *target)
         {"cody.setup.bluetooth-instructions", Route::Invitation05},
         {"cody.setup.online", Route::Online09}, {"cody.setup.codex-choice", Route::CodexChoice},
         {"cody.setup.connections", Route::SetupMenu}, {"cody.setup.network-wait", Route::NetworkWait},
+        {"cody.setup.whatsapp", Route::WhatsAppSetup},
     };
     for (const auto &route : routes) if (std::strcmp(route.target, target) == 0) return route.route;
     return Route::None;
@@ -7649,7 +8089,7 @@ static esp_err_t prepare_studio_local_wifi(SceneFrame &scene, const char *target
     wipe(&s_local_wifi, sizeof(s_local_wifi));
     auto &view = s_local_wifi;
     view.page = LocalWifiPage::Networks;
-    view.touch_control = -1;
+    view.touch_control = LocalWifiControl::None;
     view.selected_network = -1;
     auto error = LUNASHELL::DeviceSnapshotService::instance().readWifiScanObservation(view.scan_observation);
     if (error != ESP_OK) return error;
@@ -7668,9 +8108,10 @@ static esp_err_t prepare_studio_local_wifi(SceneFrame &scene, const char *target
     view.selected_scan_generation = view.scan_observation.generation;
     if (open) {
         view.page = LocalWifiPage::ConfirmOpen;
-        std::snprintf(view.detail_text, sizeof(view.detail_text), "Unsecured network");
+        std::snprintf(view.detail_text, sizeof(view.detail_text), "%s", ScreenText::kUnsecuredNetwork);
     } else if (std::strcmp(target, "cody.wifi.password") == 0) {
-        error = begin_text_entry(view.entry, 64, true);
+        error = begin_text_entry(view.entry, 64);
+        view.detail_text[0] = '\0';
         if (error == ESP_OK) view.page = LocalWifiPage::Password;
     } else {
         error = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(view.connectivity_scratch);
@@ -7696,7 +8137,7 @@ static esp_err_t prepare_studio_local_wifi(SceneFrame &scene, const char *target
     return error == ESP_OK ? attach_local_wifi(scene) : error;
 }
 
-// target: Explicit display-owned dashboard, info, diagnostics or browser identity.
+// target: Explicit display-owned destination presented above the dashboard.
 // Exception: No exceptions; only known identities admit the dashboard underlay.
 static bool studio_dashboard_target(const char *target)
 {
@@ -7705,10 +8146,13 @@ static bool studio_dashboard_target(const char *target)
         "cody.diagnostics.overview", "cody.diagnostics.memory", "cody.settings.audio",
         "cody.dashboard.today", "cody.dashboard.seven-days", "cody.dashboard.token-history",
         "cody.dashboard.credits", "cody.dashboard.account", "cody.dashboard.context",
-        "cody.home.muse", "cody.home.screensaver", "cody.dashboard.about",
-        "cody.activity.events", "cody.activity.current-turn",
+        "cody.home.muse", "cody.home.screensaver", "cody.home.standby", "cody.home.wake",
+        "cody.home.boot-menu", "cody.dashboard.about",
+        "cody.activity.events", "cody.activity.current-turn", "cody.activity.cody-now",
+        "cody.notifications.reaction", "cody.notifications.detail",
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
         "cody.voice.preparing", "cody.voice.listening", "cody.voice.sending",
+        "cody.voice.delivered", "cody.voice.failed",
 #endif
     };
     for (const auto *candidate : targets) if (std::strcmp(target, candidate) == 0) return true;
@@ -7759,9 +8203,23 @@ bool studio_scene_supported(const char *target)
 #if CONFIG_LUNASHELL_BUILD_MODE_DEBUG
         std::strcmp(target, "cody.provisioning.debug") == 0 ||
 #endif
+        std::strcmp(target, "cody.setup.startup-reconnect") == 0 ||
         std::strcmp(target, "cody.settings.quiet-edit") == 0 ||
         std::strcmp(target, "cody.provisioning.error") == 0);
 }
+
+// scene: Display-owner recovery scene.
+// error: Actual connection-read result, or ESP_OK for an observed disconnection.
+// changed: Receives whether the recovery presentation changed.
+// Exception: Returns the original native presentation failure.
+esp_err_t present_network_wait(SceneFrame &scene, esp_err_t error, bool &changed);
+
+// scene: Startup scene owned by the native display thread.
+// status: Current Wi-Fi and retained PC observation projected by the startup model.
+// wifi_success: True only during the separate Wi-Fi success greeting.
+// changed: Receives whether the native scene was rebuilt.
+// Exception: Preserves native presentation errors.
+esp_err_t present_startup_wait(SceneFrame &scene, const StartupConnectionStatus &status, bool wifi_success, bool &changed);
 
 // scene: Exclusive display-owner frame, with no live route or service work to discard.
 // request: Validated named destination, local draft and previously published synthetic response.
@@ -7950,6 +8408,16 @@ esp_err_t prepare_studio_scene(SceneFrame &scene, const CodyHostStudioCase &requ
             const SceneFrame completed{};
             error = update_onboarding(scene, completed, 0, 0, changed, false);
         }
+    } else if (setup_route == Route::NetworkWait) {
+        LUNASHELL::ConnectivityObservation observation{};
+        error = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(observation);
+        if (error != ESP_OK) return error;
+        const auto &wifi = observation.radios.wifi;
+        if (wifi.last_error != ESP_OK) return wifi.last_error;
+        if (!wifi.data_valid || wifi.data_stale || !wifi.connection_state_valid || wifi.connected)
+            return ESP_ERR_INVALID_STATE;
+        bool changed = false;
+        error = present_network_wait(scene, ESP_OK, changed);
     } else if (setup_route != Route::None) {
         if (setup_route == Route::Hello04) {
             s_first_run_guide = true;
@@ -7972,6 +8440,10 @@ esp_err_t prepare_studio_scene(SceneFrame &scene, const CodyHostStudioCase &requ
             reset_muse_animation(0);
         }
         if (setup_route == Route::SetupMenu) s_connections_from_options = true;
+        if (setup_route == Route::WhatsAppSetup) {
+            s_connections_from_options = true;
+            set_studio_whatsapp_pairing(true);
+        }
         LUNASHELL::ConnectivityObservation observation{};
         if (setup_route == Route::Online09) {
             error = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(observation);
@@ -7980,12 +8452,29 @@ esp_err_t prepare_studio_scene(SceneFrame &scene, const CodyHostStudioCase &requ
         }
         if (error == ESP_OK) error = enter_route(setup_route, scene,
             setup_route == Route::Online09 ? &observation.radios.wifi : nullptr);
+        if (error == ESP_OK && setup_route == Route::WhatsAppSetup) {
+            bool changed = false;
+            const SceneFrame completed{};
+            error = update_onboarding(scene, completed, 0, 0, changed, false);
+        }
         if (error == ESP_OK && setup_route == Route::Install06) {
             // This is the same pure producer used by Work::InstallQr. It neither
             // fetches the URL nor starts provisioning; the display owner retains
             // the complete QR before the common frame/content barrier.
             error = encode_qr(kInstallUrl, s_view.qr);
         }
+    } else if (std::strcmp(target, "cody.setup.startup-reconnect") == 0) {
+        LUNASHELL::ConnectivityObservation observation{};
+        error = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(observation);
+        if (error != ESP_OK) return error;
+        const auto status = project_startup_connection(observation, ESP_OK, kCodexIntegrationEnabled, esp_timer_get_time());
+        if (status.phase != StartupConnectionPhase::PcReconnecting) return ESP_ERR_INVALID_STATE;
+        // Each Studio case owns a fresh boot window. Inspect the retained PC
+        // search itself, independently of the short preceding Wi-Fi greeting.
+        s_startup_connection = {};
+        request_saved_setup_startup();
+        bool changed = false;
+        error = present_startup_wait(scene, status, false, changed);
     } else if (studio_dashboard_target(target)) {
         error = open_device_dashboard(scene);
     } else if (std::strcmp(target, "cody.provisioning.error") == 0) {
@@ -8007,6 +8496,18 @@ esp_err_t prepare_studio_scene(SceneFrame &scene, const CodyHostStudioCase &requ
     // Static time zero means the settled page. No worker time is advanced.
     if (error == ESP_OK) error = advance_scene(scene, 10000000);
     return error == ESP_OK ? (s_local_wifi.page != LocalWifiPage::None ? attach_local_wifi(scene) : attach_content(scene)) : error;
+}
+
+// No parameters. The title and contents of this detail are projected from s_presented_event.
+// Exception: None. Rejects unrelated, consumed or stale observations and isolated presenter samples.
+const char *studio_open_notice_id()
+{
+    if (s_studio_event_inspection || s_route != Route::CodexNotice || s_event_origin != EventOrigin::Codex ||
+        !s_event_online || s_event_stage != EventStage::Notice ||
+        s_presented_event.kind != LUNASHELL::CodexEventKind::Notice ||
+        s_presented_event.state != LUNASHELL::CodexEventState::Pending || !s_open_notification[0] ||
+        std::strcmp(s_open_notification, s_presented_event.request_id) != 0) return nullptr;
+    return s_presented_event.request_id;
 }
 
 // target: Semantic identity checked against the same route/page used by drawing.
@@ -8045,6 +8546,9 @@ bool studio_scene_active(const char *target)
             s_view.line_count == kPairingDebugLineCount;
 #endif
     if (std::strcmp(target, "cody.provisioning.error") == 0) return s_route == Route::Failed08;
+    if (std::strcmp(target, "cody.setup.startup-reconnect") == 0) return onboarding_startup_active() &&
+        s_startup_connection.presented.phase == StartupConnectionPhase::PcReconnecting &&
+        !s_startup_success_presented && s_view.startup_mascot;
     if (studio_dashboard_target(target)) return onboarding_dashboard_active();
     if (studio_local_wifi_target(target)) {
         if (s_route != Route::Invitation05 || !s_home_wifi_flow) return false;
@@ -8063,6 +8567,10 @@ bool studio_scene_active(const char *target)
     if (studio_provisioning_target(target)) return s_route == Route::Pairing07 &&
         (std::strcmp(target, "cody.provisioning.qr") != 0 || (s_session != 0 && s_view.qr.side != 0));
     const auto setup_route = studio_setup_route(target);
+    if (setup_route == Route::WhatsAppSetup) return s_route == setup_route &&
+        s_whatsapp_revision == 1 && s_view.qr.side != 0;
+    if (setup_route == Route::NetworkWait) return s_route == setup_route && s_startup_network_presented &&
+        !s_startup_network_passive && s_startup_wifi_error == ESP_OK;
     if (setup_route == Route::Invitation05) return s_route == setup_route && s_home_wifi_flow &&
         s_local_wifi.page == LocalWifiPage::None && s_home_wifi_intro ==
             (std::strcmp(target, "cody.setup.bluetooth-instructions") == 0);
@@ -8304,6 +8812,31 @@ bool take_audio_preference_result(bool &refresh, PreferenceId &preference, esp_e
     return true;
 }
 
+// page: Stable preference selected by a completed Counter double tap.
+// Exception: Returns the original argument or worker admission error.
+esp_err_t request_counter_pin(LUNASHELL::CodyCounterPin page)
+{
+    if (page > LUNASHELL::CodyCounterPin::Model) return ESP_ERR_INVALID_ARG;
+    return enqueue(Work::SaveCounterPin, 0, 0, static_cast<uint32_t>(page));
+}
+
+// error: Actual persistence result, consumed even after the user leaves Counters.
+bool take_counter_pin_result(esp_err_t &error)
+{
+    if (!s_result_ready.load(std::memory_order_acquire) || s_result.command.work != Work::SaveCounterPin) {
+        return false;
+    }
+    error = s_result.error;
+    if (s_result.command.generation == s_generation) {
+        s_command_pending = false;
+        ++s_navigation_revision;
+    }
+    wipe(&s_result, sizeof(s_result));
+    s_result_ready.store(false, std::memory_order_release);
+    s_work_busy.store(false, std::memory_order_release);
+    return true;
+}
+
 // scene: Startup scene whose phase and bounded avatar frame are display-owned.
 // status: Truthful canonical phase, including any original read or owner error.
 // wifi_success: Brief reaction to observed Wi-Fi with an IP; never implies a PC connection.
@@ -8349,7 +8882,7 @@ esp_err_t present_network_wait(SceneFrame &scene, esp_err_t error, bool &changed
     s_startup_network_passive = false;
     changed = true;
     auto presentation_error = enter_route(Route::NetworkWait, scene);
-    if (presentation_error == ESP_OK) {
+    if (presentation_error == ESP_OK && !kDeviceFirstSetup) {
         static constexpr char title[] = "Connection unavailable";
         presentation_error = set_scene_title(scene, {title, sizeof(title) - 1U});
         if (presentation_error == ESP_OK) presentation_error = attach_content(scene);
@@ -8483,6 +9016,13 @@ esp_err_t evaluate_saved_setup(SceneFrame &scene, bool &changed)
 esp_err_t finish_wifi_setup(SceneFrame &scene, bool &changed)
 {
     s_pairing_owned = false;
+    if (s_pairing_guide_return == Route::ConnectCodex12) {
+        s_pairing_guide_return = Route::None;
+        s_home_wifi_flow = false;
+        s_home_wifi_pairing_direct = false;
+        changed = true;
+        return begin_codex_connection(scene, s_codex_retry_intent);
+    }
     if (s_first_run_wifi_pending) {
         if (s_route != Route::Online09) {
             // Keep the successful result on screen until the user continues.
@@ -8625,7 +9165,8 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(direct_observation) : ESP_OK;
     Result result;
     bool have_result = direct_observation_error == ESP_OK && s_result_ready.load(std::memory_order_acquire) &&
-        s_result.command.work != Work::RefreshAudioPreferences && s_result.command.work != Work::SaveAudioPreference;
+        s_result.command.work != Work::RefreshAudioPreferences && s_result.command.work != Work::SaveAudioPreference &&
+        s_result.command.work != Work::SaveCounterPin;
     if (have_result) {
         result = s_result;
         wipe(&s_result, sizeof(s_result));
@@ -8812,7 +9353,8 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
     s_codex_discovery_presented = codex_link.data_valid && !codex_link.data_stale &&
         codex_link.attempt_id == s_codex_attempt && codex_link.state == CodexState::Discovering;
     if (s_view.wifi_menu && update_wifi_menu_name(s_view, observation.radios.ble)) {
-        error = attach_content(scene);
+        error = wifi_menu_art::prepare_identity(s_view.wifi_menu_name, s_view.lines[0]);
+        if (error == ESP_OK) error = attach_content(scene);
         if (error != ESP_OK) {
             wipe(&result, sizeof(result));
             return error;
@@ -8860,7 +9402,13 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
                 return error == ESP_OK ? attach_content(scene) : error;
             }
             if (saved_step == static_cast<uint32_t>(OnboardingTourStep::Project)) {
-                if (kCodexIntegrationEnabled) return enter_route(Route::CodexChoice, scene);
+                if (kCodexIntegrationEnabled) {
+                    // Skip tour can arrive from any guide page; a resumed Project step
+                    // uses its catalog predecessor when no prior live page is retained.
+                    if (on_quick_guide() && s_options_page != OptionsPage::GuideThanks)
+                        s_codex_choice_guide_parent = s_options_page;
+                    return enter_route(Route::CodexChoice, scene);
+                }
                 return enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Thanks));
             }
             if (saved_step != static_cast<uint32_t>(OnboardingTourStep::Completed)) {
@@ -8986,6 +9534,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
             s_local_failure = false;
             s_first_boot_persisted = true;
         } else if (result.command.work == Work::CodexStart || result.command.work == Work::CodexReplace) {
+            s_codex_retry_intent = CodexConnectionIntent::Retry;
             s_codex_error_visible = false;
             s_codex_attempt = result.command.attempt + 1U;
             s_codex_owned = true;
@@ -9031,25 +9580,75 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
             s_codex_defer_after_cleanup = false;
             return show_codex_error(scene, codex_link.last_error != ESP_OK ? codex_link.last_error : ESP_ERR_INVALID_STATE);
         }
+        s_codex_owned = false;
+        s_codex_retry_cleanup = CodexCleanup::None;
         if (s_codex_defer_after_cleanup && s_first_run_guide && cleanup == CodexCleanup::Cancel) {
             s_codex_defer_after_cleanup = false;
             return navigate_guide_page(scene, OptionsPage::GuideThanks);
         }
         return enter_route(s_first_run_guide ? Route::CodexChoice :
-            cleanup == CodexCleanup::Forget ? Route::CodexForgotten : Route::SetupMenu, scene);
+            cleanup == CodexCleanup::Forget ? Route::CodexForgotten : s_codex_parent, scene);
+    }
+    // A failed cancellation/forget retains its original cause and explicit retry or confirmation.
+    if (s_route == Route::ConnectCodex12 && s_codex_error_visible && s_codex_retry_cleanup != CodexCleanup::None)
+        return ESP_OK;
+    // The connection owner may already be discovering when this screen is opened from startup.
+    // Retain the observed attempt only while this exact waiting screen owns the portrait.
+    if (kDeviceFirstSetup && s_route == Route::LookingForPc14 && !s_codex_owned &&
+        codex_link.data_valid && !codex_link.data_stale && codex_link.last_error == ESP_OK &&
+        codex_link.state == CodexState::Discovering) {
+        s_pc_portrait_attempt = codex_link.attempt_id;
+    }
+    const bool pc_ready = s_pc_portrait_attempt != 0 && codex_link.attempt_id == s_pc_portrait_attempt &&
+        codex_link.last_error == ESP_OK && codex_link.retained_link_present &&
+        !codex_link.pairing_repair_required && LUNASHELL::codex_presence::ready_current(codex_link, esp_timer_get_time());
+    if (kDeviceFirstSetup && s_route == Route::LookingForPc14 && pc_ready) {
+        if (s_command_pending) return ESP_OK;
+        const uint32_t attempt = s_pc_portrait_attempt;
+        error = enter_route(Route::Connected15, scene);
+        if (error == ESP_OK) error = prepare_pc_portrait(PcPortrait::Turning, scene.definition->background_rgb565);
+        if (error == ESP_OK) error = attach_content(scene);
+        if (error != ESP_OK) return error;
+        s_codex_owned = false;
+        s_pc_portrait_attempt = attempt;
+        s_pc_greeting_started_us = active_time_us;
+        changed = true;
+        return ESP_OK;
     }
     const bool companion = is_companion_route(s_route) && !(s_route == Route::LookingForPc14 && s_codex_owned);
     const bool idle_options = s_route == Route::MakeItYours10 && !s_first_run_guide && !s_command_pending &&
         !s_work_busy.load(std::memory_order_acquire);
     if (companion || idle_options) {
-        bool event_handled = false;
-        const esp_err_t event_error = present_codex_event(codex_link, scene,
-            inactivity_active_time_us, changed, event_handled);
-        if (event_error != ESP_OK || event_handled) {
-            return event_error;
+        // The first-run guide owns its pairing journey. Outside the guide, an incoming
+        // notification keeps its existing priority over the brief success reaction.
+        if (!(s_first_run_guide && s_pc_greeting_started_us >= 0)) {
+            bool event_handled = false;
+            const esp_err_t event_error = present_codex_event(codex_link, scene,
+                inactivity_active_time_us, changed, event_handled);
+            if (event_error != ESP_OK || event_handled) return event_error;
+        }
+        if (s_pc_greeting_started_us >= 0) {
+            const int64_t elapsed_us = active_time_us - s_pc_greeting_started_us;
+            if (pc_ready && elapsed_us < kPcGreetingEndUs) {
+                const auto portrait = elapsed_us < kPcSmileStartUs ? PcPortrait::Turning :
+                    elapsed_us < kPcSmileEndUs ? PcPortrait::Smiling : PcPortrait::Resting;
+                if (s_view.pc_portrait == portrait) return ESP_OK;
+                error = prepare_pc_portrait(portrait, scene.definition->background_rgb565);
+                if (error != ESP_OK) return error;
+                changed = true;
+                return attach_content(scene);
+            }
+            s_pc_greeting_started_us = -1;
+            s_pc_portrait_attempt = 0;
+            changed = true;
+            if (s_first_run_guide) {
+                if (pc_ready) return navigate_guide_page(scene, OptionsPage::GuideThanks);
+                return show_codex_error(scene, codex_link.last_error != ESP_OK ?
+                    codex_link.last_error : ESP_ERR_INVALID_STATE);
+            }
         }
         if (companion) {
-            return present_companion_activity(active_time_us, scene, changed);
+            return present_companion_activity(active_time_us, scene, changed, &observation.radios.wifi);
         }
     }
     if (s_codex_owned) {
@@ -9077,6 +9676,11 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
                 error = resume_codex_connection(scene, codex_link);
             } else if (codex_link.state == CodexState::Connected &&
                        s_route == Route::LookingForPc14) {
+                if (kDeviceFirstSetup) {
+                    // Connected without a current READY is not confirmation of a successful link.
+                    return show_codex_error(scene, codex_link.last_error != ESP_OK ?
+                        codex_link.last_error : ESP_ERR_INVALID_STATE);
+                }
                 s_codex_owned = false;
                 error = s_first_run_guide ? navigate_guide_page(scene, OptionsPage::GuideThanks) :
                     enter_route(Route::Connected15, scene);
@@ -9101,7 +9705,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
                 return error;
             }
         }
-        if (codex_link.state == CodexState::Pairing &&
+        if (!s_codex_error_visible && codex_link.state == CodexState::Pairing &&
             s_codex_code[0] == '\0' && !s_command_pending) {
             error = enqueue(Work::CodexCopyCode, codex_link.attempt_id);
             if (error != ESP_OK) {
@@ -9119,14 +9723,11 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
             const uint16_t length = static_cast<uint16_t>(std::strlen(caption));
             if (s_view.lines[0].text.length != length ||
                 std::memcmp(s_view.lines[0].text.characters, caption, length) != 0) {
-                if (kDeviceFirstSetup) {
-                    s_view.header_icon = lan_ready ? CODY2D::ActionIcon::None : CODY2D::ActionIcon::Link;
-                    s_view.header_icon_bounds = kCodexPairingGlyph;
-                    s_view.header_icon_color = lan_ready ? 0 : kPairingCaption;
-                }
-                error = prepare_caption(caption, kPcWaitCaptionTop, s_view.lines[0]);
+                error = prepare_caption(caption, kDeviceFirstSetup ? kPcPortraitCaptionTop : kPcWaitCaptionTop,
+                    s_view.lines[0]);
                 if (error == ESP_OK) {
-                    error = prepare_caption(detail, kPcWaitDetailTop, s_view.lines[1]);
+                    error = prepare_caption(detail, kDeviceFirstSetup ? kPcPortraitDetailTop : kPcWaitDetailTop,
+                        s_view.lines[1]);
                     if (kDeviceFirstSetup) {
                         s_view.lines[1].color = kPairingCaption;
                     }
@@ -9146,7 +9747,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
             return ESP_OK;
         }
         if (is_companion_route(s_route)) {
-            return present_companion_activity(active_time_us, scene, changed);
+            return present_companion_activity(active_time_us, scene, changed, &observation.radios.wifi);
         }
     }
     if (!s_pairing_owned) {
@@ -9382,6 +9983,8 @@ bool point_in_rect(CODY2D::Rect bounds, CODY2D::Point point)
 // No parameters: only routes with a real previous destination expose Back.
 bool previous_navigation_available()
 {
+    if (s_route == Route::Lost32) return true;
+    if (has_codex_setup_parent()) return true;
     if (s_local_wifi.page != LocalWifiPage::None) return true;
     if (s_home_wifi_pairing_direct && s_route == Route::Failed08) return true;
     if (is_codex_event_route(s_route)) {
@@ -9414,12 +10017,17 @@ bool next_navigation_available()
 // No parameters: hidden lateral arrows do not retain invisible touch targets.
 bool previous_control_visible()
 {
+    // The keyboard uses the compact Back control in its own action row.
+    if (s_local_wifi.page == LocalWifiPage::Password) return false;
+    if (s_route == Route::Lost32) return s_view.actions_visible;
+    if (has_codex_setup_parent()) return s_view.actions_visible;
     if (s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect)
         return s_view.actions_visible;
     if (on_quick_guide()) return s_view.actions_visible &&
         !(s_first_run_guide && s_options_page == OptionsPage::GuideButtons);
     if (s_route == Route::MakeItYours10) return options_back_available();
-    if ((s_route == Route::Install06 || s_route == Route::Pairing07 || s_route == Route::WhatsAppSetup) && s_view.qr.side != 0) return false;
+    if ((s_route == Route::Install06 || s_route == Route::Pairing07 || s_route == Route::WhatsAppSetup) && s_view.qr.side != 0)
+        return s_view.actions_visible && !s_command_pending && previous_navigation_available();
     if (s_local_wifi.page != LocalWifiPage::None) return !s_command_pending;
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
     if (s_route == Route::SetupMenu && s_command_pending && s_relay_attempted) { return false; }
@@ -9436,11 +10044,25 @@ bool previous_control_visible()
         (previous_navigation_available() && s_route != Route::Install06 && !uses_footer_action());
 }
 
-// No parameters: forward paging is available through a left swipe.
+// No parameters: show a forward arrow for pairing or an existing Options or guide page.
+// Exception: None. Guide completion remains a captioned action.
 bool next_control_visible()
 {
-    return on_quick_guide() && s_options_page != OptionsPage::GuideThanks &&
-        s_view.actions_visible && !s_command_pending;
+    const bool bluetooth_intro = s_home_wifi_flow && s_home_wifi_intro && s_route == Route::Invitation05;
+    const bool next_option = s_options_page != OptionsPage::GuideThanks && options_next_page_available();
+    return s_view.actions_visible && !s_command_pending && (bluetooth_intro || next_option);
+}
+
+// direction: Existing lateral button whose current admission is shared by drawing and touch.
+// Exception: None. Route visibility and outstanding commands are resolved by onboarding.
+UI::NavigationButton onboarding_navigation_button(NavigationDirection direction)
+{
+    const bool ready = !s_command_pending && !s_work_busy.load(std::memory_order_acquire) &&
+        !s_timeout_cleanup.pending;
+    const bool admitted = direction == NavigationDirection::Previous ?
+        previous_control_visible() && (s_view.action_id != OnboardingAction::Cancel || s_view.action.enabled) :
+        next_control_visible();
+    return UI::lateral_navigation_button(direction, ready && admitted);
 }
 
 // scene: Current Options frame; callers admit only a complete visible released action.
@@ -9646,6 +10268,21 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
         back_action.enabled = s_event_plan.back;
         return activate_event_action(scene, back_action);
     }
+    if (s_route == Route::Lost32) {
+        if (back_hit && s_view.actions_visible) {
+            bool changed = false;
+            return present_local_companion(scene.text_elapsed_us, scene, changed);
+        }
+        if (action_hit && from_footer) {
+            if (s_view.action_id == OnboardingAction::LocalWifi) {
+                const auto error = open_wifi_setup_from_home(scene);
+                return error == ESP_OK ? open_local_wifi(scene) : error;
+            }
+            s_codex_parent = Route::Lost32;
+            return begin_codex_connection(scene, CodexConnectionIntent::Retry);
+        }
+        return ESP_OK;
+    }
     if (back_hit && s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect) {
         s_first_run_intro = FirstRunIntro::Welcome;
         return enter_route(Route::Hello04, scene);
@@ -9664,6 +10301,14 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
             return enter_route(Route::Invitation05, scene);
         }
         if (back_hit) {
+            if (s_pairing_guide_return == Route::ConnectCodex12) {
+                const auto error = show_codex_error(scene, s_codex_visible_error, s_codex_wifi_required);
+                if (error == ESP_OK) {
+                    s_home_wifi_flow = false;
+                    s_pairing_guide_return = Route::None;
+                }
+                return error;
+            }
             if (s_pairing_guide_return == Route::SetupMenu || s_pairing_guide_return == Route::Hello04 ||
                 s_pairing_guide_return == Route::NetworkWait) {
                 const auto error = enter_route(s_pairing_guide_return, scene);
@@ -9721,7 +10366,11 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
         return ESP_OK;
     }
     if (back_hit && s_route == Route::CodexReplace) {
-        return enter_route(Route::SetupMenu, scene);
+        return enter_route(s_codex_parent, scene);
+    }
+    if (back_hit && s_route == Route::CodexChoice) {
+        return s_first_run_guide ? navigate_guide_page(scene, s_codex_choice_guide_parent) :
+            enter_route(Route::MakeItYours10, scene);
     }
     if (back_hit && s_route == Route::WhatsAppSetup) {
         if (s_whatsapp_exit_pending) return ESP_OK;
@@ -9746,8 +10395,16 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
     if (back_hit && s_route == Route::CodexForget) {
         return begin_codex_connection(scene, CodexConnectionIntent::Setup);
     }
-    if (back_hit && s_route == Route::ConnectCodex12 && s_view.action_id == OnboardingAction::Cancel) {
-        return begin_codex_cleanup(scene, CodexCleanup::Cancel);
+    if (back_hit && (s_route == Route::ConnectCodex12 || s_route == Route::LookingForPc14 ||
+                     s_route == Route::SetupComplete13)) {
+        if (s_codex_owned && s_route != Route::SetupComplete13 &&
+            (!s_codex_error_visible || !s_codex_error_allows_setup)) {
+            return begin_codex_cleanup(scene, CodexCleanup::Cancel);
+        }
+        s_codex_owned = false;
+        s_codex_error_visible = false;
+        s_codex_retry_cleanup = CodexCleanup::None;
+        return enter_route(s_codex_parent, scene);
     }
     if (action_hit && s_route == Route::CodexForgotten) {
         return enter_route(Route::SetupMenu, scene);
@@ -9799,8 +10456,7 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
         if (on_quick_guide()) {
             if (from_footer) {
                 if (!s_first_run_guide) {
-                    s_widget_open_request = WidgetOpenRequest::Home;
-                    return ESP_OK;
+                    return show_options_page(scene, options_parent_page(OptionsPage::GuideButtons));
                 }
                 if (s_view.action_id == OnboardingAction::SkipTour) {
                     if (s_first_run_guide_replay) return show_options_page(scene, OptionsPage::GuideThanks);
@@ -9817,7 +10473,7 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
             if (next == OptionsPage::GuideSofia) next = OptionsPage::GuideOffline;
 #endif
             if (next != OptionsPage::None) return navigate_guide_page(scene, next);
-            return ESP_OK; // The final page requires an explicit Replay or Continue.
+            return ESP_OK; // The final page requires an explicit footer or Replay selection.
         }
         if (from_footer && released_options_confirmation(s_view.action_id))
             return activate_options_action(scene, s_view.action_id, 233);
@@ -9844,7 +10500,9 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
         if (s_view.action_id != OnboardingAction::Retry) {
             return ESP_OK;
         }
-        return begin_codex_connection(scene, CodexConnectionIntent::Retry);
+        if (s_codex_retry_cleanup == CodexCleanup::Cancel) return begin_codex_cleanup(scene, CodexCleanup::Cancel);
+        if (s_codex_retry_cleanup == CodexCleanup::Forget) return enter_route(Route::CodexForget, scene);
+        return begin_codex_connection(scene, s_codex_retry_intent);
     }
     if (action_hit && s_route == Route::SetupComplete13) {
         if (!kCodexIntegrationEnabled) {
@@ -10168,22 +10826,37 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
     if (s_route == Route::None) {
         return ESP_OK;
     }
-    if ((s_route == Route::Install06 || s_route == Route::Pairing07 || s_route == Route::WhatsAppSetup) && s_view.qr.side != 0) {
+    const bool guide_qr = on_quick_guide() && s_options_page == OptionsPage::GuideProject;
+    if ((s_route == Route::Install06 || s_route == Route::Pairing07 ||
+         s_route == Route::WhatsAppSetup || guide_qr) && s_view.qr.side != 0) {
         consumed = true;
         if (pressed_edge) {
+            s_swipe_moved = false;
             s_swipe_active = s_view.actions_visible && !s_command_pending;
             s_swipe_start = s_swipe_last = point;
             s_swipe_route = s_route;
             s_swipe_rotation = rotation_degrees;
         }
         if (s_swipe_route != s_route || s_swipe_rotation != rotation_degrees) s_swipe_active = false;
-        if (pressed) s_swipe_last = point;
+        if (pressed) {
+            s_swipe_last = point;
+            if (std::abs(point.x - s_swipe_start.x) > 12 || std::abs(point.y - s_swipe_start.y) > 12)
+                s_swipe_moved = true;
+        }
         if (!pressed && s_swipe_active) {
             s_swipe_active = false;
             const int dx = s_swipe_last.x - s_swipe_start.x;
             const int dy = s_swipe_last.y - s_swipe_start.y;
-            if (dx >= 48 && dx * 2 > std::abs(dy) * 3)
+            const auto back = onboarding_navigation_button(NavigationDirection::Previous);
+            const bool back_tapped = !s_swipe_moved && back.contains(s_swipe_start) && back.contains(s_swipe_last);
+            if (back_tapped || (dx >= 48 && dx * 2 > std::abs(dy) * 3))
                 return activate_onboarding_navigation(scene, NavigationDirection::Previous);
+            if (guide_qr) {
+                const auto next = onboarding_navigation_button(NavigationDirection::Next);
+                const bool next_tapped = !s_swipe_moved && next.contains(s_swipe_start) && next.contains(s_swipe_last);
+                if (next_tapped || (dx <= -48 && -dx * 2 > std::abs(dy) * 3))
+                    return activate_onboarding_navigation(scene, NavigationDirection::Next);
+            }
         }
         return ESP_OK;
     }
@@ -10231,8 +10904,6 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
     if (s_swipe_route != s_route || (s_swipe_active && s_swipe_rotation != rotation_degrees)) {
         s_swipe_active = false;
     }
-    const CODY2D::CapsuleControl back{kBackBounds, {}, NavigationData::top, NavigationData::bottom, true};
-    const CODY2D::CapsuleControl next{kForwardBounds, {}, NavigationData::top, NavigationData::bottom, true};
     if (pressed_edge) {
         s_swipe_moved = false;
         s_options_tap_admitted = false;
@@ -10257,7 +10928,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
         }
         if (s_route == Route::MakeItYours10 && s_view.actions_visible && !s_command_pending) {
             for (uint8_t index = 0; index < s_view.preference_count; ++index) {
-                if (CODY2D::capsule_contains(s_view.preferences[index].control, point)) {
+                if (FlatMenuRow::contains(s_view.preferences[index].control, point)) {
                     s_options_tap_admitted = true;
                     break;
                 }
@@ -10315,8 +10986,8 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
             return activate_onboarding_navigation(scene, s_view.action_id == OnboardingAction::Cancel ?
                 NavigationDirection::Previous : NavigationDirection::Next, true);
         }
-        const bool back_hit = previous_control_visible() && CODY2D::capsule_contains(back, point);
-        const bool next_hit = next_control_visible() && CODY2D::capsule_contains(next, point);
+        const bool back_hit = onboarding_navigation_button(NavigationDirection::Previous).contains(point);
+        const bool next_hit = onboarding_navigation_button(NavigationDirection::Next).contains(point);
         if (back_hit || next_hit) {
             consumed = true;
             return activate_onboarding_navigation(scene,
@@ -10387,8 +11058,8 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
             }
             for (uint8_t index = 0; index < s_view.preference_count; ++index) {
                 const auto &row = s_view.preferences[index];
-                if (!CODY2D::capsule_contains(row.control, s_swipe_start) ||
-                    !CODY2D::capsule_contains(row.control, s_swipe_last)) {
+                if (!FlatMenuRow::contains(row.control, s_swipe_start) ||
+                    !FlatMenuRow::contains(row.control, s_swipe_last)) {
                     continue;
                 }
                 if (row.action != OnboardingAction::None)
@@ -10405,25 +11076,10 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
     return ESP_OK;
 }
 
-// direction: Logical arrow orientation.
-// enabled: Whether the route currently admits navigation.
-// strip: Caller-owned destination tile.
-// first_row: Logical tile y origin.
-// first_column: Logical tile x origin.
-// opacity: Current navigation fade.
-// background: Native RGB565 scene color.
-// Exception: Returns the original navigation rendering error.
-esp_err_t draw_navigation_chevron(NavigationDirection direction, bool enabled,
-    CODY2D::Surface strip, uint16_t first_row, uint16_t first_column, uint8_t opacity, uint16_t background)
-{
-    return UI::draw_navigation_chevron(direction, enabled, strip, first_row, first_column, opacity, background,
-        {Theme::controls_secondary_top, Theme::controls_secondary_bottom, Theme::controls_secondary_icon});
-}
-
 // strip: Valid caller-owned logical tile outside the content slot as well.
 // first_row: Logical tile y origin, shared with scene rendering.
 // first_column: Logical tile x origin, shared with hit testing.
-// opacity: Current visibility across the navigation fade.
+// opacity: Temporary Next visibility on QR pages. Ordinary guide Next and all Back controls stay visible.
 // background: Native RGB565 scene color.
 // Exception: Returns the real surface or primitive drawing error.
 esp_err_t draw_onboarding_navigation(CODY2D::Surface strip, uint16_t first_row,
@@ -10431,55 +11087,36 @@ esp_err_t draw_onboarding_navigation(CODY2D::Surface strip, uint16_t first_row,
 {
     esp_err_t error = ESP_OK;
     if (previous_control_visible()) {
-        const bool enabled = !s_command_pending &&
-            (s_view.action_id != OnboardingAction::Cancel || s_view.action.enabled);
-        error = draw_navigation_chevron(NavigationDirection::Previous, enabled, strip, first_row, first_column,
-            opacity, background);
+        error = UI::draw_navigation_button(onboarding_navigation_button(NavigationDirection::Previous),
+            strip, first_row, first_column, 255, background);
     }
     if (error == ESP_OK && next_control_visible()) {
-        const bool enabled = !s_command_pending && (options_next_page_available() || s_view.action.enabled);
-        error = draw_navigation_chevron(NavigationDirection::Next, enabled,
-            strip, first_row, first_column, opacity, background);
+        error = UI::draw_navigation_button(onboarding_navigation_button(NavigationDirection::Next),
+            strip, first_row, first_column, onboarding_qr_visible() ? opacity : 255, background);
     }
     return error;
 }
 
 // point: Acquired logical coordinates within the same full targets we render.
+// Exception: None. Route availability is checked by the caller.
 LateralNavigation lateral_navigation_at(CODY2D::Point point)
 {
-    if (UI::navigation_contains(NavigationDirection::Previous, point)) {
+    if (UI::lateral_navigation_button(NavigationDirection::Previous).contains(point)) {
         return LateralNavigation::Previous;
     }
-    return UI::navigation_contains(NavigationDirection::Next, point) ? LateralNavigation::Next : LateralNavigation::None;
+    return UI::lateral_navigation_button(NavigationDirection::Next).contains(point)
+        ? LateralNavigation::Next : LateralNavigation::None;
 }
 
 // point: Logical coordinates in the current scene, with no touch side effects.
+// Exception: None. Hidden or disabled arrows do not claim the contact.
 bool onboarding_lateral_control_at(CODY2D::Point point)
 {
     if (is_codex_event_route(s_route)) {
         return event_presentation::hit_back(s_event_plan, s_view.actions_visible, point.x, point.y);
     }
-    switch (lateral_navigation_at(point)) {
-    case LateralNavigation::Previous: return previous_control_visible();
-    case LateralNavigation::Next: return next_control_visible();
-    case LateralNavigation::None: return false;
-    }
-    return false;
-}
-
-// next: Whether a forward page exists.
-// strip: Borrowed logical display tile.
-// first_row: Logical tile y origin.
-// first_column: Logical tile x origin.
-// opacity: Current visibility against the black dashboard.
-// Exception: Returns the original capsule or stroke drawing error.
-esp_err_t draw_lateral_navigation(bool next, CODY2D::Surface strip,
-                                  uint16_t first_row, uint16_t first_column, uint8_t opacity)
-{
-    const esp_err_t error = draw_navigation_chevron(NavigationDirection::Previous, true, strip, first_row,
-        first_column, opacity, 0);
-    return error == ESP_OK && next
-        ? draw_navigation_chevron(NavigationDirection::Next, true, strip, first_row, first_column, opacity, 0) : error;
+    return onboarding_navigation_button(NavigationDirection::Previous).contains(point) ||
+        onboarding_navigation_button(NavigationDirection::Next).contains(point);
 }
 
 } // namespace CODY

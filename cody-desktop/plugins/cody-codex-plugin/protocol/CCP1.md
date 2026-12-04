@@ -331,6 +331,29 @@ existing broker checks the native MCP lease and refreshes on authenticated
 demand at most once every 60 seconds. No account credentials, identifying
 account fields, chat contents or workspace message text are sent.
 
+## Native simulator data
+
+The optional debug window reads the existing broker through its authenticated
+local control operation `studio/telemetry`. It uses the active MCP transport to
+observe the selected chat. The local session reader instead follows one
+explicitly selected chat on this PC. Studio labels the source on both paths.
+
+W02 and W04 use each window's reported remaining hundredths of a percent
+(6250 means 62.50%) and Unix reset time. W03 uses the chat's reported context
+size and capacity from the same token observation. W05 uses the account
+service's latest daily bucket only when its date is today in UTC. A reported
+zero is a valid reading. The local session alone cannot populate W05.
+C08 shows Cody with the current observed phase. C07 shows the activity detail.
+C05 counts the observed open tools and shows the most recent labels first.
+Known tool identities select native glyphs for Google Drive, GitHub and image
+tools. A recognized shell invocation can show its command and a known subcommand,
+such as `git status`. The public relative `device.ps1 build` invocation may also
+carry its exact approved option values in the existing activity description.
+Other arguments and command output stay on the PC. The local telemetry includes
+the observed compaction state, sequence and age, and the elapsed turn time
+when reported. Combined Studio borrows a broker compaction event only when the
+broker and selected journal report the same chat and turn.
+
 ## Identity and ports
 
 - Cody listens on UDP port `42117` while pairing.
@@ -595,9 +618,10 @@ the native display; authenticated metadata retains the accepted full label.
 Phases are `none`, `active`, `working`, `editing`, `running`, `ready`, `paused`,
 `interrupted`, `ended` and `unavailable`. A genuine `apply_patch` tool, including
 native namespace qualification, maps to editing. `Bash`, `exec_command`,
-`write_stdin` and `shell_command` map to running. Other tools, including opaque
-code orchestration, remain generic working; arguments are never mined for an
-invented command or purpose. Latest-state polling can miss brief tool bursts.
+`write_stdin` and `shell_command` map to running. Code orchestration maps to
+running when the hook admits one complete, literal shell call in the tool script.
+Opaque scripts and other tools remain generic working. Latest-state polling can
+miss brief tool bursts.
 
 The canonical DeviceSnapshotService receives activity validity, health, original
 observation times and real errors. UI consumers never read host sockets. Missing
@@ -606,8 +630,9 @@ remains unavailable. A retained label identifies context while disconnected.
 
 Hooks retain only event/session/turn/tool identities, cwd, bounded checkout
 metadata, reported model and genuine compaction trigger through the
-DPAPI-authenticated loopback owner. No prompts, tool
-arguments, responses or transcript paths are retained. Only the latest genuinely
+DPAPI-authenticated loopback owner. Prompts, raw tool arguments and responses
+stay on the PC. The bounded display projection may retain the approved public
+Cody build line for the active call. Only the latest genuinely
 emitted UserPromptSubmit follows a chat; background events cannot switch it.
 SessionStart registers metadata only. Broker restart waits for a new real prompt;
 LAN recovery alone retains context. Active phases expire after 120 seconds

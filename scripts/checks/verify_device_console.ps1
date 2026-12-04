@@ -246,8 +246,18 @@ try {
     Invoke-ConsoleCheck 'Action-specific options reject ignored parameters and conflicting board selection' {
         $contract = Get-DeviceActionParameters
         $fixturePort = if ($IsLinux) { '/dev/ttyACM99' } else { 'COM99' }
-        Assert-DeviceActionParameters 'simulator' @{ Action = 'simulator'; Screen = 'rig'; Rotation = 180 } $contract
-        Assert-DeviceActionParameters 'simulator' @{ Action = 'simulator'; Ccp = $true } $contract
+        Assert-DeviceActionParameters 'simulator-preview' @{ Screen = 'rig'; Rotation = 180 } $contract
+        Assert-DeviceActionParameters 'simulator-preview' @{ Ccp = $true } $contract
+        foreach ($option in @('Screen','AtMs','OutputPath','Rotation','SafeGuide','Ccp')) {
+            $invalid = @{ $option = 'explicit-option' }
+            Assert-ConsoleRejection { Assert-DeviceActionParameters 'simulator' $invalid $contract } 'belongs to simulator-preview.*F12'
+            $invalid.StudioCase = 'P04'
+            Assert-ConsoleRejection { Assert-DeviceActionParameters 'simulator' $invalid $contract } 'belongs to simulator-preview'
+        }
+        foreach ($option in @('DeviceRuntime','DeviceScenario','StudioCase','StudioScenario','StudioCapture')) {
+            $invalid = @{ $option = 'explicit-option' }
+            Assert-ConsoleRejection { Assert-DeviceActionParameters 'simulator-preview' $invalid $contract } 'not valid'
+        }
         Assert-DeviceActionParameters 'capture' @{ Action = 'capture'; Port = $fixturePort; DurationSeconds = 1 } $contract
         Assert-DeviceActionParameters 'build' @{ ActivityClassifier = $true; ActivityCapture = $true } $contract
         Assert-DeviceActionParameters 'codex-audio' @{ EnableAudioQueue = $true; InstallAudioDependencies = $true } $contract
@@ -357,7 +367,7 @@ try {
     Invoke-ConsoleCheck 'Cody preview routes stay host-only and retain literal capture arguments' {
         $script:hostCalls.Clear()
         $destination = Resolve-ArtifactPath '' 'artifacts/simulator/a preview.png'
-        Invoke-DeviceCommand 'simulator' @{
+        Invoke-DeviceCommand 'simulator-preview' @{
             Screen = 'boot-waking'; Rotation = 180; AtMs = 700; SafeGuide = $true
             OutputPath = $destination; PythonExecutable = 'host-python'
         }
@@ -379,7 +389,7 @@ try {
 
     Invoke-ConsoleCheck 'Explicit legacy interactive preview prepares theme, graphics and audio' {
         $script:hostCalls.Clear()
-        Invoke-DeviceCommand 'simulator' @{ Screen = 'rig'; PythonExecutable = 'host-python' }
+        Invoke-DeviceCommand 'simulator-preview' @{ Ccp = $true; PythonExecutable = 'host-python' }
         Assert-ConsoleCondition ($script:hostCalls.Count -eq 4) 'Legacy interactive preview must synchronize the theme and prepare both native owners before launch.'
         $expectedPaths = @('scripts/generators/generate_cody_theme.py',
             'scripts/generators/generate_cody_simulator_graphics.py',
@@ -388,6 +398,7 @@ try {
             Assert-ConsoleCondition ($script:hostCalls[$index].Path -eq (Join-Path $ProjectRoot $expectedPaths[$index])) 'Interactive native owner preparation order changed.'
             Assert-ConsoleCondition ($script:hostCalls[$index].PythonExecutable -eq 'host-python') 'Interactive route lost interpreter selection.'
         }
+        Assert-ConsoleCondition (($script:hostCalls[3].Arguments -join ' ') -ceq '--screen rig --ccp') 'Legacy pairing must launch its explicit CCP preview.'
     }
 
     Invoke-ConsoleCheck 'Default simulator selects the integrated native runtime with explicit scenario arguments' {
@@ -427,9 +438,9 @@ try {
         Assert-ConsoleCondition ($call.PythonExecutable -eq 'host-python') 'Controlled Studio lost interpreter selection.'
         $expected = @('--studio-case', 'P04', '--studio-scenario', $scenario, '--studio-capture')
         Assert-ConsoleCondition (($call.Arguments -join "`n") -ceq ($expected -join "`n")) 'Controlled Studio changed literal scenario arguments.'
-        foreach ($legacyOption in @('Screen', 'AtMs', 'OutputPath', 'Rotation', 'SafeGuide', 'Ccp', 'DeviceRuntime', 'DeviceScenario')) {
+        foreach ($liveOption in @('DeviceRuntime', 'DeviceScenario')) {
             $invalid = @{ StudioCase = 'P04' }
-            $invalid[$legacyOption] = 'explicit-option'
+            $invalid[$liveOption] = 'explicit-option'
             Assert-ConsoleRejection { Assert-DeviceActionParameters 'simulator' $invalid $contract } 'cannot be combined with controlled Studio scenarios'
         }
         Assert-ConsoleRejection { Assert-DeviceActionParameters 'simulator' @{ StudioCapture = $true } $contract } 'requires -StudioCase or -StudioScenario'

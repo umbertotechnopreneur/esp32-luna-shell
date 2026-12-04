@@ -426,6 +426,7 @@ struct CodexAccountSnapshot : ComponentSnapshot {
     uint32_t source_age_at_receive_ms = 0;
     uint16_t short_remaining_basis_points = 0;
     uint16_t short_window_minutes = 0; // Zero means unavailable.
+    uint16_t credit_remaining_tenths = UINT16_MAX; // Requires a same-balance reference.
     uint8_t daily_valid_mask = 0;
     CodexCreditKind credits_kind = CodexCreditKind::Unavailable;
     bool current_streak_valid = false;
@@ -433,8 +434,8 @@ struct CodexAccountSnapshot : ComponentSnapshot {
     bool reset_vouchers_valid = false;
     bool workspace_messages_valid = false;
     char plan[25]{};
-    bool plan_projection_supported = false; // The current broker returned ACCOUNT2.
-    bool plan_icon_valid = false;
+    bool plan_projection_supported : 1 = false; // The current broker returned ACCOUNT2.
+    bool plan_icon_valid : 1 = false;
     char plan_label[25]{};
     uint8_t plan_icon[kPlanIconBytes]{}; // Two bytes per row, high bit first.
     char plan_price[25]{}; // Public monthly list price caption; empty when unavailable.
@@ -1067,6 +1068,8 @@ struct CodyUserNameSnapshot : ComponentSnapshot {
 
 // Settings owner publishes readback-confirmed values; consumers never read NVS.
 
+enum class CodyCounterPin : uint8_t { None = 0, WeeklyReset = 1, Context = 2, Model = 3 };
+
 struct CodyPreferencesSnapshot : ComponentSnapshot {
     bool shake_to_wake = false;
     bool sounds_enabled = false;
@@ -1075,15 +1078,18 @@ struct CodyPreferencesSnapshot : ComponentSnapshot {
     esp_err_t screensaver_error = ESP_ERR_INVALID_STATE;
     bool counter_mode_enabled = false;
     bool counter_mode_valid = false;
+    CodyCounterPin counter_pin = CodyCounterPin::None;
     esp_err_t counter_mode_error = ESP_ERR_INVALID_STATE;
+    esp_err_t counter_pin_error = ESP_ERR_INVALID_STATE;
     bool weekly_alarm_enabled = false;
     bool weekly_alarm_valid = false;
     esp_err_t weekly_alarm_error = ESP_ERR_INVALID_STATE;
+    // Both perimeter switches share one aligned group with their independent errors.
     bool assistant_quota_ring_enabled = false;
     bool assistant_quota_ring_valid = false;
-    esp_err_t assistant_quota_ring_error = ESP_ERR_INVALID_STATE;
     bool battery_ring_enabled = false;
     bool battery_ring_valid = false;
+    esp_err_t assistant_quota_ring_error = ESP_ERR_INVALID_STATE;
     esp_err_t battery_ring_error = ESP_ERR_INVALID_STATE;
     bool auto_time_enabled = false;
     bool auto_time_valid = false;

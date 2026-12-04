@@ -25,6 +25,10 @@
 struct CodyHostStudioCase;
 #endif
 
+namespace LUNASHELL {
+enum class CodyCounterPin : uint8_t;
+}
+
 namespace CODY {
 
 enum class PreferenceId : uint8_t;
@@ -94,6 +98,9 @@ OnboardingArtwork onboarding_artwork();
 // No parameters: true when the ordinary connection or activity route can show the dashboard.
 bool onboarding_dashboard_active();
 
+// No parameters: true while the companion presents recovery for a lost PC link.
+bool onboarding_connection_lost_active();
+
 // No parameters: true only while displaying the selected PC alert detail.
 bool onboarding_pc_alert_detail_active();
 
@@ -156,9 +163,6 @@ esp_err_t open_wifi_setup_from_home(SceneFrame &scene);
 // Exception: Returns the original admission or presentation error.
 esp_err_t open_wifi_pairing_from_home(SceneFrame &scene);
 
-// opacity: Last presented chrome visibility; hidden controls do not admit touch.
-void set_home_wifi_chrome_opacity(uint8_t opacity);
-
 // No parameters: true only while the Home-launched Wi-Fi journey owns the scene.
 bool home_wifi_setup_active();
 
@@ -208,6 +212,10 @@ esp_err_t settle_studio_scene(SceneFrame &scene);
 // target: Semantic Studio identity to verify against the actual owner route/page.
 // Exception: No exceptions; false rejects any unsupported or different effective destination.
 bool studio_scene_active(const char *target);
+
+// No parameters. Reads the request actually selected and presented in the native detail.
+// Exception: None. Returns null outside a current, unread PC notice detail.
+const char *studio_open_notice_id();
 #endif
 
 // scene: Options frame to return to ordinary dashboard and authenticated event routing.
@@ -254,6 +262,13 @@ esp_err_t request_audio_preference(PreferenceId preference, uint32_t value);
 // Call even after closing Audio so the shared worker's result cannot remain occupied.
 bool take_audio_preference_result(bool &refresh, PreferenceId &preference, esp_err_t &error);
 
+// page: Stable preference selected by a completed Counter double tap.
+// Exception: Returns the original argument or worker admission error.
+esp_err_t request_counter_pin(LUNASHELL::CodyCounterPin page);
+
+// error: Actual persistence result, consumed even after the user leaves Counters.
+bool take_counter_pin_result(esp_err_t &error);
+
 enum class LateralNavigation : uint8_t { None, Previous, Next };
 
 // point: Acquired logical position on the existing circular lateral targets.
@@ -261,15 +276,6 @@ LateralNavigation lateral_navigation_at(CODY2D::Point point);
 
 // point: Acquired logical position; true only for a lateral control present on this route.
 bool onboarding_lateral_control_at(CODY2D::Point point);
-
-// next: True when a forward destination exists. Back is always available here.
-// strip: Borrowed RGB565 tile including the lateral regions.
-// first_row: Logical y origin of the tile.
-// first_column: Logical x origin of the tile.
-// opacity: Arrow visibility against the dashboard background.
-// Exception: Returns the first native drawing failure.
-esp_err_t draw_lateral_navigation(bool next, CODY2D::Surface strip,
-                                  uint16_t first_row, uint16_t first_column, uint8_t opacity = 255);
 
 // No parameters: retire route identities and wipe the displayed session QR.
 void reset_onboarding();

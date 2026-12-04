@@ -16,7 +16,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
+#include "CODY_whatsapp_service.hpp"
 #include "CODY_settings.hpp"
 #include "CODY_settings_service.hpp"
 #include "CODY_codex_audio.hpp"
@@ -30,6 +32,29 @@
 #include "esp_timer.h"
 #include "qrcode.h"
 #include "freertos/task.h"
+
+#if CODY_TEST_VOICE_ADMISSION
+#include "LUNASHELL_tts.hpp"
+
+namespace VoiceFixture {
+bool sounds_enabled = false;
+unsigned request_count = 0;
+char text[32]{};
+LUNASHELL::SpeechLanguage language = LUNASHELL::SpeechLanguage::English;
+}
+
+extern "C" bool LUNASHELL_audio_user_sounds_enabled()
+{
+    return VoiceFixture::sounds_enabled;
+}
+
+// The speech fixture never enters the buttons guide. These placeholders cannot
+// satisfy the native indexed-image header or geometry validation.
+extern "C" {
+extern const uint8_t cody_onboarding_button_start[] = {0};
+extern const uint8_t cody_onboarding_button_end[] = {0};
+}
+#endif
 
 namespace HomeFixture {
 const LUNASHELL::CodexTechnicalObservation *observation = nullptr;
@@ -48,6 +73,34 @@ namespace {
 }
 
 namespace CODY {
+
+// frame: No Muse pixels are authored by this isolated event fixture.
+// theme_id: No character theme is selected here.
+// Aborts on access outside the event presenter's boundary.
+void apply_muse_character_theme(PixelAvatarFrame &, uint8_t)
+{
+    unexpected_owner(__func__);
+}
+
+// result: No WhatsApp account observation belongs to the event fixture.
+// Aborts if a layout attempts to access the real service.
+esp_err_t read_whatsapp(WhatsAppObservation &)
+{
+    unexpected_owner(__func__);
+}
+
+// No parameters. Aborts if the event presenter attempts to start a WhatsApp session.
+esp_err_t start_whatsapp()
+{
+    unexpected_owner(__func__);
+}
+
+// No parameters. Aborts if the event presenter attempts to stop a WhatsApp session.
+esp_err_t stop_whatsapp()
+{
+    unexpected_owner(__func__);
+}
+
 // Unnamed id: The layout fixture never looks up a live local notification.
 // Unnamed result: No source record is fabricated by a presentation scenario.
 // Exception: Aborts if the real local notification owner is reached.
@@ -140,7 +193,7 @@ bool process_settings_lifecycle_command()
 // Unnamed cue: Playback remains outside layout coverage, including explicit Home scenarios.
 // Unnamed status: No successful audio-owner result is synthesized.
 // Exception: Home receives an explicit optional failure; other scenarios abort.
-esp_err_t notify_codex_audio(CodexAudioCue, CodexAudioStatus &)
+esp_err_t notify_codex_audio(CodexAudioCue, CodexAudioStatus &, lunashell_audio_mix_role_t)
 {
     if (HomeFixture::observation != nullptr) { return ESP_FAIL; }
     unexpected_owner(__func__);
@@ -182,6 +235,36 @@ esp_err_t include_damage(DirtyPlan &, const DamageRect &)
 } // namespace CODY
 
 namespace LUNASHELL {
+#if CODY_TEST_VOICE_ADMISSION
+// request: The real action worker's input, captured without synthesizing or playing it.
+// request_id: Stand-in identity returned only after the complete bounded request is captured.
+// Exception: Returns invalid input or the explicit test admission.
+esp_err_t request_speech(const SpeechRequest &request, uint32_t &request_id)
+{
+    if (request.text == nullptr || request.text_bytes >= sizeof(VoiceFixture::text)) return ESP_ERR_INVALID_ARG;
+    ++VoiceFixture::request_count;
+    std::memcpy(VoiceFixture::text, request.text, request.text_bytes);
+    VoiceFixture::text[request.text_bytes] = '\0';
+    VoiceFixture::language = request.language;
+    request_id = VoiceFixture::request_count;
+    return ESP_OK;
+}
+
+// Unnamed parameters: Codex message synthesis is outside this explicit test request.
+// Exception: Aborts on an unexpected owner call.
+esp_err_t request_codex_speech(const SpeechRequest &, const SpeechEventIdentity &, uint32_t &)
+{
+    unexpected_owner(__func__);
+}
+
+// Unnamed observation: No speech playback or completion is fabricated.
+// Exception: Aborts on an unexpected owner call.
+esp_err_t DeviceSnapshotService::readSpeechObservation(SpeechObservation &) const
+{
+    unexpected_owner(__func__);
+}
+#endif
+
 // No parameters: only explicit Home fixtures admit a host-only service boundary.
 // Exception: Aborts unless a synthetic observation was deliberately installed.
 DeviceSnapshotService &DeviceSnapshotService::instance()

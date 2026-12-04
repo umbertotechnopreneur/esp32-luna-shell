@@ -1,7 +1,8 @@
 #include "CODY_wifi_list_presenter.hpp"
 #include "CODY_flat_menu_row.hpp"
+#include "CODY_status_overlay.hpp"
 #include "CODY_theme_generated.hpp"
-#include "scene_data.hpp"
+#include "CODY_typography.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -32,17 +33,14 @@ esp_err_t format_wifi_selection_caption(const char *ssid, const LUNASHELL_wifi_s
 }
 
 // network: Immutable canonical SSID and RSSI; sanitization is presentation-only.
-// control: Owner-prepared touch rectangle and availability; only its caption changes.
+// control: Owner-prepared row bounds and availability; receives its icon and caption.
 // label: Retained display buffer, distinct from the complete selected SSID.
-// signal_label: Retained display buffer for real signal strength.
-// signal: Secondary text line borrowing signal_label.
+// signal: Secondary text line borrowing an immutable description of measured strength.
+// selected: Whether the row shows a check for the access point chosen by the Wi-Fi controller.
 // Exception: Returns the original text/layout error; invalid geometry is not clipped silently.
 esp_err_t prepare_wifi_network_row(const LUNASHELL::WifiScanNetwork &network,
-    CODY2D::CapsuleControl &control, char (&label)[34], char (&signal_label)[16], CODY2D::TextLine &signal)
+    CODY2D::CapsuleControl &control, char (&label)[34], CODY2D::TextLine &signal, bool selected)
 {
-    const auto &bounds = control.bounds;
-    const auto &font = SceneData::body_font;
-    if (bounds.width < 60U || bounds.height < 25U + font.height) return ESP_ERR_INVALID_SIZE;
     char printable[33]{};
     size_t length = 0;
     while (length < sizeof(network.ssid) - 1U && network.ssid[length] != '\0') {
@@ -51,15 +49,13 @@ esp_err_t prepare_wifi_network_row(const LUNASHELL::WifiScanNetwork &network,
         ++length;
     }
     if (length == 0) std::memcpy(printable, "Hidden", sizeof("Hidden"));
-    const uint16_t left = static_cast<uint16_t>(bounds.x + 48U);
-    auto error = FlatMenuRow::prepare_label(font, printable,
-        {left, static_cast<uint16_t>(bounds.y + 1U), static_cast<uint16_t>(bounds.width - 60U), font.height},
-        control.enabled ? Theme::text_bright : Theme::text_muted, label, sizeof(label), control.caption);
+    FlatMenuRow::prepare_icon(control, selected ? CODY2D::ActionIcon::Check : CODY2D::ActionIcon::Wifi,
+        selected ? Theme::secondary_bright : Theme::secondary_default);
+    const auto error = FlatMenuRow::prepare_title(control, Typography::system(), printable, label, sizeof(label), true);
     if (error != ESP_OK) return error;
-    const int signal_length = std::snprintf(signal_label, sizeof(signal_label), "%d dBm", static_cast<int>(network.rssi));
-    if (signal_length <= 0 || static_cast<size_t>(signal_length) >= sizeof(signal_label)) return ESP_ERR_INVALID_SIZE;
-    return CODY2D::prepare_text_line(font, {signal_label, static_cast<uint16_t>(signal_length)},
-        {static_cast<int16_t>(left), static_cast<int16_t>(bounds.y + 25U)}, Theme::secondary_default, signal);
+    static constexpr const char *signal_labels[]{"Signal unknown", "Weak signal", "Fair signal", "Strong signal"};
+    const char *description = signal_labels[wifi_signal_bars(network.rssi)];
+    return FlatMenuRow::prepare_detail(control, Typography::secondary(), description, Theme::text_detail, signal);
 }
 
 } // namespace CODY

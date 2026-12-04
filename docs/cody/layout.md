@@ -1,10 +1,14 @@
+> **File name** `layout.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\layout.md`<br>
+> **Path relative to the repository root** `docs/cody/layout.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Cody screen layout
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-11-13 · **Revision:** 1.0
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-04 · **Revision:** 1.5
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -27,11 +31,12 @@ the battery and quota rings do not overlap it. QR screens retain their quiet
 zone and reveal perimeter chrome only with the existing temporary reveal.
 Its compact instructions begin at y=277; the
 optional Skip tour action and page marks keep their lower positions. The final
-page offers Replay tutorial and Continue as separate touch targets. Voice-input
+page offers Replay tutorial and a separate exit. Continue completes first-run
+setup. Back to settings returns a replay to Device & help. Voice-input
 builds describe the BOOT hold as voice input, and other builds describe Settings.
 During a pending local Wi-Fi scan or connection, a smaller animated Muse replaces
 the scan hourglass. A compact Muse is also shown during admitted Bluetooth work
-without a visible QR and observed Codex discovery, and on the Wi-Fi/Bluetooth
+without a visible QR and on the Wi-Fi/Bluetooth
 failure and Codex retry pages. Particles follow the existing character style only
 while an operation is pending; error poses have no particles. QR and pairing-code
 areas remain unobstructed. Physical legibility and touch behavior remain to be
@@ -45,15 +50,17 @@ power-off failures use the same character language. No new recovery capability
 is implied by the artwork; voice delivery failures still return on their owner timer.
 The main failure viewport is 104 x 104 at (181,130); service/voice messages use
 (181,134), with captions below y=250. Connection-choice guidance uses an 80 x 80
-viewport above its y=223 caption. Errors have no particles. The existing Sweat manga overlay and its matching
+viewport above its y=223 caption on the Codex choice screen. Wi-Fi setup and offline recovery use 192 x 192 portraits, enlarging each source pixel to a 3 x 3 block. Errors have no particles. The existing Sweat manga overlay and its matching
 sound cue are requested on entry to a failure presentation, subject to audio
 and quiet-hour policy, never on repaint.
 
 A failed local Wi-Fi attempt shows a character-led failure view even when a
 previous scan contains networks. The original list is retained; Show networks
 returns to it, while Scan for networks requests a new scan. Hidden network rows
-have neither active hit targets nor swipe paging. Password entry and QR pages
-retain their dedicated input/quiet-zone geometry.
+have neither active hit targets nor swipe paging. The password keyboard uses the
+wide middle chords for individual character keys. The compact version of the
+shared Back control sits at the left of the mode row so the middle chords remain
+available for typing. QR pages retain their dedicated quiet-zone geometry.
 
 The saved-setup Connecting/Reconnecting scene has its centered title at y=82,
 phase caption at y=130 and optional offline hint at y=158. Cody's existing
@@ -68,13 +75,18 @@ Use the central [73,393) square as a baseline. Expand into the circle only with
 local-chord admission of artwork, controls and complete hit bounds. Keep QR
 quiet zones intact. Scene content and lower actions have separate rectangles.
 
-Back occupies (10,203), 60 x 60, with one centered left chevron and no caption.
-Show it with a valid previous route. Retain the complete circular touch target
-and keep it separate from central content and primary/footer actions.
-The native style is subdued graphite with a light chevron.
+The shared navigation control occupies (10,203) for Back and (396,203) for
+Next. Both use a circular 60 x 60 touch target and a narrower vertical capsule
+with a mint-to-ice-blue fill and a centered dark chevron. Keep the full touch
+targets separate from central content and footer actions. Show Back when the
+current page admits a return and Next when it offers a forward step. Back
+remains available after the status icons fade. On QR pages the navigation
+target fits outside the quiet zone.
 
-Actions use text without a filled background or border, and retain their full
-touch bounds. Existing action icons precede their captions. Device-first pairing uses outline
+Ordinary actions use text without a filled background or border and retain
+their full touch bounds. The recovery action on **Connection failed** has a
+filled button. **Try again** opens Wi-Fi setup when the network is missing.
+Existing action icons precede their captions. Device-first pairing uses outline
 glyphs to identify the Wi-Fi, QR and Bluetooth actions. The Connections page
 uses the Options heading position, a short instruction, and two standalone
 glyphs side by side. Codex has a violet link and Wi-Fi has a mint signal icon.
@@ -87,13 +99,13 @@ no typewriter timing or character audio.
 | Control | Logical rectangle |
 | --- | --- |
 | Two action targets | (73,260,154,104) and (239,260,154,104) |
-| Saved PC management | Three standalone 36-pixel icons, with 90 x 90 touch areas at x=83/188/293, y=302 |
+| Saved PC management | Three standalone 36-pixel icons. Keep and Forget have 90 x 90 touch areas at x=83 and x=293. Pair again has a 104 x 90 area at x=181. All three start at y=302. |
 | Connections actions | 54-pixel glyphs at (148,219) and (318,219), with 140 × 158 touch areas |
 | WhatsApp setup | Text action at (93,330,280,40); opt-in experimental builds show pairing and connection state. |
 | Check relay, when configured | Text-only footer at (123,376,220,42). The latest check replaces the Connections hint at y=136. |
 | Options and category rows | Up to four rows at x=93, width 280, height 56, y=130/188/246/304. Destinations and settings use flat rows with semantic icons and separators. |
-| BOOT quick menu | Four separate icon-and-label targets arranged radially for Settings, Notifications, Counters and About |
-| Options menu | Swipe between pages; page marks show the current position |
+| BOOT quick menu | Five separate icon-and-label targets for Settings, Notifications, Counters, About and Codex. About and Codex share the bottom row. |
+| Options menu | Swipe between pages or tap the right chevron to advance. Page marks show the current position. |
 | Restart / factory reset confirmation | Cancel at (93,250,280,56), confirmation at (93,310,280,56); both use icon-and-separator rows |
 | Ordinary single action | (113,352,240,72) |
 | Numbered reply / pending-question rows | (73,256,320,60) and (73,328,320,60) |
@@ -102,11 +114,13 @@ no typewriter timing or character audio.
 The outer corners of each control fit within the circular chord at its row.
 Coverage is clipped to the rounded control; complete hit bounds remain admitted.
 
-Device-first Options uses named Tools, Preferences and Device pages with three
-page marks below the rows. Section headings use a distinctive pixel font;
+Settings opens on Preferences. The following pages are Device & help and Extras, with three
+page marks below the rows. Each page centers its title above the first row.
+The right chevron advances through those pages and is absent on Extras.
+Section headings use a distinctive pixel font;
 long destination labels are ellipsized on one line. Destinations and settings share
 flat icon-and-divider rows. Behavior and Display show the canonical setting
-value on the second line. Actions such as About, Replay intro, Synth Voice
+value on the second line. Actions such as About, Replay intro, Read aloud
 and Retry use the same rows. Restart and factory reset retain separate confirmation
 screens; their choices are admitted only after a complete released touch.
 Other known multipage views use the same page marks; the dashboard uses compact
@@ -130,21 +144,25 @@ caption remains until confirmed recovery and has no hit target. A first-boot
 music persistence failure instead shows `Boot sound settings not saved`; that
 boot stays silent. These captions do not cover a QR quiet zone or boot artwork.
 
-**Preferences > Behavior**, swipe to the third page, then **Quiet hours** controls
+Under **Preferences > Behavior**, swipe to **Alerts & voice**. **Quiet hours** controls
 the saved quiet-hours switch, start and end in local wall time. Selecting an
-endpoint opens an editor: tap the left or right half of the Hour or Minute row
-to decrement or increment that component, then select Save. Minutes have
+endpoint opens an editor. The Hour and Minute rows each show their own value
+between a minus and a plus. Tap either half of a row to change that value.
+The **Save time** row shows the complete time that will be saved. Minutes have
 one-minute precision and a window may cross midnight. While enabled, start and
 end must differ; equal saved values can be edited while disabled but cannot be
-enabled. Existing timezone and the other endpoint are preserved.
+enabled. Existing timezone and the other endpoint are preserved. The **Alarms**
+page shows the weekly allowance levels that trigger an enabled alert.
 
 Saved PC uses a link glyph above the title, an explicit PC-name-unavailable
 caption, and the canonical configured Wi-Fi name. The current link projection has no
 human-readable PC name. Printable SSIDs occupy up to two complete rows; stale,
-missing or unsupported names are explicit. Keep, Re-pair and Forget use three
-standalone icons with captions below, and Forget retains its separate confirmation.
+missing or unsupported names are explicit. **Keep**, **Pair again** and **Forget**
+use three standalone icons with captions below. The separate **Forget this PC?**
+screen explains that the Wi-Fi settings are kept before presenting **Keep** and
+**Forget**. **Forgetting PC** and **PC forgotten** distinguish work in progress
+from completed removal.
 The network label does not infer persistent storage from configured credentials.
-These layouts have been prepared in source; visual and physical acceptance remain pending.
 
 An amber heading marks a question that needs attention. The notice names the
 question and offers Open question, or Open questions when more than one is
@@ -154,9 +172,9 @@ swipe opens the page containing the third reply. Long row captions show an
 explicit ellipsis; the tap opens their complete canonical label and description,
 without sending anything. Review uses an unframed, read-only area at
 (73,191,320,134) with five 26-pixel-spaced lines at y=196..300.
-Swipe moves backward/forward; a tap in the panel advances a page and
-returns to the first page after the last. The separate `Send reply` action at
-(113,352,240,72) is the only initial reply submission action. Scrolling never
+Swipe moves between pages. A tap in the panel advances a page and returns
+to the first page after the last. The last page alone shows the separate
+`Send reply` action at (113,352,240,72). Scrolling never
 replays text audio. Orientation, source changes and hidden controls cancel
 uncompleted gestures.
 
@@ -195,11 +213,17 @@ records remain accessible without a PC. Remote unread retention belongs to the
 broker and does not inherit these local eviction or restart semantics.
 
 The list shows three flat 78-pixel rows in (73,155,320,234), with a typed icon,
-an event label and a separate source or originating-chat caption. Both text rows use
+a larger event title and a smaller source or originating-chat caption. Both text rows use
 pixel-measured `...` when they exceed their bounds. A vertical swipe moves one
 row; tapping a row requests its exact event, without guessing from its caption
 or the currently followed chat. Stale retained rows are muted and identified as
 saved; source errors remain visible, and unavailable rows cannot be opened.
+Back from a list detail restores the retained list position. Back from the
+inbox restores its opening screen and page.
+Cody appears beside the Notifications title when the list contains rows or a
+source is unavailable. When both sources confirm an empty inbox, a larger Cody
+sits in the center above **You're all caught up**. Incomplete data and action
+failures keep their status visible. There is no divider above an empty list.
 
 List selection and incoming events use one shared detail projection. It shows
 the complete admitted originating title first, then the distinct body, project,
@@ -210,8 +234,10 @@ Long origins remain complete across pages; IDs never become captions. Missing
 origin titles are explicit. Speech failures never replace the originating title.
 `Reply ready` means a reply is available, not that the task or its checks passed.
 
-Questions offer `Choose a reply`, followed by the existing numbered choices,
-complete review and explicit Send flow. Other pending notices offer `Mark as
+Questions offer `Choose a reply`. A tap on a numbered choice opens its full
+answer and explanation. **Send reply** submits the reviewed choice. Once the
+recipient confirms delivery, **Delivered to Codex** shows the selected answer
+and the original question. Other pending notices offer `Mark as
 read` in the separate action slot (113,352,240,72). Read dismissal requires the
 authenticated owner's confirmation. Back leaves a detail unread. Native PC
 permissions still require a decision on the computer; reading their notification
@@ -223,11 +249,13 @@ outcomes retain their expired, cancelled, rejected or unconfirmed captions.
 
 Optional character reactions are short cues for retained events. An eligible
 cue shows the event title above the animated character and a brief origin on a
-readable card layered over its lower edge; tapping it opens that exact event.
+readable card layered over its lower edge. **Tap Cody to read** appears just
+below the card. A single tap opens the detail for the same retained event.
 For a PC notice with an authenticated severity, Cody uses a distinct information,
 warning or critical pose and motion; a missing severity is never inferred from
-the message. The selected PC notice detail retains the animated character behind
-an opaque, readable text panel for as long as that detail is visible. Existing
+the message. The selected PC notice detail keeps the title at y=72, a 96 x 96
+animated portrait beneath it, and the first line of the opaque text panel
+at y=196. Existing
 paging, Back and explicit Mark as read controls retain their original behavior.
 The animation itself never creates or reads a notification. If another screen
 temporarily prevents a cue, the UI does not consume it merely for being
@@ -238,6 +266,8 @@ horizontally between statistics pages; swipe right from the first page to
 return to Notifications. Activity keeps its lateral Back control, followed-chat
 heading and one current activity row: the existing semantic glyph plus a short
 label, with pixel-measured `...` instead of a scrolling tool description.
+Long shell commands use the lower part of Activity and wrap across measured
+lines beneath the terminal glyph.
 Shell, Web search and Editing retain their glyphs; other observed tools use the
 shared generic tool glyph. Compaction retains its separate icon and measured
 elapsed time. An active observed tool takes precedence over progress text until
@@ -252,22 +282,17 @@ physical acceptance remain pending.
 ## Setup and QR
 
 The mascot Home does not automatically show Wi-Fi or pairing prompts. A tap
-interacts with Cody and reveals the status layer; hold BOOT to open Options and
+interacts with Cody and reveals the status layer. Press BOOT once, open Settings and
 choose **Connections** to reach the Wi-Fi and Bluetooth setup journey.
 
-From **Connections > Set up Wi-Fi** or an offline recovery entry, the same
-character-led Wi-Fi menu offers **Pair with Bluetooth** for the app download and
-pairing QR, or **Setup Wi-Fi** for the local network list. The
-list starts a scan; confirming a protected SSID opens the password keyboard.
+Both **Connections > Wi-Fi** and offline recovery open **Set up Wi-Fi**. The Bluetooth device name appears below the heading. **Use Bluetooth** opens **Bluetooth setup**. Choose a phone type for the app-download QR and tap **Back** to return. When the app is ready, tap **Next** on **Bluetooth setup** to start pairing and show its session QR. **Choose a network** starts a scan. After a network is selected, the filled footer action opens the password keyboard (**Enter password**) or the open-network confirmation (**Connect**).
 Back from the list returns to this choice, and Back from the choice returns to
-the route from which setup was opened. QR screens show only a title and the largest fitting QR tile,
-with four quiet modules and integer module scaling. A tap reveals status and
-perimeter temporarily. A right swipe returns to the actual previous screen; an owned pairing session is cancelled through its existing
-cleanup path before leaving. The setup journey has no Home icon. Status and
-lateral navigation on other pages reappear on touch or measured motion.
-The compact status uses actual clock, Wi-Fi RSSI, Bluetooth and battery observations;
-its numeric battery percentage can be suppressed by the renderer, with a settings
-control deferred. When Counter mode is off, Cody remains full-size on Home;
+the route from which setup was opened. QR screens reserve the largest fitting
+tile, with four quiet modules and integer module scaling. The left arrow sits
+outside the tile. A tap on the code reveals status and perimeter temporarily.
+The arrow or a right swipe returns to the previous screen after any owned
+pairing session finishes cancelling. Status reappears on touch or measured motion.
+The compact status shows battery fill, Wi-Fi strength and current Codex app presence. When Counter mode is off, Cody remains full-size on Home;
 when enabled, Counter mode presents its three data pages instead.
 
 The offline recovery entry uses this same menu and preserves both the Bluetooth
@@ -275,17 +300,24 @@ and local network setup paths. The dark canvas, amber offline glyph and
 background-free actions carry across the Wi-Fi setup journey.
 Both QR screens keep their white area within the square code tile.
 
+If Wi-Fi drops on the mascot Home during an active Codex connection,
+**Wi-Fi disconnected** keeps Cody at the center and offers **Choose a network**.
+This action opens the network scan directly. Back returns from the list to
+the disconnect message and then to Home. If Wi-Fi remains available,
+**Connection lost** offers **Try again** to resume the saved PC pairing.
+
 | Screen | Artwork/content |
 | --- | --- |
 | 04 | Amber offline glyph above Not connected at y=180, Previous Wi-Fi and up to two rows for the saved name, and Tap to pair at (113,352,240,72) |
-| 05 | Wi-Fi choice with Cody, Bluetooth pairing and local Wi-Fi setup actions |
+| 05 | Set up Wi-Fi, with the observed Bluetooth name below the title and a 192 x 192 Cody portrait at (137,106). Use Bluetooth and Choose a network sit below the character. The Bluetooth setup subpage asks the user to choose their phone type. |
 | 06 | Title and installation QR in a 288 x 288 tile at (89,128); swipe right to return to the guide |
 | 07 | Title and session QR in the same 288 x 288 tile while ReadyToScan; swipe right closes the owned session and returns |
 | 09 / Wi-Fi result | Mint Wi-Fi glyph for a usable connection, amber offline glyph otherwise. Title at y=200, status detail at y=248, and up to two SSID rows from y=280. Continue at (113,352,240,72). |
 | 10 / Options | Title at y=82, up to four compact rows, swipe paging, and Back to the opening route |
 | 12 / Pair Codex | Title at y=88, link glyph at (205,148,56,56), and the six-character code at y=236 when ready |
-| 14 / Waiting for PC | Same heading and glyph slot as Pair Codex, with two status lines and Later |
-| 42 / Wi-Fi offline | Amber offline glyph, title at y=180, Set up Wi-Fi at (93,272,280,58), and Later at (153,350,160,50) |
+| 14 / Waiting for PC | Cody looks to one side during discovery. The 192 x 192 portrait sits at (137,109), with the connection instructions and Later below. |
+| 15 / Connected | When the paired PC confirms the same discovery attempt, Cody turns to face the reader, smiles, raises a hand and settles. After 1.5 seconds the setup guide or normal companion view resumes. |
+| 42 / Wi-Fi offline | Title at y=67, a 192 x 192 Cody portrait at (137,73) and the instruction at y=250. The title reads Offline for an observed disconnect and Connection unavailable when the status cannot be read. Set up Wi-Fi and Later have separate touch areas. |
 
 During passive reconnect, the 72-pixel signal glyph animates above Wi-Fi
 connecting. Its lower rows light up in mint while the device waits for
@@ -404,12 +436,14 @@ into an indeterminate accent, preserving the character cue and sound admission.
 The body faces derive from the vendored OFL Telex face. Screen headings use the
 shared arcade glyph treatment. No bitmap/video playback or polling task is added.
 
-The common status layer is drawn on awake content screens, including the
-screensaver, with date at (188,20), local HH:MM at (204,34),
-Bluetooth at (155,34), Wi-Fi at (100,61), and battery at (335,61).
-The connection and battery icons sit four pixels farther from the circular edge.
-Seconds are omitted. Battery is gray
-when absent, red when low, orange midrange, green healthy, and cyan/white charging.
+Three status icons share a centered row below both perimeter arcs, within x=171..294 and y=38..60. Battery, Wi-Fi and Codex have 22 pixels of clear space between their full glyphs. The cloud terminal carries a mint check when the PC reports current Codex app presence and a minus when disconnected. Battery status uses muted blue-gray, coral, apricot and mint, with a bolt while charging. The active screensaver shows the local weekday, day and full month below the globe, then the local 24-hour time on a separate line. An unavailable clock suppresses the digits.
+
+The battery icon and perimeter reflect the current charge around the 50%
+milestone. From 20% down, eligible data pages keep their place and show a
+compact Cody with the observed level and a request to plug in. On Home, the
+large Cody takes the same tired expression. Starting measured charging shows
+a brief smile. The power message has no touch target.
+
 Flash row masks and canonical projections require no LVGL or hardware reads.
 Touch and valid measured IMU movement reveal the layer; inactivity starts its fade.
 The original boot animation and blank standby remain unchanged.
@@ -431,12 +465,15 @@ free-space rows. Its SD probe failure is UNCONFIRMED without a card-detect pin.
 
 ## Reset countdown
 
-The reset screen opens first from Options > Codex stats. Four large split
+The counter titled **Weekly limit reset** shows when the weekly allowance renews. Four large split
 tiles show days, hours, minutes and seconds. A tile that changes
 folds its old upper half toward the hinge for 100 ms, then unfolds its new
-lower half for 100 ms, matching the timing of the Windows widget. The reset
-date in monospace alternates between UTC and the configured local offset.
-The remaining percentage sits below it. Awake informational and action pages
+lower half for 100 ms. The date sits
+below the tiles in the smaller system face and shows a short month, local time
+and its UTC offset. UTC and the configured local offset alternate when both
+are available. The percentage below shows `0% left - limit reached` only for a
+measured, current zero. A passed reset shows that Cody is waiting for the new
+limit. Awake informational and action pages
 share the outer gradient perimeter when the weekly sample is valid. An inner
 battery ring uses a green-to-yellow fill over a graphite track while a valid
 charge reading is available. A one-pixel radial gap separates the rings, and
@@ -455,12 +492,20 @@ window requires a fresh reset observation before showing a new countdown.
 
 ## Codex statistics
 
-The two graphite lateral chevrons reuse the Settings targets at (10,203) and
-(396,203). They move among enabled dashboard pages and fade after ten seconds
-without touch. Touch or a shake restores them. About is also available from
-Options > Device. It traverses System, Memory and Firmware, then VibeWare and
-the repository QR. Back from System returns to the opening page; a tap on the
-terminal QR returns to VibeWare. The QR uses integer
+Swipe between enabled statistics pages. The open page and the selected history
+range remain in place if data expires. Each page then shows its stale or
+unavailable state. In **BOOT → Counters**, the right
+chevron advances through the available pages and disappears on the last one.
+Double-tap the content of a Counter page to pin it. A mint pin beside the status
+icons marks the saved page. The brief confirmation explains that a second
+double tap unpins it. On the pinned page, ordinary swipes leave the page in
+place. The arrows and BOOT still work. When Counter mode is active, the saved
+page also opens on startup. Opening Counters from BOOT restores that page.
+The persistent left chevron returns
+to the source of a drill-down, including the Codex browser. About is also available from
+Settings > Device & help. It traverses System, Memory and Firmware, then VibeWare and
+the **Cody on GitHub** QR. Back from System returns to the opening page. A tap on the
+QR briefly reveals its controls. Swipe right to return to VibeWare. The QR uses integer
 modules with a four-module quiet zone. A shake returns
 to the first enabled statistics screen. Rasterization and touch share the
 current logical rotation.
@@ -496,7 +541,10 @@ account counter, preferring lifetime tokens to a daily bucket. Provider lag
 can shift when these changes are observed. The grid appears only when the
 selected range contains a real point. In other cases a clock glyph and the
 collection, stale or missing state occupy the plot area. Context measurements
-are separate from the account series.
+are separate from the account series. On **Context**, the bar represents the
+occupied share of the chat window, matching the Home arc. Remaining tokens
+are the main value. **Used** and **Capacity** report the current window, with
+**Chat total** shown independently when its cumulative counter is current.
 
 ## System information
 
@@ -509,7 +557,7 @@ observed uptime, and used/total values for internal RAM and PSRAM. The values
 come from the canonical diagnostics observation; unavailable or stale
 measurements retain their reported state.
 
-Memory separates INTERNAL RAM and PSRAM. Each block shows used/total in KiB,
+Memory separates Internal RAM and PSRAM. Each block shows used/total in KiB,
 then a bar segmented into occupied, largest free block and remaining free
 space. Free and largest-free captions retain exact measured heap values.
 The totals describe allocatable heaps, not physical RAM or attribution to
@@ -527,12 +575,12 @@ to VibeWare.
 
 ## Optional screensaver
 
-Options > Behavior, on the second swipe page, contains the Screensaver setting, initially
-Off, and a row opening Synth Voice. Availability of speech controls depends on
-the selected firmware feature; see [navigation](navigation.md#dashboard-and-options).
-After
-fifteen idle seconds on an unobstructed dashboard or after the Home waking
-animation, a softly colored globe fills the otherwise black display. The shared
+**Preferences > Behavior > Wake & idle** contains the Screensaver setting, initially
+Off. **Alerts & voice > Read aloud** groups the speech controls. Voice availability depends on
+the selected firmware feature. [Settings navigation](navigation.md#dashboard-and-options)
+
+After fifteen idle seconds on an unobstructed dashboard or after the Home waking
+animation, a 256-pixel globe sits above the centered local date and time on the black display. The shared
 status layer appears temporarily on touch or measured motion. The globe is
 rendered into a small grid and enlarged by repeating cells, without a per-pixel
 interpolation pass. It pulses from 50% to 100% of
@@ -544,12 +592,15 @@ The first touch is consumed to restore the retained surface. Shake returns
 to the first enabled statistics page when the separate shake standby/wake
 option is off. When enabled, that option instead toggles standby; its default
 for an absent preference is off. Pairing, the project QR, options, voice,
-Codex questions and battery notices preempt the screensaver. Dimming and standby
+Codex questions, battery notices and connection loss on the mascot Home preempt
+the screensaver. Dimming and standby
 remain owned by the existing power policy.
 The later Settings page is expected to expose on/off, brightness and the idle
 delay; brightness and delay controls are not implemented here.
 
 ## Voice recording
+
+Confirmed dictation uses the same character slot with a heart, the delivery outcome and the frozen destination chat title. A PC rejection keeps its original cause.
 
 The native recording route uses centered captions and explicit Send and Cancel
 controls. The display shows the confirmed destination title above the animation
@@ -597,3 +648,7 @@ and action bounds.
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `layout.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\layout.md`<br>
+> **Path relative to the repository root** `docs/cody/layout.md`

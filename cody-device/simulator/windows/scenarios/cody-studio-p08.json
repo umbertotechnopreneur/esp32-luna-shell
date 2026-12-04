@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "p08-behavior-more-default",
-  "title": "P08 Behavior - more - synthetic controlled sample",
+  "title": "P08 Wake & idle - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

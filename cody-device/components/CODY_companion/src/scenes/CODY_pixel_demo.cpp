@@ -140,8 +140,9 @@ esp_err_t set_pixel_demo_viewport(PixelDemoView &view, LogicalRect viewport)
 // view: Display-owned state and two borrowed indexed frames.
 // active_us: Existing awake clock, excluding standby.
 // content: Mascot-only scene callback and its centered draw bounds.
+// activity: Current Home work pose admitted by the display owner, or standalone showcase.
 // Exception: Rejects a negative or reversed clock.
-esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content)
+esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content, PixelDemoActivity activity)
 {
     if (active_us < 0 || (view.visible && active_us < view.observed_active_us)) {
         ESP_LOGE(kTag, "Mascot clock rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_ARG));
@@ -159,7 +160,16 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
     if (view.manual) {
         uint32_t pose_ms = static_cast<uint32_t>(std::min<uint64_t>(view.manual_elapsed_us / 1000U, UINT32_MAX));
         if (view.manual_pose == PixelAvatarPose::Sleep) pose_ms = std::min(pose_ms, uint32_t{1020});
-        pose = {view.manual_pose, pose_ms, view.manual_working, view.manual_symbol};
+        const auto emotion = activity == PixelDemoActivity::ConnectionLost ? MuseEmotion::Sadness : MuseEmotion::None;
+        pose = {view.manual_pose, pose_ms, view.manual_working, view.manual_symbol, emotion};
+    } else if (activity != PixelDemoActivity::Showcase && view.elapsed_us >= kPixelDemoWakingUs) {
+        const auto pose_ms = static_cast<uint32_t>(view.elapsed_us / 1000U);
+        if (activity == PixelDemoActivity::Thinking || activity == PixelDemoActivity::Typing) {
+            pose = {PixelAvatarPose::Thinking, pose_ms, activity == PixelDemoActivity::Typing, MuseSymbol::None};
+        } else if (pose.pose == PixelAvatarPose::Thinking || pose.working) {
+            // The artistic showcase must not pose as live work on ordinary Home.
+            pose = {PixelAvatarPose::Idle, pose_ms, false, MuseSymbol::None};
+        }
     }
     uint32_t reaction_ms = kPixelAvatarReactionMs;
     if (view.reaction_active) {

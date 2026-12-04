@@ -8,7 +8,7 @@ from ccp_presence import AppState
 
 
 # activity: Existing native hook owner; no additional journal reads or synthetic events.
-# presence: Existing native MCP transport lease owner, independent of widget lifetime.
+# presence: Existing native MCP transport lease owner.
 # pc_id: Retained PC identity used when the native client has no followed chat.
 # connected: None for service status; explicit authenticated pairing/liveness for a device.
 def current_source(activity: Any, presence: Any, pc_id: str, connected: bool | None = None) -> dict[str, Any]:

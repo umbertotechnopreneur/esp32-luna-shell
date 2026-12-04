@@ -108,11 +108,15 @@ void observe_pixel_demo_motion(PixelDemoView &view, const PixelDemoMotion &sampl
 // Invalid square bounds leave the current viewport unchanged.
 esp_err_t set_pixel_demo_viewport(PixelDemoView &view, LogicalRect viewport);
 
+enum class PixelDemoActivity : uint8_t { Showcase, Idle, Thinking, Typing, ConnectionLost };
+
 // view: Display-owned state and two indexed frames.
 // active_us: Existing awake clock, excluding standby.
 // content: Mascot-only scene callback and its centered draw bounds.
+// activity: Owner-admitted Home animation or the independent showcase for other callers.
 // Exception: Rejects a negative or reversed clock.
-esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content);
+esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content,
+    PixelDemoActivity activity = PixelDemoActivity::Showcase);
 
 // view: Fully retired mascot frame whose grid becomes the damage baseline.
 void retire_pixel_demo(PixelDemoView &view);

@@ -45,6 +45,7 @@ constexpr char kShakeKey[] = "cody_shake";
 constexpr char kSoundsKey[] = "cody_sounds";
 constexpr char kScreensaverKey[] = "cody_saver";
 constexpr char kCounterModeKey[] = "cody_counter";
+constexpr char kCounterPinKey[] = "cody_ctr_pin";
 constexpr char kWeeklyAlarmKey[] = "cody_walarm";
 constexpr char kIdlePolicyKey[] = "cody_idle";
 constexpr char kEventCodyKey[] = "cody_evtmuse";
@@ -582,6 +583,38 @@ esp_err_t persist_counter_mode(uint32_t value)
     return error != ESP_OK ? error : publication_error;
 }
 
+// pin: Exact persisted page identity, or None if the user removed the pin.
+// Exception: Creates only an absent key and preserves original storage failures.
+esp_err_t load_counter_pin(LUNASHELL::CodyCounterPin &pin)
+{
+    uint32_t value = 0;
+    auto error = LUNASHELL::UserSettingsService::instance().getUInt32(kCounterPinKey, &value);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGI(kTag, "First boot: key '%s' absent; persisting default=0", kCounterPinKey);
+        error = save_preference_uint32(kCounterPinKey, 0);
+    }
+    if (error != ESP_OK) return error;
+    if (value > static_cast<uint32_t>(LUNASHELL::CodyCounterPin::Model)) return ESP_ERR_INVALID_ARG;
+    pin = static_cast<LUNASHELL::CodyCounterPin>(value);
+    return ESP_OK;
+}
+
+// value: Validated persistent identity of the Counter page selected by the user.
+// Exception: Returns the original snapshot, storage or publication error.
+esp_err_t persist_counter_pin(uint32_t value)
+{
+    std::lock_guard<std::mutex> guard(s_preferences_mutex);
+    LUNASHELL::CodyOptionsObservation observed{};
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    const auto read_error = snapshots.readCodyOptionsObservation(observed);
+    if (read_error != ESP_OK) return read_error;
+    const auto error = save_preference_uint32(kCounterPinKey, value);
+    if (error != ESP_OK) return error;
+    observed.preferences.counter_pin = static_cast<LUNASHELL::CodyCounterPin>(value);
+    observed.preferences.counter_pin_error = ESP_OK;
+    return snapshots.reportCodyPreferences(observed.preferences);
+}
+
 // value: Explicit zero/one weekly usage alarm choice.
 // Exception: Returns the original snapshot, storage or publication error.
 esp_err_t persist_weekly_alarm(uint32_t value)
@@ -720,6 +753,9 @@ static esp_err_t load_companion_preferences_locked()
     preferences.counter_mode_error = storage_error == ESP_OK
         ? load_switch(kCounterModeKey, true, preferences.counter_mode_enabled) : storage_error;
     preferences.counter_mode_valid = preferences.counter_mode_error == ESP_OK;
+    preferences.counter_pin_error = storage_error == ESP_OK ? load_counter_pin(preferences.counter_pin) : storage_error;
+    if (preferences.counter_pin_error != ESP_OK)
+        ESP_LOGW(kTag, "Optional Counter pin unavailable (%s)", esp_err_to_name(preferences.counter_pin_error));
     preferences.weekly_alarm_error = storage_error == ESP_OK
         ? load_switch(kWeeklyAlarmKey, false, preferences.weekly_alarm_enabled) : storage_error;
     preferences.weekly_alarm_valid = preferences.weekly_alarm_error == ESP_OK;
@@ -992,6 +1028,10 @@ esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value)
     if (preference == PreferenceId::CounterMode) {
         if (value > 1U) return ESP_ERR_INVALID_ARG;
         return persist_counter_mode(value);
+    }
+    if (preference == PreferenceId::CounterPin) {
+        if (value > static_cast<uint32_t>(LUNASHELL::CodyCounterPin::Model)) return ESP_ERR_INVALID_ARG;
+        return persist_counter_pin(value);
     }
     if (preference == PreferenceId::WeeklyAlarm) {
         if (value > 1U) return ESP_ERR_INVALID_ARG;

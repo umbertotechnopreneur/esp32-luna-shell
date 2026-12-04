@@ -1,3 +1,7 @@
+> **File name** `AGENTS.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\AGENTS.md`<br>
+> **Path relative to the repository or workspace root (E:\Cody\esp32-luna-shell)** `AGENTS.md`
+
 # Repository working agreements
 
 ## Virtual machines, test runs, and bulk reads
@@ -67,14 +71,16 @@ Before layout changes read the [display geometry](docs/bsp/boards/waveshare-esp3
 Treat their geometry, routes and interaction behavior as contracts.
 
 - Product pages have title/subtitle. QR pages prioritize a title and the largest
-  readable code with quiet zone; tapping returns without submitting an action.
+  readable code with quiet zone. Keep Back outside the code. Tapping the code
+  reveals the status layer.
   Respect pairing cleanup.
 - Home uses an icon-only filled house on dark orange, with no Home in Wi-Fi or
   Bluetooth setup, Tools, Preferences or Device options. Back/Next use lateral chevrons; Back
   stays visually left and separate from content and footer actions. Fade chrome
-  on inactivity and reveal it on touch or valid IMU motion. Hidden controls have
-  no hit targets; status uses real date/time, Wi-Fi strength, Bluetooth and
-  battery with semantic colors.
+  on inactivity and reveal it on touch or valid IMU motion. Keep an admitted
+  Back visible in the left chord with a pastel gradient and dark chevron. Hidden controls have
+  no hit targets; status centers battery, Wi-Fi and Codex below the perimeter arcs.
+  The active screensaver shows the local date and time below its globe.
 - Preserve Cody Home's character, status, panel order, tap/shake navigation,
   long-text scrolling, Setup, remote-question and Luna routes. Home has no Back.
   The finite @CCP footer completes three passes per display-owner lifetime and
@@ -84,7 +90,8 @@ Treat their geometry, routes and interaction behavior as contracts.
   remaining space without addresses. Back goes through overview; authenticated
   Normal restores the retained route. Keep build mode and facial channels out
   of UI/storage while retaining internal animation channels.
-- Actions have no filled cards, gradients or borders. Preserve existing icons
+- Ordinary content actions have no filled cards, gradients or borders. Give the
+  primary retry on the Codex connection error a visible button fill. Preserve existing icons
   before their text and complete hit targets; ask the owner before introducing
   a new text-action icon. Questions show at most two numbered, single-line,
   full-width rows, with scrolling and complete review before Send.
@@ -165,3 +172,7 @@ Treat their geometry, routes and interaction behavior as contracts.
   preserve dates/evidence and label security separately. Keep the [pairing
   quickstart](docs/cody/cody-ccp-pairing-quickstart-a5-v1.pdf) at four A5
   instructional pages without appendices.
+
+> **File name** `AGENTS.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\AGENTS.md`<br>
+> **Path relative to the repository or workspace root (E:\Cody\esp32-luna-shell)** `AGENTS.md`

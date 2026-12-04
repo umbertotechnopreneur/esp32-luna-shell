@@ -1,28 +1,30 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\README.md`<br>
+> **Path relative to the repository root** `docs/cody/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Cody Companion
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-11-12 · **Revision:** 1.0
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-03 · **Revision:** 1.1
 
 Cody is a little companion for your desk and your work with Codex. It brings a playful face, useful updates and a touch of VibeWare to a round screen.
 
-## Start here
+## Use Cody
 
-- [Getting around Cody](navigation.md): setup, controls, questions and recovery.
-- [Meet Cody](behavior.md): personality, movement and sound.
-- [Cody's expressions](personality-icons.md): how visual cues help Cody communicate.
-- [Behind the experience](runtime.md): what is in the source, what is planned and where to find the code.
-- [Screen layout](layout.md), [design system](design-system.md) and [screen catalog](screen-catalog.md): design contracts and screen identities for contributors.
-- [Studio native atlas standard](native-atlas-standard.md): screen layout, evidence and reusable annotation films.
-- [Printable annotation films](annotation-overlays.md): the Treeview, Table and Text standards for document-aligned, mirrored films, generated on request.
+- [Set up Cody, open the menu or answer a question](navigation.md)
+- [Meet Cody and learn its reactions](behavior.md)
+- [Recognize expressions and symbols](personality-icons.md)
 
-Prefer pictures? Explore the [navigation atlas](cody-navigation-atlas-v1.pdf), [connection atlas](cody-ccp-connection-atlas-v1.pdf), [pairing quickstart](cody-ccp-pairing-quickstart-a5-v1.pdf), [planning atlas](cody-planning-atlas-v1.pdf) and [navigation map](device-navigation-map-a4.pdf). The Italian strategy documents are historical, not proof of current features.
+## Develop for Cody
 
-Cody is an evolving project. Source-level features can depend on the hardware, build and connection, and may still need real-device verification. Current work and outstanding checks live in [TODO.md](../../TODO.md); longer-term ideas live in [planned-todo.md](../../planned-todo.md).
-
-Document creation dates use the earliest available Git history for each file. Revision 1.0 marks this consolidated editorial edition, rather than a count of earlier Git changes.
+- [Open the desktop simulator and see the firmware UI](../../cody-device/simulator/windows/README.md)
+- [Design system](design-system.md) and [round-screen layout](layout.md)
+- [Screen catalog and stable IDs](screen-catalog.md)
+- [Native atlas standard](native-atlas-standard.md) and [printable annotation films](annotation-overlays.md)
+- [Runtime and connections](runtime.md), [open work](../../TODO.md) and [deferred work](../../planned-todo.md)
 
 Cody Companion is an independent project, not affiliated with or endorsed by Espressif or Waveshare. Third-party names and marks belong to their owners; see [notices](../../THIRD_PARTY_NOTICES.md).
 
@@ -33,3 +35,7 @@ Made with curiosity, personality and a love of technology. Discover the [VibeWar
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\README.md`<br>
+> **Path relative to the repository root** `docs/cody/README.md`

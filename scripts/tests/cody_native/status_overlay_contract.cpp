@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace LUNASHELL {
@@ -168,21 +169,40 @@ int check_status_overlay_contract()
         "boot sound settings caption uses supported glyphs and fits");
     auto observation = measured_observation();
     CODY::StatusOverlay overlay;
-    require(CODY::prepare_status_overlay(observation, overlay) == ESP_OK,
+    require(CODY::prepare_status_overlay(observation, overlay, true) == ESP_OK,
         "current status formatting succeeds");
-    require(std::strcmp(overlay.time, "09:07") == 0 &&
-        std::strcmp(overlay.date, "MON 05 OCT 2026") == 0,
-        "local clock uses HH:MM while retaining the complete English date");
+    const auto pixels = render(overlay, 0, 255);
+    std::vector<std::pair<int, int>> icon_spans;
+    for (int x = 0; x < kCanvas; ++x) {
+        for (int y = CODY::kStatusOverlayBounds.top; y < CODY::kStatusOverlayBounds.bottom; ++y) {
+            if (pixels[y * kCanvas + x] == 0) continue;
+            if (icon_spans.empty() || icon_spans.back().second != x) icon_spans.emplace_back(x, x);
+            icon_spans.back().second = x + 1;
+            break;
+        }
+    }
+    require(icon_spans == std::vector<std::pair<int, int>>{{171, 199}, {221, 245}, {267, 295}},
+        "battery, Wi-Fi and Codex center on the round display with equal spaces");
+    auto bluetooth_changed = observation;
+    bluetooth_changed.ble = {};
+    CODY::StatusOverlay without_bluetooth;
+    require(CODY::prepare_status_overlay(bluetooth_changed, without_bluetooth, true) == ESP_OK &&
+        CODY::status_overlay_equal(overlay, without_bluetooth) && pixels == render(without_bluetooth, 0, 255),
+        "a Bluetooth-only change leaves the toolbar presentation and pixels identical");
+    CODY::StatusOverlay disconnected;
+    require(CODY::prepare_status_overlay(observation, disconnected, false) == ESP_OK &&
+        !CODY::status_overlay_equal(overlay, disconnected) && render(overlay, 0, 255) != render(disconnected, 0, 255),
+        "Codex disconnect changes the terminal badge independently of Wi-Fi");
     require(overlay.wifi_bars == 3 && overlay.wifi_tone == CODY::StatusTone::Ready,
         "strong measured RSSI renders three arcs");
     auto signal = observation;
     CODY::StatusOverlay medium_signal;
     signal.wifi.rssi = -65;
-    require(CODY::prepare_status_overlay(signal, medium_signal) == ESP_OK && medium_signal.wifi_bars == 2 &&
+    require(CODY::prepare_status_overlay(signal, medium_signal, true) == ESP_OK && medium_signal.wifi_bars == 2 &&
         !CODY::status_overlay_equal(overlay, medium_signal), "medium RSSI changes the retired status presentation");
     CODY::StatusOverlay weak_signal;
     signal.wifi.rssi = -85;
-    require(CODY::prepare_status_overlay(signal, weak_signal) == ESP_OK && weak_signal.wifi_bars == 1 &&
+    require(CODY::prepare_status_overlay(signal, weak_signal, true) == ESP_OK && weak_signal.wifi_bars == 1 &&
         weak_signal.wifi_tone == CODY::StatusTone::Warning, "weak RSSI renders one warning arc");
     CODY::StatusOverlay offline;
     signal.wifi.connected = false;
@@ -190,49 +210,48 @@ int check_status_overlay_contract()
     signal.wifi.last_error = ESP_FAIL;
     signal.wifi.data_valid = false;
     signal.wifi.last_attempt_at_us = 1000000;
-    require(CODY::prepare_status_overlay(signal, offline) == ESP_OK && offline.wifi_bars == 0 &&
+    require(CODY::prepare_status_overlay(signal, offline, true) == ESP_OK && offline.wifi_bars == 0 &&
         offline.wifi_tone == CODY::StatusTone::Missing, "confirmed offline remains red despite reconnect error");
     render(offline, 0, 255);
     compact_tile_parity(offline, render(offline, 0, 128));
     signal.wifi.last_attempt_at_us = 0;
     CODY::StatusOverlay unobserved_offline;
-    require(CODY::prepare_status_overlay(signal, unobserved_offline) == ESP_OK &&
+    require(CODY::prepare_status_overlay(signal, unobserved_offline, true) == ESP_OK &&
         unobserved_offline.wifi_bars == 0 && unobserved_offline.wifi_tone == CODY::StatusTone::Fault,
         "an offline state without an observed attempt retains its error tone");
     signal.wifi.last_attempt_at_us = 1000000;
     signal.wifi.data_stale = true;
     CODY::StatusOverlay stale_offline;
-    require(CODY::prepare_status_overlay(signal, stale_offline) == ESP_OK &&
+    require(CODY::prepare_status_overlay(signal, stale_offline, true) == ESP_OK &&
         stale_offline.wifi_bars == 0 && stale_offline.wifi_tone == CODY::StatusTone::Warning,
         "stale offline evidence keeps its stale tone");
     signal = observation;
     signal.wifi.rssi_valid = false;
     CODY::StatusOverlay unknown_signal;
-    require(CODY::prepare_status_overlay(signal, unknown_signal) == ESP_OK && unknown_signal.wifi_bars == 0,
+    require(CODY::prepare_status_overlay(signal, unknown_signal, true) == ESP_OK && unknown_signal.wifi_bars == 0,
         "missing signal measurement never fabricates full bars");
     require(render(overlay, 0, 255) != render(medium_signal, 0, 255) &&
         render(medium_signal, 0, 255) != render(weak_signal, 0, 255),
         "three measured levels have distinct actual rasters");
     observation.clock.local_second = 59;
     CODY::StatusOverlay second_changed;
-    require(CODY::prepare_status_overlay(observation, second_changed) == ESP_OK &&
+    require(CODY::prepare_status_overlay(observation, second_changed, true) == ESP_OK &&
         CODY::status_overlay_equal(overlay, second_changed),
         "seconds alone do not redraw the visible clock");
     observation.clock.local_minute += 1;
     CODY::StatusOverlay minute_changed;
-    require(CODY::prepare_status_overlay(observation, minute_changed) == ESP_OK &&
-        !CODY::status_overlay_equal(overlay, minute_changed),
-        "a changed local minute invalidates the clock");
+    require(CODY::prepare_status_overlay(observation, minute_changed, true) == ESP_OK &&
+        CODY::status_overlay_equal(overlay, minute_changed),
+        "calendar changes do not invalidate the icon-only status row");
 
-    render(overlay, 0, 255);
     render(overlay, 0xFFFF, 255);
     render(overlay, 0, 0);
     compact_tile_parity(overlay, render(overlay, 0, 128));
 
     observation.battery.battery_present = false;
     CODY::StatusOverlay absent;
-    require(CODY::prepare_status_overlay(observation, absent) == ESP_OK &&
-        !absent.battery_percent_valid && absent.battery[0] == '\0' &&
+    require(CODY::prepare_status_overlay(observation, absent, true) == ESP_OK &&
+        !absent.battery_percent_valid &&
         absent.battery_tone == CODY::StatusTone::Muted,
         "absent battery stays gray and never presents a numeric percentage");
     render(absent, 0, 255);
@@ -241,7 +260,7 @@ int check_status_overlay_contract()
     observation.battery.usb_present = true;
     std::strcpy(observation.battery.power_state, "charging");
     CODY::StatusOverlay charging;
-    require(CODY::prepare_status_overlay(observation, charging) == ESP_OK &&
+    require(CODY::prepare_status_overlay(observation, charging, true) == ESP_OK &&
         charging.battery_charging && charging.battery_tone == CODY::StatusTone::Active,
         "charging retains the cyan semantic battery and independent white bolt");
     render(charging, 0, 255);
@@ -251,19 +270,18 @@ int check_status_overlay_contract()
     observation.wifi.data_stale = true;
     observation.ble.data_stale = true;
     CODY::StatusOverlay stale;
-    require(CODY::prepare_status_overlay(observation, stale) == ESP_OK &&
-        std::strcmp(stale.time, "STALE") == 0 && std::strcmp(stale.battery, "STALE") == 0 &&
+    require(CODY::prepare_status_overlay(observation, stale, true) == ESP_OK &&
+        stale.battery_tone == CODY::StatusTone::Warning &&
         !stale.battery_percent_valid && stale.wifi_tone == CODY::StatusTone::Warning &&
-        stale.wifi_bars == 0 && stale.bluetooth_tone == CODY::StatusTone::Warning &&
-        !stale.bluetooth_active,
-        "stale samples do not masquerade as current clock, charge, signal or Bluetooth activity");
+        stale.wifi_bars == 0,
+        "stale samples do not produce a current charge level or signal");
     render(stale, 0, 255);
 
     observation = {};
     CODY::StatusOverlay unavailable;
-    require(CODY::prepare_status_overlay(observation, unavailable) == ESP_OK &&
-        std::strcmp(unavailable.time, "UNAVAILABLE") == 0,
-        "missing clock keeps an explicit unavailable label");
+    require(CODY::prepare_status_overlay(observation, unavailable, true) == ESP_OK &&
+        !unavailable.battery_percent_valid && unavailable.wifi_bars == 0,
+        "missing hardware has no fabricated battery or signal level");
     render(unavailable, 0, 255);
     return failures;
 }

@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "w02-dashboard-reset-default",
-  "title": "W02 Reset countdown - synthetic controlled sample",
+  "title": "W02 Weekly limit reset - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

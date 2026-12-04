@@ -1,10 +1,14 @@
+> **File name** `screen-catalog.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\screen-catalog.md`<br>
+> **Path relative to the repository root** `docs/cody/screen-catalog.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Cody screen catalog
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-11-10 · **Updated:** 2026-11-16 · **Revision:** 1.3
+**Author:** Umberto Giacobbi · **Created:** 2026-11-10 · **Updated:** 2026-12-04 · **Revision:** 1.6
 
 This is the `CODY-NEXT-00` source inventory of current screens and maintained
 references. It is not a second application or a claim that every illustrated
@@ -55,7 +59,7 @@ identify the owning journey; exact current controls remain in navigation.md.
 | atlas-v1:01-03 / character-boot | Original character introduction | AT; retained character/rig sources | Boot concept -> Home | Retained, replaced by VibeWare/Muse; E |
 | atlas-v1:04 / welcome | Welcome / Not connected | ON + SC; Wi-Fi/pairing | Setup state -> network setup | Active; S |
 | atlas-v1:05 / wifi-guide | Wi-Fi setup | ON + SC; provisioning | Not connected/Connections -> character-led choice of Bluetooth guide or local network list; Back to caller | Active; S |
-| atlas-v1:06 / install-app | App download QR | ON + SC; installation QR | Guide -> app QR; tap returns to guide | Active; S |
+| atlas-v1:06 / install-app | App download QR | ON + SC; installation QR | Guide -> app QR; tap to reveal controls, swipe right to return to the guide | Active; S |
 | atlas-v1:06-bis / provisioning-preparation | Provisioning preparation | ON; current state of 07 | Start -> ready QR or error | Retained alias, not another route; S |
 | atlas-v1:07 / provision | Scan to pair / Connecting | ON + SC; BLE session | Start provisioning -> result; Cancel waits for cleanup | Active; S |
 | atlas-v1:08 / provisioning-error | Pairing failed | ON + SC; provisioning error | Failed stage -> Retry/cancel through owner | Active; S |
@@ -82,9 +86,9 @@ identify the owning journey; exact current controls remain in navigation.md.
 | atlas-v1:29 / voice-delivery | Sending / delivery result | UI + DV; voice transport | End capture -> receipt/failure/unconfirmed -> retained caller | Included in Cody wake-word variant; physical validation pending; S |
 | atlas-v1:30 / transcript-review | Review transcript | AT | Proposed transcription -> review | Retained design only; E |
 | atlas-v1:31 / reply-delivered | Reply sent | ON + SC; recipient acknowledgement | Confirmed recipient -> Done/caller | Active when confirmed; S |
-| atlas-v1:32 / link-lost | Link unavailable | ON + SC; link health | Lost link -> recovery; question identity retained | Active/conditional; S |
-| atlas-v1:33 / battery-low | Battery low | DV; battery alerts | Eligible awake dashboard -> retained page | Active notice; S; old expressive art E |
-| atlas-v1:34 / charging | Charging / Fully charged | DV; battery alerts | Measured transition -> retained page | Active notice; S; old expressive art E |
+| atlas-v1:32 / link-lost | Wi-Fi disconnected / Connection lost | ON + SC; current Wi-Fi and saved PC link | Home -> direct network scan or saved PC retry; Back restores Home | Active/conditional; S |
+| atlas-v1:33 / battery-low | Battery level / Please plug me in | DV; battery alerts | Current low threshold -> tired Cody on eligible Home, Counters or dashboard page | Active notice; S |
+| atlas-v1:34 / charging | Thanks! Recharging. | DV; measured charging edge | Charging starts -> smiling Cody on eligible Home, Counters or dashboard page | Active notice; S |
 | atlas-v1:35A-35B / sleep-wake | Sleep / Wake | UI; platform power owner | Power intent -> retained route on wake | Source lifecycle S; old pose illustrations E |
 | atlas-v1:36 / settings | Settings | ON + SC; settings | Options -> caller | Active settings subpages; S |
 | atlas-v1:37 / rig | Rig preview | Retained rig/Studio sources, AT | Development preview -> caller | Retained, excluded from lightweight firmware; S/E |
@@ -99,15 +103,18 @@ identify the owning journey; exact current controls remain in navigation.md.
 | Stable key | Source/identity | Entry and return / data | Availability |
 | --- | --- | --- | --- |
 | next-v1:16 / muse-home | MU; UI `Layer::Mascot` | VibeWare or Home -> BOOT tap for menu; BOOT hold follows the voice-input build profile; touch reaction | Active source; two-page swipe navigation remains phase 09 |
-| next-v1:10 / tools | ON `OptionsPage::Menu` is reusable source | Proposed top-level peer of Muse Home | Planned exposure; current Tools is inside Options |
+| next-v1:10 / tools | ON `OptionsPage::Menu` is reusable source | Proposed top-level peer of Muse Home | Planned exposure; the current Settings menu opens on Preferences |
 | ui-v1:branding | `VIBEWARE_boot_animation.c`, `assets/branding/VibeWare` | Cold boot/software restart -> Muse | Active source |
 | ui-v1:birth | UI `advance_birth_intro`, original Muse renderer and settings owner | First-boot birth introduction -> mascot/setup; host direct sample preserves the original renderer | Active source; boot-only entry requires explicit preparation |
+| ui-v1:boot-menu | UI `Layer::BootMenu` and `CODY_boot_menu.hpp` | A short BOOT press opens Settings, Notifications, Counters, About and Codex. Back returns to the caller. | Active source |
+| ui-v1:third-party | UI `Layer::ThirdParty` and `CODY_third_party_view.hpp` | Settings > Extras > Third party lists the compiled component notices. Back returns to Extras. | Active source |
+| ui-v1:model-prices | UI `Layer::Prices` and `CODY_prices_view.cpp` | Settings > Extras > Model prices opens the catalog. Back from its list returns to Extras. | Active source. The native Studio sample covers the unavailable price service. |
 | ui-v1:welcome-connect | ON `FirstRunIntro::Connect` on `Route::Hello04` | First-run welcome -> connection choice; prepared on the display owner | Active source; host static inspection does not complete first-run setup |
 | ui-v1:wifi-networks, wifi-scan-unavailable | ON `LocalWifiPage::Networks`, scan result | Wi-Fi setup -> network list or unavailable scan; Back returns to setup | Active source; synthetic host network observations are labelled in the simulator |
 | ui-v1:wifi-password, wifi-open-confirm, wifi-connecting, wifi-connection-error | ON `LocalWifiPage::Password/ConfirmOpen/Connecting` and its failure observation | The selected scanned AP, credential entry and connect result retain separate owner context | Active source; host fixtures never scan a real network, submit credentials or claim connection success |
 | ui-v1:bluetooth-instructions | ON `Route::Invitation05` with the Bluetooth-instructions context | Wi-Fi choice -> Bluetooth instructions -> app QR or provisioning; Back returns to the Wi-Fi choice | Active source; distinct from the Wi-Fi choice even though the route enum is shared |
 | ui-v1:provisioning-starting, provisioning-connecting, provisioning-completing | ON `Route::Pairing07` and `LUNASHELL::PairingSessionState` | Explicit provisioning lifecycle observations before QR readiness or completion | Active source; these are separate source-state identities within the original S14 inventory family |
-| ui-v1:options-preferences, options-device | ON `MenuMore`, `MenuMaintenance` | Options pages -> child setting or Home | Active source |
+| ui-v1:options-preferences, options-device | ON `MenuMore`, `MenuMaintenance` | Settings -> child setting or prior route | Active; stable IDs are independent of the visible page titles |
 | ui-v1:display, behavior, behavior-more, synth-voice | ON corresponding `OptionsPage` | Settings owner readback -> caller | Active source; synth rows report unsupported where excluded |
 | ui-v1:display-rings, time, behavior-settings, alarms, idle-options | ON `DisplayRings`, `Time`, `BehaviorMoreSettings`, `Alarms`, `IdleOptions` | Display/Behavior child pages -> owning parent; snapshot and settings observations | Active source; service-dependent values retain their actual availability |
 | ui-v1:personalization, themes-first, themes-second | ON `OptionsPage::CodyOptions`, `OptionsPage::ThemesFirst`, `OptionsPage::ThemesSecond` | Cody preferences -> theme pages -> parent | Active source; no extra artwork or actions invented by Studio |
@@ -116,26 +123,32 @@ identify the owning journey; exact current controls remain in navigation.md.
 | ui-v1:restart-confirm, restart-pending | ON restart pages | Explicit confirmation -> power owner, no reset of saved settings | Active source |
 | ui-v1:reset-confirm, reset-pending, reset-failed | ON reset pages | Explicit confirmation -> reset owner or visible error | Active source |
 | ui-v1:retained-pc, forget-pc, pairing-cleanup, pairing-forgotten | ON `CodexReplace/Forget/Cleanup/Forgotten` | Connections -> Keep/replace/forget; Back retains caller | Active source |
+| ui-v1:notification-reaction | UI `Layer::EventCody` | An eligible new notice arrives on Home with Cody on events enabled. Cody reacts to that notice. | Active source |
+| ui-v1:notification-detail | UI `sample_touch`, ON `open_onboarding_notification` | Tapping the visible Cody reaction opens the informational notice with the retained request ID. Mark as read is a separate action. | Active source |
 | ui-v1:question-queue, review-reply, sending-reply, notice, approval-pc, event-unavailable | ON event routes | Inbox/reply lifecycle -> previous route | Active source; native approvals advisory only |
 | ui-v1:checks-passed | ON; shared Codex event detail presenter | Completed checks observation -> shared detail | Active checks-passed detail; secondary state of the N09 checks family |
+| ui-v1:startup-reconnect | ON; startup connection owner | Saved Wi-Fi returns, Cody waits for the retained PC or offers offline use | Active startup route |
+| ui-v1:whatsapp-setup | ON; experimental WhatsApp pairing owner | Connections opens the temporary WhatsApp link code | Experimental profile |
+| ui-v1:voice-delivered, voice-failed | UI + DV; terminal dictation presenter | Confirmed delivery or a recorded failure returns to the original caller | Active voice-input profile |
 | ui-v1:voice-listening | UI `Layer::Voice`, DV `prepare_device_voice` | Recording session -> Send or Cancel | Active voice-input profile; distinct inventory state within capture family |
 | widget-v1:Device=0 | DV; `WidgetScreen` | Statistics carousel/Options -> caller; network/battery/followed chat, Record voice | Active source |
 | widget-v1:Reset=1 | `CODY_reset_countdown*.cpp` | Carousel -> neighbor; canonical allowance/clock | Active source |
 | widget-v1:Limits=2, Today=3, LastSevenDays=4 | `CODY_account_dashboard.cpp` | Carousel -> neighbor; account/usage | Active source |
 | widget-v1:TokenHistory=5 | `CODY_token_history.cpp` | Carousel + interval choice -> neighbor; history | Active source |
 | widget-v1:Credits=6, Account=7 | `CODY_account_dashboard.cpp` | Carousel; voucher scroll/neighbor; account data | Active source |
-| widget-v1:Context=8, About=9 | `CODY_home_dashboard.cpp`, `CODY_system_info.cpp` | Carousel or Options > Device > About -> child info/previous page | Active source |
+| widget-v1:Context=8, About=9 | `CODY_home_dashboard.cpp`, `CODY_system_info.cpp` | Carousel or Settings > Device & help > About -> child info/previous page | Active source |
 | ui-v1:info-system, info-memory, info-firmware, vibeware, project-qr | `CODY_system_info.cpp`, `InfoPage` | About -> next/Back; diagnostics, build metadata, branding and repository QR | Active source |
 | ui-v1:diagnostics, memory-detail | `CODY_debug_views.cpp`, UI diagnostics layer | Debug/Release entry -> overview -> retained route | Active source |
 | ui-v1:audio | `CODY_audio_view.cpp`, UI audio layer | Options Audio levels -> retained Options caller; canonical microphone/playback observations | Active source; unavailable channel levels remain unavailable rather than synthetic microphone measurements |
 | ui-v1:screensaver | `CODY_screensaver.cpp` | Enabled idle policy -> first-touch dismissal | Active source, setting initially disabled |
 | ui-v1:activity-events, current-turn, statistics | CP; UI `ActivityPage` | Activity navigation -> event/detail/statistics | Active source, canonical selected-chat projection only |
+| ui-v1:cody-now | CP; Codex browser | Codex hub -> Cody now -> current-turn detail | Active source, canonical followed-chat projection and explicit source freshness |
 | ui-v1:reply-ready-detail | ON; shared Codex event detail presenter | Reply-ready notification -> shared detail | Active reply-ready detail |
-| next-v1:101 / codex | Native Codex browser hub | Options -> Chats, Active calls, Questions, Events, Statistics or Saved when its bookmarked chat is available | Source |
+| next-v1:101 / codex | Native Codex browser hub | Codex hub -> Chats, Active tools, Notifications or another destination admitted by the current status | Source |
 | next-v1:102 / chats | Canonical chat page | Codex -> selected chat / Turns; Back -> Codex | Source |
-| next-v1:103 / turns | Exact chat and its turns | Chats or Saved -> Tool calls or PC chat activity; Back -> caller | Source |
-| next-v1:104 / tool-calls | Calls belonging to one exact turn | Turns -> Tool calls; Back -> Turns | Source |
-| next-v1:105 / active-calls | Source active-call page | Codex -> Active calls; Back -> Codex | Source |
+| next-v1:103 / turns | Exact chat and its turns | Chats or Saved -> Tool activity or PC chat activity; Back -> caller | Source |
+| next-v1:104 / tool-calls | Calls belonging to one exact turn | Turns -> Tool activity; Back -> Turns | Source |
+| next-v1:105 / active-calls | Source active-call page | Codex -> Active tools; Back -> Codex | Source |
 | next-v1:106 / pending-questions | Read-only canonical `StateQuestionRow` previews | Codex -> Questions -> Open events for signed replies; unsupported query sources retain the actual events handoff. Back returns to the originating page. | Source; supported and unavailable query outcomes are variants of this same identity |
 | legacy-v1:technical-panels, home-identity, character-direction | `CODY_technical_panels.cpp`, `CODY_home_identity.cpp`, `CODY_character_direction.cpp` | Retained behavior/presenters for selective reuse | S; not an instruction to restore the vector face |
 | reference-v1:muse-wifi-keypad | External Muse settings/keypad sources below | Design reference for network entry | Reference only; current Cody local Wi-Fi pages use a separate native presenter |
@@ -174,7 +187,7 @@ local inventory IDs.
 The machine catalog owns the explicit pilot mappings. In particular P04 maps
 to `ui-v1:display`, P12 denotes the **quiet-hours editor**, whereas P11 denotes
 its summary. S15 denotes **Provisioning error**, and C04 denotes the
-turn-scoped **Tool calls** browser. The latter's ordinary user-facing entry is
+turn-scoped **Tool activity** browser. The latter's ordinary user-facing entry is
 unconfirmed in the inventory and requires explicit host context. Do not infer
 these IDs from enum numbers, screen names or table positions.
 
@@ -183,6 +196,13 @@ The primary member retains the unique `inventory_id` lookup; secondary members
 declare `inventory_family_id` and are selected by their qualified source key.
 This keeps states such as scan failure, pairing progress and completed cleanup
 distinct without inventing new document IDs or merging their native owners.
+
+All 100 original inventory families have a direct Studio case. S05 renders startup reconnection after saved Wi-Fi returns. H04 has separate software standby and wake captures from the retained Home route. H09 uses the experimental WhatsApp presenter with an inert pairing code. V04 includes confirmed voice delivery and an explicit PC rejection on the voice-enabled profile. Multiple source states can belong to the same family.
+
+N12 captures Cody reacting to a synthetic notice. N02 captures its detail
+after a tap on that reaction. Both use the retained notice ID from the native
+display worker. The [notification replay](../../cody-device/simulator/windows/studio.md#supported-destinations-and-limits)
+records Home, arrival and the tap in one session.
 
 Variants can retain separate strict scenarios under one source identity. C06's
 original default scenario preserves the unavailable-source/events handoff;
@@ -194,10 +214,10 @@ source identity or document-local ID, and a preview does not cover signed replie
 Direct Home and carousel About samples retain their actual display owners.
 The carousel About caller differs from the Settings About caller even when
 they share a presenter. Screensaver inspection samples its production owner
-in isolation; the retained Connected scene also uses isolated presentation
-because the current full runtime projects that route as the dashboard. These
-contracts do not imply replay of idle admission, return, authentication or a
-real pairing commit. Capture and physical evidence remain separate.
+in isolation. The direct S27 capture shows Cody at rest. The [PC connection replay](../../cody-device/simulator/windows/studio.md#supported-destinations-and-limits)
+starts on S26 and supplies a confirmed PC connection to the same running simulator.
+It captures the turn, smile and return to the normal screen. The fixture uses an
+existing simulated association. Device pairing and authentication need separate evidence.
 
 The maintenance fixtures use the original restart and reset presenters in
 isolated static mode. P19 and P21 represent pending states; the secondary
@@ -241,7 +261,7 @@ changed. See [navigation.md](navigation.md) for the user journey and
 | --- | --- | --- |
 | ON `start_device_setup`, `OptionsPage::GuideButtons/GuideTouch/GuideSofia/GuideOffline/GuideProject/GuideThanks` | Six catalogued guide pages cover buttons, touch, Sofia, offline, project QR and thanks. Initial setup can enter the character-led Wi-Fi choice first; the saved tour step is a separate setting. | S; on first run Project hands off to the optional Codex choice instead of always displaying the project QR; Sofia is skipped in both first-run and manual guide replay in builds without wake word. Layout and resume behavior need physical verification. |
 | ON `Route::Invitation05`, `draw_wifi_menu` | Character-led Wi-Fi choice offers Bluetooth provisioning and on-device Wi-Fi. Connection recovery and setup return through their owning routes. | S; BLE is also an explicit direct Home action and has its own route. QR instructions are child pages, not a replacement for the choice. |
-| ON `LocalWifiPage::Networks/Password/ConfirmOpen/Connecting` | Network scan/list, native credential entry, open-network confirmation and connecting states. | S; input validation can show `Invalid WPA password`; connection result may be `Connection not confirmed`, which is not proof of an incorrect password. |
+| ON `LocalWifiPage::Networks/Password/ConfirmOpen/Connecting` | Network selection, native password keyboard, open-network confirmation and connection progress. | The password stays visible while editing. Local format validation preserves the draft for correction. A later `Connection not confirmed` message describes the connection result. |
 | ON provisioning result and `Route::Failed08` | Bluetooth pairing can show `Pairing timed out`, `Network not found` or `Wi-Fi login failed` when the corresponding observation is available; cleanup failures retain their own error. | S; do not infer an authentication failure from a generic timeout or advertise an action absent from the current page. |
 | ON `OptionsPage::Time` | `Sync time` and observed states include `Connect Wi-Fi`, `Syncing...`, `Synchronized`, `Timed out`, `Sync failed`, `Auto time failed` and unavailable/unsupported cases. | S; enabled only with the required current network observation and no pending command. Manual and automatic outcomes remain distinct; no NTP success is implied by a network connection. |
 | ON settings and `CODY_guide_presenter.cpp` | Settings-write errors show `Save failed`; tour progress can show `Save failed. Try again` or `Save failed. Swipe again`. `RestartConfirm/RestartPending` and `ResetConfirm/ResetPending/ResetFailed` represent explicit maintenance. | S; do not represent save, restart, or reset as successful when the owner reports failure. Recovery cannot assume an intact or erased settings store. |
@@ -334,9 +354,9 @@ They use LVGL. Below 2 inches or on a narrow panel, large grouped keys replace
 the full keyboard. Round layouts inset the bottom row and adjust title, field
 and Back placement. The keypad uses 1,000 ms multi-tap, 600 ms hold-for-digit,
 letter/digit/symbol modes, shift, space, backspace, password Show/Hide and Done.
-This reference stays external to Cody's CODY2D build. The current Cody source
-implements its own native local Wi-Fi presenter and text entry; do not assume it
-is an LVGL port or that it has every behavior described by this reference.
+The reference stays external to Cody's CODY2D build. Cody uses its own native
+Wi-Fi keyboard with individual character keys, two alphabet pages, numbers
+and symbols. The password field displays the draft in plain text while editing.
 
 ## Ownership, lifetimes and portability inputs
 
@@ -368,3 +388,7 @@ No assets or PDFs are regenerated by this catalog.
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `screen-catalog.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\screen-catalog.md`<br>
+> **Path relative to the repository root** `docs/cody/screen-catalog.md`

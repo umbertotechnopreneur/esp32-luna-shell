@@ -229,7 +229,10 @@ esp_err_t cody_host_display_ack_studio_worker(const CodyHostStudioWorkerReceipt 
 {
     if (!receipt) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_mutex);
-    if (!s_initialized || !s_revision || receipt->abi != 1 || receipt->frame_revision != s_revision ||
+    const bool notification = std::strcmp(s_committed_identity.target, "cody.notifications.reaction") == 0 ||
+        std::strcmp(s_committed_identity.target, "cody.notifications.detail") == 0;
+    if (!s_initialized || !s_revision || receipt->abi != (notification ? 2U : 1U) ||
+        notification != (receipt->notification_id[0] != '\0') || receipt->frame_revision != s_revision ||
         receipt->frame_at_ms != s_committed_identity.at_ms || receipt->requested_ms < receipt->frame_at_ms ||
         std::strcmp(receipt->target, s_committed_identity.target) != 0 ||
         std::strcmp(receipt->scenario_revision, s_committed_identity.scenario_revision) != 0)

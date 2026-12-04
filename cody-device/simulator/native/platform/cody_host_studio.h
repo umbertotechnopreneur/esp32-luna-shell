@@ -55,6 +55,7 @@ struct CodyHostStudioWorkerReceipt {
     uint32_t tick_count = 0;
     char target[48]{};
     char scenario_revision[65]{};
+    char notification_id[33]{};
 };
 
 struct CodyHostStudioWorkerRequest {
@@ -109,6 +110,7 @@ struct CodyHostStudioStatistics {
     uint32_t daily_valid_mask = 0;
     char credits_kind[16]{};
     int64_t credit_milliunits = 0;
+    int64_t credit_reference_milliunits = 0;
     uint32_t reset_vouchers = 0;
     char plan[25]{};
     char plan_label[25]{};
@@ -120,6 +122,8 @@ struct CodyHostStudioStatistics {
     uint64_t context_cumulative_tokens = 0;
     char context_chat_title[129]{};
 };
+
+enum class CodyHostStudioInbox : uint32_t { Unavailable, Empty, Populated };
 
 struct CodyHostStudioCase {
     uint32_t abi = 3;
@@ -156,6 +160,7 @@ struct CodyHostStudioCase {
     char domain_questions_outcome[16]{};
     uint32_t domain_question_count = 0;
     CodyHostStudioQuestion domain_questions[3]{};
+    CodyHostStudioInbox inbox = CodyHostStudioInbox::Unavailable;
 };
 
 #if defined(_WIN32)
@@ -184,6 +189,19 @@ esp_err_t cody_host_display_ack_studio_worker(const CodyHostStudioWorkerReceipt 
 // Exception: Returns validation before settings mutation, owner/frame errors or a real wait timeout.
 #if defined(CODY_HOST_REAL_AUDIO)
 CODY_HOST_STUDIO_API esp_err_t cody_host_studio_prepare_case(const CodyHostStudioCase *request);
+// Optional numeric fields use -1 for unavailable. All ages are original source ages in milliseconds.
+struct CodyHostLiveCounters {
+    int64_t context_used, context_capacity, cumulative_tokens, usage_age_ms;
+    int64_t weekly_remaining_bps, weekly_reset_epoch, weekly_age_ms;
+    int64_t credits_milliunits, reset_vouchers, credits_age_ms;
+    uint32_t credits_unlimited;
+    char chat_id[65], turn_id[65], model[129];
+};
+// input: Current real PC observation, copied into the simulated device snapshot.
+// size: Exact ABI size. Null with zero bytes represents a disconnected simulator feed.
+// Exception: Rejects invalid input and uninitialized or conflicting simulator owners.
+CODY_HOST_STUDIO_API esp_err_t cody_host_studio_publish_live_counters(
+    const CodyHostLiveCounters *input, size_t size);
 // No parameters: exact request capacity for the current host-only ABI.
 // Exception: No exceptions.
 CODY_HOST_STUDIO_API size_t cody_host_studio_case_size();

@@ -56,6 +56,11 @@ struct PixelAvatarInput {
 // Calls to this single renderer and its reset must be serialized by the owner.
 PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatarInput input);
 
+// frame: The existing artwork with its unmodified Classic palettes.
+// theme_id: Stable confirmed character theme.
+// Exception: None. Changes palette only, with no effect on animation or pixels.
+void apply_muse_character_theme(PixelAvatarFrame &frame, uint8_t theme_id);
+
 // seed: Artistic PRNG seed; zero selects the default, nonzero startup seed.
 // Starts a fresh animation sequence. Subsequent inputs use a new elapsed clock.
 // Only the animation owner may call this between render operations.

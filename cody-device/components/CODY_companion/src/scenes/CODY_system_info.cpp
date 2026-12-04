@@ -275,10 +275,10 @@ esp_err_t prepare_system(View &view)
             heap.status.state == State::Current ? kCyan : kMuted);
         if (error != ESP_OK) return error;
     }
-    error = add_system_label(view, "UPTIME", {73, 284, 320, 25}, kMuted);
+    error = add_system_label(view, "Time running", {73, 284, 320, 25}, kMuted);
     format_uptime(view.values.uptime_seconds, text);
     if (error == ESP_OK) { error = add_detail(view, text, 309, kWhite); }
-    if (error == ESP_OK) { error = add_detail(view, "PREVIOUS: LAST OBSERVED", 337); }
+    if (error == ESP_OK) { error = add_detail(view, "Previous uptime (last seen)", 337); }
     if (view.values.previous_uptime_valid) { format_uptime(view.values.previous_uptime_seconds, text); }
     else { std::strcpy(text, "Unavailable"); }
     if (error == ESP_OK) { error = add_detail(view, text, 362, kWhite); }
@@ -300,7 +300,7 @@ esp_err_t prepare_memory(View &view)
     for (size_t index = 0; index < view.values.heaps.size(); ++index) {
         const auto &heap = view.values.heaps[index];
         const uint16_t top = static_cast<uint16_t>(134 + index * 134);
-        auto error = add_system_label(view, index == 0 ? "INTERNAL RAM" : "PSRAM",
+        auto error = add_system_label(view, index == 0 ? "Internal RAM" : "PSRAM",
             {73, top, 320, 25}, kWhite);
         if (error != ESP_OK) { return error; }
         if (heap.status.state != State::Current) {
@@ -310,7 +310,7 @@ esp_err_t prepare_memory(View &view)
             continue;
         }
         const uint32_t used = heap.total - heap.free;
-        std::snprintf(text, sizeof(text), "%lu / %lu KiB USED",
+        std::snprintf(text, sizeof(text), "%lu / %lu KiB used",
             static_cast<unsigned long>(used / 1024), static_cast<unsigned long>(heap.total / 1024));
         error = add_detail(view, text, static_cast<uint16_t>(top + 27), kCyan);
         // These segments partition allocator capacity, not physical memory addresses.
@@ -324,9 +324,9 @@ esp_err_t prepare_memory(View &view)
             error = add_bar(view, {static_cast<uint16_t>(93 + used_width), static_cast<uint16_t>(top + 59),
                 static_cast<uint16_t>(largest_end - used_width), 10}, kGreen, kGreen);
         }
-        std::snprintf(text, sizeof(text), "FREE %lu KiB", static_cast<unsigned long>(heap.free / 1024));
+        std::snprintf(text, sizeof(text), "Free %lu KiB", static_cast<unsigned long>(heap.free / 1024));
         if (error == ESP_OK) { error = add_detail(view, text, static_cast<uint16_t>(top + 72)); }
-        std::snprintf(text, sizeof(text), "LARGEST FREE %lu KiB", static_cast<unsigned long>(heap.largest / 1024));
+        std::snprintf(text, sizeof(text), "Largest free %lu KiB", static_cast<unsigned long>(heap.largest / 1024));
         if (error == ESP_OK) { error = add_detail(view, text, static_cast<uint16_t>(top + 97), kGreen); }
         if (error != ESP_OK) { return error; }
     }
@@ -395,7 +395,7 @@ esp_err_t prepare_firmware(View &view)
     const size_t capacities[]{32, clock_available ? sizeof(build->local_date_time) : std::strlen(clock_state) + 1,
         clock_available ? sizeof(build->time_zone) : std::strlen(clock_state) + 1,
         host_available ? sizeof(build->computer) : std::strlen(host_state) + 1};
-    constexpr const char *labels[]{"VERSION", "BUILT", "TIME ZONE", "BUILD HOST"};
+    constexpr const char *labels[]{"Version", "Built", "Time zone", "Build computer"};
     char text[32]{};
     for (size_t index = 0; index < 4; ++index) {
         const auto top = static_cast<uint16_t>(135 + index * 62);
@@ -608,7 +608,7 @@ esp_err_t prepare_system_info(const SystemInfoInput &input,
         presentation.valid = true;
         return attach_content(presentation, content);
     }
-    const char *title = input.page == InfoPage::System ? "SYSTEM" : input.page == InfoPage::Memory ? "MEMORY" : "FIRMWARE";
+    const char *title = input.page == InfoPage::System ? "System" : input.page == InfoPage::Memory ? "Memory" : "Firmware";
     const auto length = std::strlen(title);
     auto &heading = presentation.captions[0];
     if (length == 0 || length >= sizeof(heading.text)) return result("heading storage", ESP_ERR_INVALID_SIZE);

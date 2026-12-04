@@ -26,11 +26,21 @@
 namespace CODY {
 
 // Native status chrome reserves these logical half-open bounds on firmware and Studio.
-inline constexpr DamageRect kStatusOverlayBounds{100, 20, 394, 78};
+inline constexpr DamageRect kStatusOverlayBounds{171, 38, 295, 61};
 // Compact connection/saved caption directly beneath the shared status bar.
 inline constexpr DamageRect kStatusCaptionBounds{80, 65, 386, 72};
 inline constexpr char kSettingsRetryCaption[] = "Settings not saved: retrying";
 inline constexpr char kBootSoundSettingsCaption[] = "Boot sound settings not saved";
+
+// rssi: Signal in dBm from the active connection or a measured network scan result.
+// Returns zero for an unavailable reading, otherwise one to three signal bars.
+constexpr uint8_t wifi_signal_bars(int8_t rssi)
+{
+    if (rssi >= 0) return 0;
+    if (rssi >= -60) return 3;
+    if (rssi >= -72) return 2;
+    return 1;
+}
 
 struct StatusCaption {
     std::array<char, 32> text{};
@@ -55,32 +65,27 @@ enum class StatusTone : uint8_t {
 
 // Prepared text and icon semantics contain no renderer or hardware ownership.
 struct StatusOverlay {
-    char date[16] = "TIME";
-    char time[16] = "UNAVAILABLE"; // Current local HH:MM, or an explicit unavailable state.
-    char battery[16] = "UNAVAILABLE";
-    StatusTone clock_tone = StatusTone::Muted;
+    bool codex_connected = false;
     StatusTone battery_tone = StatusTone::Muted;
     StatusTone wifi_tone = StatusTone::Muted;
-    StatusTone bluetooth_tone = StatusTone::Muted;
     uint8_t battery_percent = 0;
     uint8_t wifi_bars = 0;
     bool battery_percent_valid = false;
     bool battery_present = false;
     bool battery_charging = false;
-    bool bluetooth_active = false;
 };
 
 // No parameters: return the complete half-open footprint shared by damage planning.
 DamageRect status_overlay_damage_bounds();
 
-// observation: Coherent canonical battery, local calendar, Wi-Fi and BLE state.
+// observation: Canonical battery and Wi-Fi observations.
 // overlay: Receives a complete truthful presentation only after bounded formatting.
-// show_battery_percentage: False hides only a valid numeric percentage, never an error.
+// codex_connected: Current open Codex app on a ready paired PC link.
 // Exception: Returns a formatting or snapshot-contract error without plausible fallback values.
 esp_err_t prepare_status_overlay(
     const LUNASHELL::HardwareStatus &observation,
     StatusOverlay &overlay,
-    bool show_battery_percentage = true
+    bool codex_connected
 );
 
 // left: Previously completed presentation.

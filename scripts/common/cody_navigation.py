@@ -38,7 +38,9 @@ def load_navigation(root):
     if theme.get("schema_version") != 1:
         raise ValueError("Invalid Cody theme schema")
     navigation_colors = theme["device"]["navigation"]
-    if not isinstance(navigation_colors, dict) or set(navigation_colors) != {"top", "bottom", "ink", "selected"}:
+    debug_roles = {"top", "bottom", "ink", "selected"}
+    button_roles = {"button_fill_top", "button_fill_bottom", "button_ink"}
+    if not isinstance(navigation_colors, dict) or set(navigation_colors) not in (debug_roles, debug_roles | button_roles):
         raise ValueError("Navigation requires explicit semantic theme colors")
     colors = {}
     for name, entry in navigation_colors.items():
@@ -46,7 +48,8 @@ def load_navigation(root):
         if (not isinstance(word, str) or len(word) != 6 or not word.startswith("0x")
                 or any(character not in "0123456789abcdefABCDEF" for character in word[2:])):
             raise ValueError(f"Invalid navigation RGB565 color: {name}")
-        colors[name] = int(word, 16)
+        if name in debug_roles:
+            colors[name] = int(word, 16)
     document["colors_rgb565"] = colors
     for key in ("auto_hide_ms", "fade_ms"):
         if type(document[key]) is not int or not 1 <= document[key] <= 60000:

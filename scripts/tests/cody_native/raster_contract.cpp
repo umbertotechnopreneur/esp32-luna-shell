@@ -2462,7 +2462,7 @@ void check_boot_menu_contract()
     CODY::BootMenuView view{};
     CODY::SceneContent content{};
     require(CODY::prepare_boot_menu(view, CODY::SceneData::body_font, true, true, true, content) == ESP_OK,
-        "boot menu prepares four enabled artwork controls");
+        "boot menu prepares five enabled artwork controls");
     for (size_t i = 0; i < view.rows.size(); ++i) {
         const auto &row = view.rows[i];
         const auto expected = static_cast<CODY::BootMenuAction>(i + 1U);

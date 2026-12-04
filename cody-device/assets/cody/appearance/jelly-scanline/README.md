@@ -1,3 +1,7 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\appearance\jelly-scanline\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/appearance/jelly-scanline/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Pearl-jelly artwork
@@ -22,9 +26,9 @@ total flash bytes, excluding binding tables. Only the selected texture is sample
 
 ```powershell
 .\scripts\device.ps1 generate -Generator cody-jelly
-.\scripts\device.ps1 simulator -CloudJellyStudy
-.\scripts\device.ps1 simulator -CloudJellyStudy -OutputPath artifacts/simulator/pearl.png
 ```
+
+The public generator prepares the artwork. To capture the current device presentation, use the [native Cody simulator](../../../../simulator/windows/README.md#use-the-simulator).
 
 `generated/` contains immutable textures and named row/lobe bindings, not a
 runtime PNG parser or SD dependency. Thirty-three weighted row controls feed Q16
@@ -58,3 +62,7 @@ Use case: precise-object-edit. This image is already the desired face-free pearl
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\appearance\jelly-scanline\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/appearance/jelly-scanline/README.md`

@@ -1,4 +1,5 @@
 #include "CODY_device_view.hpp"
+#include "CODY_screen_resources.hpp"
 #include "CODY_title_style.hpp"
 #include "CODY_typography.hpp"
 #include "CODY_theme_generated.hpp"
@@ -29,14 +30,13 @@ constexpr CODY2D::Rect kVoiceHeading{73, 84, 320, 42};
 constexpr CODY2D::Rect kVoiceStatus{73, 127, 320, 25};
 constexpr CODY2D::Rect kVoiceDetail{73, 152, 320, 25};
 constexpr CODY2D::Rect kVoiceCountdownDigit{185, 176, 96, 74};
-constexpr CODY2D::Rect kVoiceFailureStatus{73, 250, 320, 40};
-constexpr CODY2D::Rect kVoiceFailureDetail{73, 294, 320, 28};
+constexpr CODY2D::Rect kVoiceResultStatus{73, 250, 320, 40};
+constexpr CODY2D::Rect kVoiceResultDetail{73, 294, 320, 28};
 static_assert(kVoiceDetail.y + kVoiceDetail.height <= kVoiceRibbonDamageTop,
     "Dictation captions must stay above the animation band");
 constexpr CODY2D::Rect kSingleAction{103, 269, 260, 50};
 constexpr CODY2D::Rect kFirstAction{103, 255, 260, 50};
 constexpr CODY2D::Rect kSecondAction{103, 322, 260, 50};
-// Keep the complete action clear of the shared battery banner at y=397.
 constexpr CODY2D::Rect kDashboardSingleAction{113, 288, 240, 72};
 constexpr CODY2D::Rect kDashboardFirstAction{73, 260, 154, 104};
 constexpr CODY2D::Rect kDashboardSecondAction{239, 260, 154, 104};
@@ -368,14 +368,13 @@ esp_err_t prepare_device_home(DeviceView &view, DeviceFrameContent &frame, const
 
 } // namespace
 
-// chrome: Display-owned prepared text and badge.
+// chrome: Display-owned prepared caption.
 // data: Canonical connection state.
 // show_connection: Show connection problems; a healthy connected badge is omitted.
-// battery: Exact notice admitted by the model, or an empty notice.
 // saved_epoch: The last observed UTC timestamp of this disconnected page's saved data.
 // Exception: Returns original glyph preparation error.
 esp_err_t prepare_device_chrome(DeviceChrome &chrome, const DeviceDashboardData &data,
-    bool show_connection, const BatteryAlertNotice &battery, int64_t saved_epoch)
+    bool show_connection, int64_t saved_epoch)
 {
     const bool show_problem = show_connection &&
         (data.codex_presence_error != ESP_OK || !data.codex_presence.codex_app_open);
@@ -400,44 +399,94 @@ esp_err_t prepare_device_chrome(DeviceChrome &chrome, const DeviceDashboardData 
         chrome.saved_epoch = saved_epoch;
         ++chrome.connection_revision;
     }
-    if (chrome.battery_sequence == battery.sequence) return ESP_OK;
-    chrome.battery = {};
-    if (battery.sequence != 0) {
-        const bool empty = battery.kind == BatteryAlertKind::Empty;
-        const bool charge = battery.kind != BatteryAlertKind::Level50;
-        if (empty) {
-            std::snprintf(chrome.battery_text.data(), chrome.battery_text.size(), "Empty - connect USB");
-        } else {
-            std::snprintf(chrome.battery_text.data(), chrome.battery_text.size(), charge ?
-                "Battery %u%% - charge" : "Battery %u%%", static_cast<unsigned>(battery.level_percent));
-        }
-        const auto error = prepare_action(chrome.battery_text.data(), {105, 397, 256, 30}, false, chrome.battery);
-        if (error != ESP_OK) return error;
-        chrome.battery.border_color = charge ? Theme::device_view_battery_charge_border : kAccent;
-        chrome.battery.top_color = charge ? Theme::device_view_battery_charge_top : Theme::device_view_battery_normal_top;
-        chrome.battery.bottom_color = Theme::device_view_battery_bottom;
-    }
-    chrome.battery_sequence = battery.sequence;
     return ESP_OK;
 }
 
-// chrome: Prepared text and badge whose backing strings remain live.
+// chrome: Prepared status caption whose backing string remains live.
 // strip: Borrowed display tile.
 // first_row: Logical y of the tile.
 // first_column: Logical x of the tile.
 // status_override: Optional storage failure replacing the shared connection caption, never controls.
-// Exception: Returns the first original text or capsule raster error.
+// Exception: Returns the original caption raster error.
 esp_err_t draw_device_chrome(const DeviceChrome &chrome, CODY2D::Surface strip,
     uint16_t first_row, uint16_t first_column, const StatusCaption *status_override)
 {
-    esp_err_t error = ESP_OK;
     const auto &caption = status_override != nullptr ? *status_override : chrome.connection;
-    if (caption.valid) {
-        error = draw_status_caption_rows(caption, strip, first_row, first_column);
+    return caption.valid ? draw_status_caption_rows(caption, strip, first_row, first_column) : ESP_OK;
+}
+
+// notice: Persistent presentation retained between display frames.
+// battery: Exact threshold warning admitted by the display owner, or none.
+// charging: True only during the measured charging edge's short display window.
+// home: True on the full-size character surface.
+// character_theme: Confirmed stable palette selection.
+// Exception: Propagates the first native preparation error.
+esp_err_t prepare_device_power_notice(DevicePowerNotice &notice, const BatteryAlertNotice &battery,
+    bool charging, bool home, uint8_t character_theme)
+{
+    using namespace ScreenLayout::BatteryNotice;
+    if (battery.sequence == notice.sequence && charging == notice.charging &&
+        home == notice.home && character_theme == notice.character_theme) return ESP_OK;
+    if (battery.sequence != 0 || charging) {
+        MuseVisualStyle style{};
+        style.character_theme = character_theme;
+        style.particles.count = 0;
+        style.pose.motion = 0;
+        style.pose_transition_seconds = 0;
+        if (charging) {
+            style.face.left_eye = style.face.right_eye = MuseEyeStyle::Happy;
+            style.face.mouth = MuseMouthStyle::Smile;
+            style.symbol.symbol = MuseSymbol::Heart;
+        } else {
+            style.pose.eye_openness = 0.38f;
+            style.pose.body_y = 3;
+            style.face.mouth = MuseMouthStyle::Frown;
+        }
+        const auto pose = charging ? PixelAvatarPose::Reply : PixelAvatarPose::Idle;
+        if (compose_muse_frame(notice.portrait, {pose, 0, 0, kPixelAvatarReactionMs, 0.0f, false, style}) !=
+            PixelAvatarComposeStatus::Ok) return ESP_ERR_INVALID_STATE;
+        const uint16_t surface = home ? 0 : Theme::surface_pairing;
+        notice.portrait.palette[0] = notice.portrait.dim_palette[0] = surface;
+        const auto level_bounds = home ? kHomeLevel : kPanelLevel;
+        const auto hint_bounds = home ? kHomeHint : kPanelHint;
+        notice.level = {};
+        if (!charging) {
+            std::snprintf(notice.level_text.data(), notice.level_text.size(), ScreenText::kBatteryLevel,
+                static_cast<unsigned>(battery.level_percent));
+            const auto error = prepare_line(notice.level_text.data(), Typography::system(), level_bounds,
+                kAttention, notice.level);
+            if (error != ESP_OK) return error;
+        }
+        const auto error = prepare_line(charging ? ScreenText::kBatteryChargingThanks : ScreenText::kBatteryPlugIn,
+            Typography::secondary(), charging ? level_bounds : hint_bounds,
+            charging ? kOnline : kWhite, notice.hint);
+        if (error != ESP_OK) return error;
     }
-    if (error == ESP_OK && chrome.battery_sequence != 0) {
-        error = CODY2D::draw_capsule_rows(chrome.battery, strip, first_row, first_column);
-    }
+    notice.sequence = battery.sequence;
+    notice.charging = charging;
+    notice.home = home;
+    notice.character_theme = character_theme;
+    return ESP_OK;
+}
+
+// notice: Prepared overlay, borrowed until display retirement.
+// strip: Native writable tile.
+// first_row: Tile's logical y origin.
+// first_column: Tile's logical x origin.
+// Exception: Returns the first original native fill or render error.
+esp_err_t draw_device_power_notice(const DevicePowerNotice &notice, CODY2D::Surface strip,
+    uint16_t first_row, uint16_t first_column)
+{
+    using namespace ScreenLayout::BatteryNotice;
+    if (notice.sequence == 0 && !notice.charging) return ESP_OK;
+    auto error = fill_overview_rows(strip, first_row, first_column,
+        notice.home ? kHomeArea : kPanel, notice.home ? 0 : Theme::surface_pairing);
+    if (error == ESP_OK) error = draw_pixel_avatar_rows(notice.portrait,
+        notice.home ? kHomePortrait : kPanelPortrait, strip, first_row, first_column);
+    if (error == ESP_OK && notice.level.text.length != 0)
+        error = CODY2D::draw_text_rows(notice.level, notice.level.text.length, strip, first_row, first_column);
+    if (error == ESP_OK)
+        error = CODY2D::draw_text_rows(notice.hint, notice.hint.text.length, strip, first_row, first_column);
     return error;
 }
 
@@ -486,28 +535,29 @@ esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
 
     const bool voice_layout = layout == DeviceMessageLayout::Voice || layout == DeviceMessageLayout::VoiceCountdown;
     const bool voice_failure = layout == DeviceMessageLayout::VoiceFailure;
+    const bool voice_result = voice_failure || layout == DeviceMessageLayout::VoiceDelivered;
     esp_err_t error = ESP_OK;
     const auto *heading_text = plain.text[0].data();
     if (heading_text[0] != '\0') {
         error = prepare_styled_title({heading_text, static_cast<uint16_t>(std::strlen(heading_text))},
-            voice_layout || voice_failure ? kVoiceHeading : kHeading, plain.title, 3, true);
+            voice_layout || voice_result ? kVoiceHeading : kHeading, plain.title, 3, true);
     }
     if (error == ESP_OK) {
         error = prepare_line(plain.text[1].data(), SceneData::body_font,
-            voice_failure ? kVoiceFailureStatus : voice_layout ? kVoiceStatus : kStatus,
-            voice_failure ? kAttention : kAccent, plain.captions[0]);
+            voice_result ? kVoiceResultStatus : voice_layout ? kVoiceStatus : kStatus,
+            voice_failure ? kAttention : voice_result ? kOnline : kAccent, plain.captions[0]);
     }
     if (error == ESP_OK) {
         error = prepare_line(plain.text[2].data(), SceneData::body_font,
-            voice_failure ? kVoiceFailureDetail : voice_layout ? kVoiceDetail : kDetail,
+            voice_result ? kVoiceResultDetail : voice_layout ? kVoiceDetail : kDetail,
             kMuted, plain.captions[1]);
     }
     if (error == ESP_OK && layout == DeviceMessageLayout::VoiceCountdown) {
         error = prepare_line(plain.text[5].data(), HomeFonts::value_font, kVoiceCountdownDigit, kWhite, plain.captions[2]);
     } else if (error == ESP_OK) {
-        const uint16_t top = voice_failure ? 326 : layout == DeviceMessageLayout::Dashboard ? 230 : 234;
+        const uint16_t top = voice_result ? 326 : layout == DeviceMessageLayout::Dashboard ? 230 : 234;
         error = prepare_line(plain.text[5].data(), SceneData::body_font, {73, top, 320, 27},
-            voice_failure ? kMuted : kWhite, plain.captions[2]);
+            voice_result ? kMuted : kWhite, plain.captions[2]);
     }
     const bool two_actions = plain.text[3][0] != '\0' && plain.text[4][0] != '\0';
     const bool dashboard_actions = layout == DeviceMessageLayout::Dashboard;
@@ -707,7 +757,8 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         return prepare("On your PC", "Waiting for Codex");
     case Phase::Delivered:
         if (voice.mode != LUNASHELL::VoiceInputMode::Dictation) return prepare("Finished");
-        return prepare("Sent to Codex");
+        return prepare_device_message(view, frame, "Dictation", "Sent to Codex", voice.destination_title,
+            nullptr, nullptr, "", DeviceMessageLayout::VoiceDelivered);
     case Phase::Cancelled:
         return prepare("Discarded");
     case Phase::Unconfirmed:

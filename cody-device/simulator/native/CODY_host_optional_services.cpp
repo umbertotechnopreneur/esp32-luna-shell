@@ -38,7 +38,7 @@ Page page_for(const char (&target)[48])
         {"cody.dashboard.today", Page::Today}, {"cody.dashboard.seven-days", Page::SevenDays},
         {"cody.dashboard.token-history", Page::TokenHistory}, {"cody.dashboard.credits", Page::Credits},
         {"cody.dashboard.account", Page::Account}, {"cody.dashboard.context", Page::Context},
-        {"cody.activity.current-turn", Page::Context}};
+        {"cody.activity.current-turn", Page::Context}, {"cody.activity.cody-now", Page::Context}};
     for (const auto &entry : entries)
         if (std::strncmp(target, entry.target, sizeof(target)) == 0) return entry.page;
     return Page::None;
@@ -141,7 +141,8 @@ esp_err_t validate(const CodyHostStudioCase &request)
     const auto page = page_for(request.identity.target);
     const auto &input = request.statistics;
     const bool daily_empty = input.daily_valid_mask == 0 && empty(input.daily_tokens);
-    const bool credits_empty = empty(input.credits_kind) && input.credit_milliunits == 0 && input.reset_vouchers == 0;
+    const bool credits_empty = empty(input.credits_kind) && input.credit_milliunits == 0 &&
+        input.credit_reference_milliunits == 0 && input.reset_vouchers == 0;
     const bool plan_empty = empty(input.plan) && empty(input.plan_label) && empty(input.plan_price);
     const bool intervals_empty = empty(input.interval_tokens) && empty(input.interval_valid_mask);
     const bool context_empty = input.context_used_tokens == 0 && input.context_capacity_tokens == 0 &&
@@ -158,7 +159,10 @@ esp_err_t validate(const CodyHostStudioCase &request)
         const bool finite = std::strcmp(input.credits_kind, "finite") == 0;
         if ((!finite && std::strcmp(input.credits_kind, "unlimited") != 0 &&
              std::strcmp(input.credits_kind, "unavailable") != 0) || input.credit_milliunits < 0 ||
-            (!finite && input.credit_milliunits != 0)) return ESP_ERR_INVALID_ARG;
+            input.credit_reference_milliunits < 0 ||
+            (!finite && (input.credit_milliunits != 0 || input.credit_reference_milliunits != 0)) ||
+            (input.credit_reference_milliunits != 0 &&
+                input.credit_milliunits > input.credit_reference_milliunits)) return ESP_ERR_INVALID_ARG;
     }
     if (page == Page::Account && !ascii(input.plan, false)) return ESP_ERR_INVALID_ARG;
     if (page == Page::Context && (!ascii(input.context_chat_title, false) ||
@@ -211,6 +215,11 @@ esp_err_t publish(const CodyHostStudioCase &request)
             if (std::strcmp(input.credits_kind, "finite") == 0) account.credits_kind = LUNASHELL::CodexCreditKind::Finite;
             else if (std::strcmp(input.credits_kind, "unlimited") == 0) account.credits_kind = LUNASHELL::CodexCreditKind::Unlimited;
             account.credit_milliunits = static_cast<uint64_t>(input.credit_milliunits);
+            if (input.credit_reference_milliunits > 0) {
+                const auto ratio = static_cast<double>(input.credit_milliunits) /
+                    static_cast<double>(input.credit_reference_milliunits);
+                account.credit_remaining_tenths = static_cast<uint16_t>(ratio * 1000.0 + 0.5);
+            }
             account.reset_vouchers = input.reset_vouchers;
             account.reset_vouchers_valid = true;
         } else {

@@ -326,6 +326,11 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
                 raise ValueError("Close the active native MCP clients before stopping their shared CCP owner")
             server.stopping = True
         return {"status": "stopping"}
+    if operation == "studio/telemetry":
+        if payload:
+            raise ValueError("Studio telemetry requires an empty object")
+        from ccp_studio_telemetry import broker_observation
+        return broker_observation(server.service.responder, server.service.activity)
     if operation == "bridge/status":
         return bridge_status(server)
     if operation == "studio/telemetry":
@@ -466,7 +471,7 @@ def run_broker() -> int:
     return 0
 
 
-# server: Authenticated exclusive owner; widget presence never becomes a native MCP lease.
+# server: Authenticated exclusive owner; Codex presence requires a native MCP lease.
 def bridge_status(server: ControlServer) -> dict[str, Any]:
     activity = server.service.activity
     presence = server.service.responder.app_presence

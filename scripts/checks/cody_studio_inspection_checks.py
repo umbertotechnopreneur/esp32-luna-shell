@@ -17,7 +17,12 @@ from cody_studio_scenario import default_scenario, scenario_revision, validate_s
 OUTPUT = ROOT / "artifacts/simulator/studio/inspection-checks"
 INSPECTION_CASES = {
     "H01": ("cody.home.muse", "runtime-full"),
+    "H02": ("cody.home.boot-menu", "runtime-full"),
     "H03": ("cody.home.screensaver", "presenter-isolated"),
+    "N12": ("cody.notifications.reaction", "runtime-full"),
+    "N02": ("cody.notifications.detail", "runtime-full"),
+    "P22": ("cody.settings.third-party", "runtime-full"),
+    "P23": ("cody.settings.model-prices", "runtime-full"),
     "W10": ("cody.dashboard.about", "runtime-full"),
     "S24": ("cody.codex.pair-pc", "runtime-full"),
     "S25": ("cody.codex.committed", "runtime-full"),
@@ -29,7 +34,7 @@ INSPECTION_CASES = {
 class InspectionContractTests(unittest.TestCase):
     """Variant selection supplies its own complete typed fixture and semantic parents."""
 
-    # self: Seven explicit inspection contracts; no native library or device is loaded.
+    # self: Explicit inspection contracts; no native library or device is loaded.
     # Raises AssertionError for a changed effective target or overstated rendering mode.
     def test_inspection_modes_and_static_inputs_are_explicit(self):
         for identity, (target, mode) in INSPECTION_CASES.items():
@@ -98,7 +103,7 @@ class InspectionNativeTests(unittest.TestCase):
         lines = [line for line in result.stdout.splitlines() if line.strip()]
         self.assertTrue(lines, "Inspection worker returned no result")
         summary = json.loads(lines[-1])
-        self.assertEqual(summary["inspected_cases"], 7)
+        self.assertEqual(summary["inspected_cases"], len(INSPECTION_CASES))
         self.assertEqual(summary["global_monotonic_us"], 1000000)
         self.assertEqual(summary["question_rejections"], 3)
         self.assertEqual(summary["visible_question_count"], 3)
@@ -128,6 +133,32 @@ def assert_record(record, scenario):
             receipt["target"] != entry["native_target"] or receipt["rendering_mode"] != entry["rendering_mode"] or
             receipt["scenario_revision"] != scenario_revision(scenario) or receipt["abi"] != 3):
         raise AssertionError(f"Inspection receipt does not match {entry['id']}")
+
+
+# runner: Studio owner that produced the original H03 held-globe capture.
+# scenario: Default screensaver fixture with one explicit local civil time.
+# record: Native H03 frame at the source time for comparing date, minute, and globe independently.
+# Raises AssertionError if date or clock digits are absent or fail to follow the clock observation.
+def assert_screensaver_readout(runner, scenario, record):
+    from PIL import Image
+
+    regions = ((105, 100, 361, 303), (43, 305, 423, 343), (133, 347, 333, 397))
+    with Image.open(record.image_path) as initial:
+        original = [initial.crop(box).convert("RGB") for box in regions]
+        if any(band.getbbox() is None for band in original):
+            raise AssertionError("Native H03 is missing the globe, civil date or time")
+    epoch = scenario["common"]["observations"]["clock"]["epoch_seconds"]
+    for delta, changes in ((60, (False, False, True)), (86400, (False, True, False))):
+        later = deepcopy(scenario)
+        later["common"]["observations"]["clock"]["epoch_seconds"] = epoch + delta
+        runner.prepare(later)
+        sample = runner.capture()
+        assert_record(sample, later)
+        with Image.open(sample.image_path) as frame:
+            actual = tuple(frame.crop(box).convert("RGB").tobytes() != baseline.tobytes()
+                           for box, baseline in zip(regions, original))
+        if actual != changes:
+            raise AssertionError(f"Native H03 at +{delta}s changed globe/date/time {actual}, expected {changes}")
 
 
 # device: Runtime displaying the prepared Pair Codex fixture, or a later unrelated case.
@@ -256,6 +287,7 @@ def run_worker(directory):
             dependencies = record.metadata["fixed_dependencies"]
             if not dependencies["screensaver_enabled"] or dependencies["screensaver_owner_sample"]["global_clock_advanced"]:
                 raise AssertionError("Screensaver fixture does not describe its isolated local owner sample")
+            assert_screensaver_readout(runner, scenario, record)
         if inventory_id == "S24":
             code_evidence = pairing_code(device, True)
         runner.prepare(p04)

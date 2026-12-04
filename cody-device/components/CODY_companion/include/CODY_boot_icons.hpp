@@ -4,11 +4,12 @@
 #include <cstdint>
 
 #include "CODY2D.hpp"
+#include "CODY_theme_generated.hpp"
 #include "../../../assets/cody/boot-menu-icons/generated/boot_icons.hpp"
 
 namespace CODY {
 
-enum class BootIcon : uint8_t { Settings, Events, Counters, About };
+enum class BootIcon : uint8_t { Settings, Events, Counters, About, Codex };
 
 // icon: Explicit menu action artwork, never inferred from a label.
 // bounds: Square logical icon area; the radial menu displays 16x16 artwork at 4x.
@@ -34,6 +35,9 @@ inline esp_err_t draw_boot_icon_rows(BootIcon icon, CODY2D::Rect bounds, bool en
     case BootIcon::Events: cells = BootIconData::events_cells; palette = BootIconData::events_palette; break;
     case BootIcon::Counters: cells = BootIconData::counters_cells; palette = BootIconData::counters_palette; break;
     case BootIcon::About: cells = BootIconData::about_cells; palette = BootIconData::about_palette; break;
+    case BootIcon::Codex:
+        return CODY2D::draw_action_icon_rows(CODY2D::ActionIcon::Link, bounds,
+            enabled ? Theme::primary_muted : Theme::text_muted, strip, first_row, first_column);
     default: return ESP_ERR_INVALID_ARG;
     }
     const uint32_t left = std::max<uint32_t>(bounds.x, first_column);

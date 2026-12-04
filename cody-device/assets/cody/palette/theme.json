@@ -290,13 +290,67 @@
         "rgb565": "0xFBA0"
       }
     },
+    "keyboard": {
+      "ink": {"rgb565": "0x20E6", "srgb": "#211C31"},
+      "field": {"rgb565": "0xFF9B", "srgb": "#FFF3DE"},
+      "field_border": {"rgb565": "0xBCDA", "srgb": "#BD9AD6"},
+      "key_top": {"rgb565": "0xC63F", "srgb": "#C6C7FF"},
+      "key_bottom": {"rgb565": "0xAD5E", "srgb": "#ADAAF7"},
+      "key_lip": {"rgb565": "0x6B34", "srgb": "#6B65A5"},
+      "key_border": {"rgb565": "0xE6FF", "srgb": "#E7DFFF"},
+      "nav_top": {"rgb565": "0xE63D", "srgb": "#E7C7EF"},
+      "nav_bottom": {"rgb565": "0xCD5B", "srgb": "#CEAADE"},
+      "nav_lip": {"rgb565": "0x8332", "srgb": "#846594"},
+      "nav_border": {"rgb565": "0xF6FF", "srgb": "#F7DFFF"},
+      "peach_top": {"rgb565": "0xF635", "srgb": "#F7C7AD"},
+      "peach_bottom": {"rgb565": "0xDD12", "srgb": "#DEA294"},
+      "peach_lip": {"rgb565": "0x92EC", "srgb": "#945D63"},
+      "peach_border": {"rgb565": "0xFEF9", "srgb": "#FFDFCE"},
+      "connect_top": {"rgb565": "0xBF5A", "srgb": "#BDEBD6"},
+      "connect_bottom": {"rgb565": "0x9EF8", "srgb": "#9CDFC6"},
+      "connect_lip": {"rgb565": "0x5C50", "srgb": "#5A8A84"},
+      "connect_border": {"rgb565": "0xE7DC", "srgb": "#E7FBE7"}
+    },
     "navigation": {
       "top": {"rgb565": "0x18C3", "role": "Navigation gradient top"},
       "bottom": {"rgb565": "0x0841", "role": "Navigation gradient bottom"},
       "ink": {"rgb565": "0xAD55", "role": "Navigation icon"},
-      "selected": {"rgb565": "0xFFFF", "role": "Selected navigation icon"}
+      "selected": {"rgb565": "0xFFFF", "role": "Selected navigation icon"},
+      "button_fill_top": {"rgb565": "0x8F7B", "srgb": "#8CEFDE", "role": "Mint at the top of a navigation capsule"},
+      "button_fill_bottom": {"rgb565": "0xB71F", "srgb": "#B5E3FF", "role": "Ice blue at the bottom of a navigation capsule"},
+      "button_ink": {"rgb565": "0x0925", "srgb": "#082429", "role": "Chevron on a pastel navigation capsule"}
     },
     "chrome": {
+      "status_ready": {
+        "rgb565": "0xAF38",
+        "srgb": "#ADE7C6",
+        "role": "Mint for a healthy or connected status icon"
+      },
+      "status_active": {
+        "rgb565": "0xA6FE",
+        "srgb": "#A5DFF7",
+        "role": "Ice blue for charging or an active radio"
+      },
+      "status_warning": {
+        "rgb565": "0xF653",
+        "srgb": "#F7CB9C",
+        "role": "Apricot for a warning or weak signal"
+      },
+      "status_missing": {
+        "rgb565": "0xEDB8",
+        "srgb": "#EFB6C6",
+        "role": "Rose for a disconnected radio"
+      },
+      "status_fault": {
+        "rgb565": "0xFD53",
+        "srgb": "#FFAA9C",
+        "role": "Coral for a low battery or device error"
+      },
+      "status_muted": {
+        "rgb565": "0xA598",
+        "srgb": "#A5B2C6",
+        "role": "Slate for an unavailable status or disconnected Codex"
+      },
       "date_on_dark": {
         "rgb565": "0xA577",
         "srgb": "#A5AEBD"

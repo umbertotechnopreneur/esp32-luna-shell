@@ -1,9 +1,12 @@
+> **File name** `done.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\done.md`<br>
+> **Path relative to the repository root** `done.md`
+
 # Latest validation round
 
 ## 2026-11-16 · Persistence, recovery and maintainability
 
-Widget settings now preserve read/validation failures and refuse replacement
-until the file is repaired and reloaded. Studio review writes are atomic;
+Studio review writes are atomic;
 capture-result preparation is separate from Tk, and recoverable load/image
 failures retain the prior capture while polling continues. General artifact
 cleanup preserves scenarios, baselines, notes and their referenced files.
@@ -25,9 +28,6 @@ Linux host validation through `scripts/device.ps1`:
   capture/catalog/review reads, image allocation and atomic review writes.
 - `check -Check cody-runtime-publication`: **12 mocked tests passed**, covering
   verified immutable loading, publication failures, races and MSVC output paths.
-- `check -Check cody-widget-settings`: shared .NET Debug build succeeded with
-  no warnings/errors; **166 checks passed**, including invalid settings, I/O
-  errors, symlinks, retained bytes and explicit reload after repair.
 - `check -Check device-console`: **19 checks passed**. The separate
   `device-concurrency` check passed with real child dispatchers and a fake
   simulator process: concurrent generation, conflicting outputs, cleanup
@@ -49,3 +49,7 @@ Generated artifacts remain under `artifacts/`; cleanup is manual. Immutable
 runtime copies are deduplicated but retained; remove unused generations only
 after closing simulator processes. Remaining work stays in `TODO.md` and the
 existing `CLARITY` entries in `planned-todo.md`.
+
+> **File name** `done.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\done.md`<br>
+> **Path relative to the repository root** `done.md`

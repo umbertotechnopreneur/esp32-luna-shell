@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "p03-options-device-default",
-  "title": "P03 Settings menu - page 3 - synthetic controlled sample",
+  "title": "P03 Extras - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

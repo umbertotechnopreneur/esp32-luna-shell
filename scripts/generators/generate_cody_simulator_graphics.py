@@ -32,6 +32,7 @@ from scripts.common.cody_host_compiler import prepare_host_compiler, simulator_l
 from runtime_paths import QR_DIRECTORY, QR_INPUT_HASHES, read_native_build_input, simulator_library_path
 from scripts.generators.generate_cody_simulator_audio import PET_ASSETS, select_pet_compiler, write_pet_assembler
 from scripts.generators.cody_host_device_assets import IMAGES, write_device_image_assembler
+from scripts.generators.generate_tts_assets import SOURCE as TTS_ASSETS, generate as generate_tts_assets
 
 SOURCES = (
     "cody-device/simulator/native/CODY_host_graphics.cpp",
@@ -60,6 +61,7 @@ SOURCES = (
     "cody-device/simulator/native/CODY_host_snapshot.cpp",
     "cody-device/simulator/native/CODY_host_onboarding_snapshot.cpp",
     "cody-device/simulator/native/CODY_host_studio_domain.cpp",
+    "cody-device/simulator/native/CODY_host_plugin_display.cpp",
     "cody-device/simulator/native/CODY_host_boot_branding.cpp",
     "cody-device/simulator/native/CODY_host_muse.cpp",
     "cody-device/components/CODY_companion/src/rendering/CODY_muse_frame.cpp",
@@ -148,6 +150,7 @@ DEVICE_ONLY = frozenset((
     "cody-device/simulator/native/CODY_host_liveness.cpp",
     "cody-device/simulator/native/CODY_host_onboarding_snapshot.cpp",
     "cody-device/simulator/native/CODY_host_studio_domain.cpp",
+    "cody-device/simulator/native/CODY_host_plugin_display.cpp",
     "cody-device/components/LUNASHELL_platform/src/snapshot/LUNASHELL_snapshot_reports.cpp",
     "cody-device/components/LUNASHELL_platform/src/runtime/LUNASHELL_settings.cpp",
     "cody-device/components/LUNASHELL_platform/src/display/LUNASHELL_display_settings.cpp",
@@ -176,6 +179,31 @@ DEVICE_AUDIO_SOURCES = (
     "cody-device/simulator/native/CODY_host_audio_afe.cpp",
     "cody-device/simulator/native/CODY_host_audio_runtime.cpp",
 )
+TTS_COMPONENT = ROOT / "cody-device/components/LUNASHELL_tts"
+TTS_VENDOR = ROOT / "cody-device/third_party/espeak-ng"
+TTS_HOST_DIR = ROOT / "cody-device/simulator/native/speech_platform"
+TTS_FLASH_PROFILE = ROOT / "cody-device/config/sdkconfig/v1/features/tts-flash.defaults"
+TTS_VENDOR_LIST = TTS_COMPONENT / "espeak-sources.txt"
+TTS_OWNER = TTS_COMPONENT / "src/LUNASHELL_tts.cpp"
+TTS_INCLUDES = (TTS_COMPONENT / "include", TTS_COMPONENT / "src", TTS_VENDOR,
+                TTS_VENDOR / "libespeak-ng", TTS_VENDOR / "ucd/include", TTS_HOST_DIR,
+                ROOT / "cody-device/components/esp32_s3_touch_amoled_1_75/include")
+
+
+def speech_c_sources():
+    return (*[TTS_COMPONENT / "src" / name for name in
+              ("native_assets.c", "native_engine.c", "native_memory.c", "native_text.c")],
+            *(TTS_VENDOR / name for name in TTS_VENDOR_LIST.read_text(encoding="utf-8").splitlines()),
+            TTS_HOST_DIR / "CODY_host_espeak_compat.c")
+
+
+def speech_definitions():
+    flash = dict(line.split("=", 1) for line in TTS_FLASH_PROFILE.read_text(encoding="utf-8").splitlines()
+                 if line.startswith("CONFIG_LUNASHELL_TTS_") and "=" in line)
+    return ("CONFIG_LUNASHELL_BUILD_ENABLE_TTS=1", "CONFIG_LUNASHELL_TTS_LANGUAGE_ENGLISH=1",
+            *(f"{name}={1 if value == 'y' else value}" for name, value in flash.items()))
+
+
 DEVICE_UI_SOURCES = tuple("cody-device/components/CODY_companion/" + source for source in (
     "src/runtime/CODY_device_ui.cpp", "src/runtime/CODY_pet_service.cpp",
     "src/runtime/CODY_device_model.cpp", "src/runtime/CODY_device_effects.cpp",
@@ -222,6 +250,13 @@ def source_provenance(device_runtime=False):
         paths.add(ROOT / "scripts/generators/generate_cody_simulator_audio.py")
         paths.update(path for path in (ROOT / "cody-device/simulator/native/audio_platform").rglob("*")
                      if path.is_file() and path.suffix in (".h", ".hpp"))
+        if sys.platform == "win32":
+            paths.update((TTS_OWNER, TTS_VENDOR_LIST, TTS_FLASH_PROFILE,
+                          ROOT / "scripts/generators/generate_tts_assets.py"))
+            paths.update(speech_c_sources())
+            paths.update(path for path in TTS_ASSETS.rglob("*") if path.is_file())
+            paths.update(path for directory in TTS_INCLUDES for path in directory.rglob("*.h"))
+            paths.update((TTS_COMPONENT / "include").glob("*.hpp"))
     for directory in INCLUDES:
         paths.update(path for path in (ROOT / directory).rglob("*")
                      if path.is_file() and path.suffix in (".h", ".hpp"))
@@ -339,6 +374,20 @@ def main(argv=None):
                    if args.device_runtime else BASE_DEFINITIONS)
     includes = (("cody-device/simulator/native/audio_platform",) + INCLUDES +
                 ("cody-device/assets/cody/audio/codex-actions/generated", qr_inputs, qr_inputs / "include")) if args.device_runtime else INCLUDES
+    speech_commands = []
+    speech_enabled = args.device_runtime and sys.platform == "win32"
+    if speech_enabled:
+        definitions += speech_definitions()
+        includes += TTS_INCLUDES
+        speech_sources = speech_c_sources()
+        speech_objects = tuple(output / "speech" / source.with_suffix(".obj").name for source in speech_sources)
+        c_flags = ["-x", "c", "-std=gnu17", "-O2", "-D_USE_MATH_DEFINES"]
+        c_flags += [f"-D{definition}" for definition in definitions]
+        c_flags += [f"-I{ROOT / directory}" for directory in includes]
+        speech_commands = [[compiler, *c_flags, "-c", str(source), "-o", str(obj)]
+                           for source, obj in zip(speech_sources, speech_objects, strict=True)]
+        sources += (TTS_OWNER, output / "speech/tts_assets.cpp")
+        objects += speech_objects
     template_command = compile_command(compiler, includes, (*sources, *(DEVICE_AUDIO_SOURCES if args.device_runtime else ()),
                                               *(DEVICE_UI_SOURCES if args.device_runtime else ()),
                                               *objects), library, definitions, cxx_standard=20)
@@ -349,7 +398,8 @@ def main(argv=None):
         template_command += (["-lwinmm", "-Wl,/errorlimit:0"] if sys.platform == "win32" else ["-ldl"])
     pet_asm_command = [compiler, "-x", "assembler", "-c", str(pet_template), "-o", str(pet_object_template)]
     image_asm_command = [compiler, "-x", "assembler", "-c", str(image_template), "-o", str(image_object_template)]
-    commands = [muse_command, qr_command, pet_asm_command, image_asm_command, template_command] if args.device_runtime else [muse_command, template_command]
+    commands = ([muse_command, qr_command, pet_asm_command, image_asm_command, *speech_commands, template_command]
+                if args.device_runtime else [muse_command, template_command])
     # A cached library is usable only when both its sources and its binary agree.
     if not args.force and manifest_path.is_file() and library.is_file():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -386,6 +436,10 @@ def main(argv=None):
             raise RuntimeError(f"QR C compilation failed ({result.returncode}):\n{result.stdout}{result.stderr}")
         run_stage([compiler, "-x", "assembler", "-c", str(pet_assembly), "-o", str(pet_object)], staging, "pet-assembly")
         run_stage([compiler, "-x", "assembler", "-c", str(image_assembly), "-o", str(image_object)], staging, "image-assembly")
+    if speech_enabled:
+        generate_tts_assets("flash", staging / "speech")
+        for compile_speech in speech_commands:
+            run_stage(staged_command(compile_speech), staging, f"speech-{Path(compile_speech[-1]).stem}")
     run_stage(staged_command(command), staging, "compile")
     if source_provenance(args.device_runtime) != inputs:
         raise ValueError("Native runtime inputs changed during compilation; previous build retained")

@@ -27,6 +27,7 @@ enum class PreferenceId : uint8_t {
     PlaybackVolume = 15, MicrophoneGain = 16,
     QuietEnabled = 14, QuietStart = 17, QuietEnd = 18,
     Sofia = 19, CounterMode = 20, WeeklyAlarm = 21, IdleMode = 22, IdleDelay = 23, EventCody = 24, Parallax = 25, CharacterTheme = 26,
+    CounterPin = 27,
 };
 
 // No parameters: loads exact persisted values, creating only genuinely absent keys.
@@ -34,7 +35,7 @@ enum class PreferenceId : uint8_t {
 esp_err_t load_companion_preferences();
 
 // preference: Stable identity of the explicit user choice.
-// value: Boolean/mode 0/1, manual angle 0/180, brightness percent or local quiet minute 0..1439.
+// value: Boolean, mode, angle, percent, local quiet minute or stable Counter pin.
 // Exception: Returns the real validation, persistence, application or publication error.
 esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value);
 

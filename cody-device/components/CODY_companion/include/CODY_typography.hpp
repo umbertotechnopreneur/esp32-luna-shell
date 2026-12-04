@@ -23,6 +23,12 @@ inline const CODY2D::MonoFont &system()
     return HomeFonts::heading_font;
 }
 
+// No parameters. Smaller proportional face for the detail beneath a row label.
+inline const CODY2D::MonoFont &secondary()
+{
+    return HomeFonts::small_font;
+}
+
 // No parameters: fixed-advance face for aligned numbers, codes and measurement data.
 inline const CODY2D::MonoFont &monospace()
 {

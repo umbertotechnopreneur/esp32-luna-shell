@@ -40,6 +40,15 @@ extern int64_t now_us;
 extern esp_err_t read_error;
 }
 
+#if CODY_TEST_VOICE_ADMISSION
+namespace VoiceFixture {
+extern bool sounds_enabled;
+extern unsigned request_count;
+extern char text[32];
+extern LUNASHELL::SpeechLanguage language;
+}
+#endif
+
 namespace {
 using namespace CODY;
 using Kind = LUNASHELL::CodexEventKind;
@@ -56,6 +65,7 @@ void require(bool condition, const char *message)
     }
 }
 
+#if !CODY_TEST_VOICE_ADMISSION
 // target: Fixed canonical wire field including its null terminator.
 // value: Deliberately bounded fixture content, never real user data.
 template <size_t Size>
@@ -277,7 +287,7 @@ void check_choice_cards()
     }
 }
 
-// No parameters: long original replies remain readable and only Send requests transport.
+// No parameters: long replies remain readable and only the last review page can request transport.
 // Exception: Stops on lost text, an implicit reply, hidden selection or invalid circular bounds.
 void check_paged_reply_review()
 {
@@ -299,6 +309,7 @@ void check_paged_reply_review()
     retain_event_navigation(navigation, effect);
     std::string reviewed;
     uint8_t pages = 0;
+    const P::Action *action = nullptr;
     for (uint8_t page = 0; page == 0 || page < pages; ++page) {
         s_event_detail_page = page;
         scene = prepare(Route::DecisionConfirm27, SceneId::DecisionConfirm);
@@ -307,15 +318,29 @@ void check_paged_reply_review()
         for (uint8_t index = 0; index < s_event_plan.line_count; ++index) {
             if (s_event_plan.lines[index].top < 326) { reviewed += s_event_plan.lines[index].text; }
         }
-        require(std::strcmp(s_event_plan.actions[0].label, "Send reply") == 0,
-            "the full review always has an explicit Send reply action");
+        complete_narrative(scene);
+        navigation = event_navigation();
+        require(P::hit_back(s_event_plan, s_view.actions_visible, 40, 233),
+            "every reply review page retains the Back button");
+        if (page + 1U < pages) {
+            require(!s_view.action_visible && s_event_plan.action_count == 0 &&
+                P::release(s_event_plan, navigation, s_view.actions_visible, 233, 385, 233, 385, action) ==
+                    P::Effect::None && action == nullptr,
+                "the Send area neither draws nor admits touch before the final review page");
+        } else {
+            require(s_view.action_visible && s_event_plan.action_count == 1 &&
+                std::strcmp(s_event_plan.actions[0].label, "Send reply") == 0,
+                "the final review page offers an explicit Send reply action");
+        }
     }
     require(pages == 3 && reviewed == "3. " + std::string(63, 'L') + std::string(255, 'D'),
         "all canonical label and detail characters survive every review page");
     navigation = event_navigation();
-    const P::Action *action = nullptr;
     require(P::release(s_event_plan, navigation, true, 233, 240, 233, 240, action) == P::Effect::Render &&
         navigation.detail_page == 0 && action == nullptr, "tapping the last detail page returns to its beginning");
+    require(P::release(s_event_plan, navigation, true, 233, 385, 233, 385, action) == P::Effect::None &&
+        action == nullptr, "a former Send control cannot dispatch after its page changes");
+    navigation = event_navigation();
     require(P::release(s_event_plan, navigation, true, 233, 385, 233, 385, action) == P::Effect::None &&
         action != nullptr && action->id == P::ActionId::Send, "tapping Send does not scroll the review");
     require(P::activate(s_presented_event, event_context(), *action, navigation, effect) == ESP_OK &&
@@ -638,6 +663,11 @@ void check_home_lifecycle()
     technical.used = 25;
     technical.capacity = 100;
     technical.received_at_us = 1000000;
+    LUNASHELL::WifiSnapshot wifi{};
+    wifi.data_valid = wifi.connection_state_valid = wifi.started = wifi.connected = wifi.ip_acquired = true;
+    wifi.health = LUNASHELL::DeviceHealth::Ready;
+    wifi.last_error = ESP_OK;
+    copy_field(wifi.ip_address, "192.0.2.2");
     s_view = {};
     s_presented_activity = {};
     s_home_codex = false;
@@ -662,10 +692,10 @@ void check_home_lifecycle()
             link.app_presence.received_at_us = now_us;
         }
         bool changed = false;
-        require(present_companion_activity(now_us, scene, changed) == ESP_OK, "real Home presentation succeeds");
+        require(present_companion_activity(now_us, scene, changed, &wifi) == ESP_OK, "real Home presentation succeeds");
         // A newly entered route first completes its real entrance before any footer time is eligible.
         require(advance_scene(scene, 30000000) == ESP_OK &&
-            present_companion_activity(now_us, scene, changed) == ESP_OK,
+            present_companion_activity(now_us, scene, changed, &wifi) == ESP_OK,
             "only actually visible Home content admits the finite footer");
     };
     // expected: Exact English title from the actual prepared native scene.
@@ -705,18 +735,24 @@ void check_home_lifecycle()
     link.last_error = ESP_ERR_TIMEOUT;
     link.health = LUNASHELL::DeviceHealth::Degraded;
     present(34000000);
+    require(s_route == Route::Lost32 && title_is("Connection lost") && s_view.recovery_cause == RecoveryCause::Pc &&
+        s_view.action_id == OnboardingAction::Retry && scene.command_hints == nullptr,
+        "a retained PC timeout enters recovery while the simulated Wi-Fi stays connected");
+    link.retained_link_present = false;
+    present(34500000);
     require(s_route == Route::CompanionIdle16 && title_is("Local mode") && scene.activity_identity == nullptr &&
         scene.command_hints == nullptr && !s_home_codex,
-        "retained discovery keeps the local companion without stale Codex metrics");
+        "discovery without a retained link keeps the local companion without stale Codex metrics");
     HomeFixture::read_error = ESP_FAIL;
     bool changed = false;
-    require(present_companion_activity(35000000, scene, changed) == ESP_FAIL,
+    require(present_companion_activity(35000000, scene, changed, &wifi) == ESP_FAIL,
         "Home preserves the canonical read failure");
     require(s_command_hints.sampled_us == -1, "canonical source failure pauses the retained footer clock");
     HomeFixture::read_error = ESP_OK;
     link.state = LUNASHELL::CodexLinkState::Connected;
     link.last_error = ESP_OK;
     link.health = LUNASHELL::DeviceHealth::Ready;
+    link.retained_link_present = true;
     technical.compaction = LUNASHELL::CodexCompactionState::None;
     technical.compaction_valid = technical.compaction_age_valid = false;
     present(36000000);
@@ -740,11 +776,60 @@ void check_home_lifecycle()
         "onboarding reset preserves display-owner completion instead of replaying the introduction");
     HomeFixture::observation = nullptr;
 }
+#else
+// No parameters. Exercise real menu preparation and the worker's independent audio admission gate.
+// Exception: Fails on hidden instructions, actionable Sounds-off state or wrong speech input.
+void check_test_voice_admission()
+{
+    const SceneDefinition *definition = nullptr;
+    SceneFrame scene;
+    require(find_scene(SceneId::MakeItYours, definition) == ESP_OK && begin_scene(*definition, scene) == ESP_OK,
+        "Read aloud uses the authored Options scene");
+    s_route = Route::MakeItYours10;
+    s_options_page = OptionsPage::SynthVoice;
+    SettingsView settings{};
+    settings.options_error = ESP_OK;
+    auto &preferences = settings.options.preferences;
+    preferences.last_error = ESP_OK;
+    preferences.data_valid = true;
+    preferences.synth_voice_valid = true;
+    preferences.synth_voice_error = ESP_OK;
+
+    require(prepare_options_content(scene, &settings) == ESP_OK, "Read aloud lays out Sounds off");
+    require(s_view.preference_count == 3 && s_view.preferences[1].identity == PreferenceId::Sounds &&
+        s_view.preferences[1].control.enabled && s_view.preferences[2].action == OnboardingAction::TestSynthVoice &&
+        !s_view.preferences[2].control.enabled, "Sounds stays actionable and Test voice is disabled");
+    const auto &hint = s_view.lines[0].text;
+    require(s_view.line_count == 1 && std::string(hint.characters, hint.length) == ScreenText::kVoiceTestEnableSounds,
+        "Sounds off explains how to enable the voice test");
+
+    Command command{};
+    command.work = Work::TestSynthVoice;
+    command.generation = s_presentation_generation.load(std::memory_order_acquire);
+    Result off{};
+    execute_command(command, off);
+    require(off.error == ESP_ERR_INVALID_STATE && off.speech_request_id == 0 && VoiceFixture::request_count == 0,
+        "even an already queued voice test cannot reach speech with Sounds off");
+
+    preferences.sounds_enabled = VoiceFixture::sounds_enabled = true;
+    require(prepare_options_content(scene, &settings) == ESP_OK && s_view.preferences[2].control.enabled &&
+        s_view.line_count == 0, "Sounds on enables Test voice on a TTS-capable build");
+    Result on{};
+    execute_command(command, on);
+    require(on.error == ESP_OK && on.speech_request_id != 0 && VoiceFixture::request_count == 1 &&
+        VoiceFixture::language == LUNASHELL::SpeechLanguage::English &&
+        std::strcmp(VoiceFixture::text, "Hello from Cody") == 0, "one exact English test reaches the speech owner");
+}
+#endif
 } // namespace
 
 // No parameters: compile/run is available only through the explicitly requested native suite.
 int main()
 {
+#if CODY_TEST_VOICE_ADMISSION
+    check_test_voice_admission();
+    std::puts("Native Test voice admission passed: Sounds off sends no request; Sounds on admits the English phrase. Playback is outside this contract.");
+#else
     verify_shared_event_presentation();
     check_question_audio_schedule();
     check_bounded_text();
@@ -756,5 +841,6 @@ int main()
     check_reply_ready_notice();
     check_home_lifecycle();
     std::puts("Real Cody event presenter: numbered rows, complete review, queue selection, reveal gates and delivered-only success passed");
+#endif
     return 0;
 }

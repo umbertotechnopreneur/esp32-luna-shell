@@ -7,15 +7,17 @@
 #include "CODY_flat_menu.hpp"
 #include "CODY_boot_icons.hpp"
 #include "CODY_screen_content.hpp"
+#include "CODY_screen_resources.hpp"
 
 namespace CODY {
 
-enum class BootMenuAction : uint8_t { None, Settings, Events, Counters, About };
+enum class BootMenuAction : uint8_t { None, Settings, Events, Counters, About, Codex };
+inline constexpr size_t kBootMenuActionCount = static_cast<size_t>(BootMenuAction::Codex);
 
 // Display-owned controls retain their text buffers until the frame retires.
 struct BootMenuView {
-    std::array<CODY2D::CapsuleControl, 4> rows{};
-    char labels[4][20]{};
+    std::array<CODY2D::CapsuleControl, kBootMenuActionCount> rows{};
+    char labels[kBootMenuActionCount][20]{};
     uint32_t revision = 1;
     bool events_available = false;
     bool routes_available = false;
@@ -50,7 +52,8 @@ inline esp_err_t draw_boot_menu_rows(const void *state, CODY2D::Surface strip,
             strip.pixels[(y - first_row) * strip.stride + (x - first_column)] = star_color;
     }
     return FlatMenu::draw_custom(view.rows.size(), true, [&](size_t index) {
-        constexpr BootIcon icons[] = {BootIcon::Settings, BootIcon::Events, BootIcon::Counters, BootIcon::About};
+        constexpr BootIcon icons[] = {BootIcon::Settings, BootIcon::Events, BootIcon::Counters,
+            BootIcon::About, BootIcon::Codex};
         const auto &row = view.rows[index];
         constexpr int16_t icon_size = 64;
         // Keep the artwork inside its touch target and clear of its caption.
@@ -77,12 +80,15 @@ inline esp_err_t prepare_boot_menu(BootMenuView &view, const CODY2D::MonoFont &f
 {
     if (!view.prepared || view.events_available != events_available || view.routes_available != routes_available ||
         view.settings_available != settings_available) {
-        constexpr const char *labels[] = {"Settings", "Notifications", "Counters", "About"};
+        constexpr const char *labels[] = {"Settings", ScreenText::kNotifications, "Counters", "About", ScreenText::kCodex};
         constexpr CODY2D::ActionIcon icons[] = {CODY2D::ActionIcon::Gear,
-            CODY2D::ActionIcon::PlanAccount, CODY2D::ActionIcon::Statistics, CODY2D::ActionIcon::PlanPro};
-        constexpr CODY2D::Rect bounds[] = {{153, 103, 160, 97}, {74, 200, 151, 97},
-            {241, 200, 151, 97}, {153, 297, 160, 97}};
-        const bool enabled[] = {settings_available, routes_available && events_available, routes_available, routes_available};
+            CODY2D::ActionIcon::PlanAccount, CODY2D::ActionIcon::Statistics, CODY2D::ActionIcon::PlanPro,
+            CODY2D::ActionIcon::Link};
+        namespace Layout = ScreenLayout::BootMenu;
+        constexpr CODY2D::Rect bounds[] = {Layout::kSettings, Layout::kNotifications,
+            Layout::kCounters, Layout::kAbout, Layout::kCodex};
+        const bool enabled[] = {settings_available, routes_available && events_available, routes_available,
+            routes_available, routes_available};
         for (size_t i = 0; i < view.rows.size(); ++i) {
             auto &row = view.rows[i];
             row = {};
