@@ -18,8 +18,33 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
+
+
+QR_DIRECTORY = "cody-device/managed_components/espressif__qrcode"
+# The ESP-IDF lock pins espressif/qrcode 0.1.0~2. Verify the exact three compiler
+# inputs independently of the location of the component manager's local store.
+QR_INPUT_HASHES = {
+    f"{QR_DIRECTORY}/qrcodegen.c": "2e050dfb5d86a2e22842546efb034d27b5b5f56d29651c1e2eb5c5402870fb9c",
+    f"{QR_DIRECTORY}/qrcodegen.h": "d21849bb5509aa515cf3a61907dcc2e5f00245eb284a228dbab88043df8da743",
+    f"{QR_DIRECTORY}/include/qrcode.h": "f6fb6a1b439a6097fed128ad079b48040d20a25063678e81f78daaeb623ee636",
+}
+
+
+# root: Canonical checkout directory that owns the native build.
+# relative: Exact source identity from the generator or build manifest.
+# Raises ValueError for escaped sources or unexpected managed QR bytes, and OSError on read failure.
+def read_native_build_input(root: Path, relative: str) -> bytes:
+    path = (root / relative).resolve(strict=True)
+    qr_digest = QR_INPUT_HASHES.get(relative)
+    if qr_digest is None and not path.is_relative_to(root):
+        raise ValueError(f"Native build input escapes the checkout: {relative}")
+    data = path.read_bytes()
+    if qr_digest is not None and hashlib.sha256(data).hexdigest() != qr_digest:
+        raise ValueError(f"Native build input differs from the pinned QR component: {relative}")
+    return data
 
 
 # No parameters: source runs use checkout/artifacts; packaged runs use the executable location.

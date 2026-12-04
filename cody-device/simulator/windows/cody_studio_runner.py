@@ -14,7 +14,7 @@ from PIL import Image
 from cody_native_runtime import ROOT
 from cody_studio_catalog import RENDERING_MODES, entry_for, routes_for
 from cody_studio_scenario import default_scenario, scenario_revision, validate_scenario
-from runtime_paths import simulator_library_path
+from runtime_paths import read_native_build_input, simulator_library_path
 
 ARTIFACT_ROOT = (ROOT / "artifacts/simulator").resolve()
 CAPTURE_ROOT = ARTIFACT_ROOT / "studio/captures"
@@ -49,8 +49,7 @@ def verify_current_build():
     if manifest.get("schema") != "cody.host-graphics.v1" or not isinstance(inputs, dict) or not required.issubset(inputs):
         raise ValueError("Native Studio build provenance is incomplete; regenerate the native device runtime")
     for relative, digest in inputs.items():
-        source = (ROOT / relative).resolve(strict=True)
-        if not source.is_relative_to(ROOT) or hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+        if hashlib.sha256(read_native_build_input(ROOT, relative)).hexdigest() != digest:
             raise ValueError(f"Stale native Studio build input: {relative}; regenerate the native device runtime")
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
     if digest != manifest.get("library_sha256"):

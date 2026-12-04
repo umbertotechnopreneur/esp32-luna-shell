@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
 from scripts.common.cody_native_checks import compile_command, resolve_compiler, run_stage
 from scripts.common.cody_host_compiler import prepare_host_compiler, simulator_library_flags
-from runtime_paths import simulator_library_path
+from runtime_paths import QR_DIRECTORY, QR_INPUT_HASHES, read_native_build_input, simulator_library_path
 from scripts.generators.generate_cody_simulator_audio import PET_ASSETS, select_pet_compiler, write_pet_assembler
 from scripts.generators.cody_host_device_assets import IMAGES, write_device_image_assembler
 
@@ -108,8 +108,6 @@ SOURCES = (
 )
 MUSE_DIR = "cody-device/components/CODY_companion/third_party/muse"
 MUSE_SOURCE = f"{MUSE_DIR}/muse_pixel.c"
-QR_DIR = "cody-device/managed_components/espressif__qrcode"
-QR_SOURCE = f"{QR_DIR}/qrcodegen.c"
 INCLUDES = (
     "cody-device/simulator/native/platform",
     "cody-device/components/CODY2D/include",
@@ -130,8 +128,6 @@ INCLUDES = (
     "cody-device/assets/cody/personality-icons/generated",
     "cody-device/assets/cody/appearance/jelly-scanline/generated",
     "cody-device/assets/branding/VibeWare/generated",
-    QR_DIR,
-    f"{QR_DIR}/include",
 )
 DEVICE_ONLY = frozenset((
     "cody-device/simulator/native/CODY_host_display.cpp",
@@ -203,12 +199,13 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# No parameters: gathers compiled sources, production headers and authored catalogs.
-# Raises OSError for unreadable source trees or missing required inputs.
+# device_runtime: Whether the full native simulator's hardware-facing sources are included.
+# Raises OSError for unreadable inputs or ValueError for escaped sources or unpinned managed QR bytes.
 def source_provenance(device_runtime=False):
-    paths = {ROOT / source for source in (*SOURCES, MUSE_SOURCE, QR_SOURCE, f"{QR_DIR}/qrcodegen.h")}
+    paths = {ROOT / source for source in (*SOURCES, MUSE_SOURCE)}
     paths.add(ROOT / "cody-device/simulator/native/CODY_host_settings.cpp")
     if device_runtime:
+        paths.update(ROOT / source for source in QR_INPUT_HASHES)
         paths.update(ROOT / source for source in DEVICE_AUDIO_SOURCES)
         paths.update(ROOT / source for source in DEVICE_UI_SOURCES)
         paths.update(ROOT / path for path in (
@@ -245,7 +242,18 @@ def source_provenance(device_runtime=False):
         "scripts/common/cody_host_compiler.py",
         "cody-device/simulator/windows/runtime_paths.py",
     ))
-    return {path.relative_to(ROOT).as_posix(): digest(path) for path in sorted(paths)}
+    sources = sorted(path.relative_to(ROOT).as_posix() for path in paths)
+    return {source: hashlib.sha256(read_native_build_input(ROOT, source)).hexdigest()
+            for source in sources}
+
+
+# destination: Build-private compiler include path; nothing in the managed store is modified.
+# Raises OSError on missing/unwritable inputs or ValueError if a pinned QR file changed.
+def stage_qr_sources(destination):
+    for relative in QR_INPUT_HASHES:
+        output = destination / Path(relative).relative_to(QR_DIRECTORY)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(read_native_build_input(ROOT, relative))
 
 
 # compiler: Existing native host driver.
@@ -261,11 +269,12 @@ def muse_compile_command(compiler, output):
 
 
 # compiler: Existing host C compiler driver.
+# inputs: Build-private copy of the hash-verified Espressif QR component inputs.
 # output: Artifact-owned QR object; links Espressif's unmodified C encoder.
-# Exception: Propagates compiler availability or execution failures to the caller.
-def qr_compile_command(compiler, output):
-    source = str(ROOT / QR_SOURCE)
-    include = str(ROOT / QR_DIR)
+# Exception: None. This describes a command without invoking the compiler.
+def qr_compile_command(compiler, inputs, output):
+    source = str(inputs / "qrcodegen.c")
+    include = str(inputs)
     if Path(compiler).stem.lower() == "cl":
         return [compiler, "/nologo", "/TC", "/std:c11", "/O2", "/MD", "/c",
                 f"/I{include}", source, f"/Fo{output}"]
@@ -309,7 +318,8 @@ def main(argv=None):
     muse_object = output / "muse_pixel.obj"
     qr_object = output / "qrcodegen.obj"
     muse_command = muse_compile_command(compiler, muse_object)
-    qr_command = qr_compile_command(compiler, qr_object)
+    qr_inputs = output / "qr-inputs"
+    qr_command = qr_compile_command(compiler, qr_inputs, qr_object)
     legacy_only = frozenset((
         "cody-device/simulator/native/CODY_host_graphics.cpp",
         "cody-device/simulator/native/CODY_host_personality_behavior.cpp",
@@ -328,7 +338,7 @@ def main(argv=None):
     definitions = (("CODY_ENABLE_PEARL_JELLY=0", "CODY_HOST_SIMULATOR=1") + DEVICE_DEFINITIONS
                    if args.device_runtime else BASE_DEFINITIONS)
     includes = (("cody-device/simulator/native/audio_platform",) + INCLUDES +
-                ("cody-device/assets/cody/audio/codex-actions/generated",)) if args.device_runtime else INCLUDES
+                ("cody-device/assets/cody/audio/codex-actions/generated", qr_inputs, qr_inputs / "include")) if args.device_runtime else INCLUDES
     template_command = compile_command(compiler, includes, (*sources, *(DEVICE_AUDIO_SOURCES if args.device_runtime else ()),
                                               *(DEVICE_UI_SOURCES if args.device_runtime else ()),
                                               *objects), library, definitions, cxx_standard=20)
@@ -370,6 +380,7 @@ def main(argv=None):
                        str(image_object_template), str(output / image_object.name)) for part in command]
         write_pet_assembler(pet_assembly)
         write_device_image_assembler(image_assembly)
+        stage_qr_sources(staging / qr_inputs.name)
         result = subprocess.run(staged_command(qr_command), cwd=ROOT, capture_output=True, text=True, timeout=240)
         if result.returncode != 0:
             raise RuntimeError(f"QR C compilation failed ({result.returncode}):\n{result.stdout}{result.stderr}")

@@ -41,6 +41,7 @@ from cody_studio_runner import load_capture
 import cody_studio_runner as studio_runner
 from cody_studio_scenario import (default_scenario, load_scenario, save_scenario,
                                   scenario_revision, validate_scenario)
+import runtime_paths
 
 OUTPUT = ROOT / "artifacts/simulator/studio-checks"
 PILOT_CASES = {
@@ -1060,6 +1061,41 @@ class BuildProvenanceContractTests(unittest.TestCase):
             library.write_bytes(b"replaced library fixture")
             with self.assertRaisesRegex(ValueError, "library"):
                 studio_runner.verify_current_build()
+
+
+    # self: Mapped paths model a shared ESP-IDF component store without platform link privileges.
+    # Raises AssertionError if an escaped source, unlisted header or changed pinned QR file is accepted.
+    def test_only_pinned_qr_inputs_may_resolve_to_a_shared_store(self):
+        parent = fixture_directory()
+        checkout = parent / "checkout"
+        shared = parent / "shared"
+        shared.mkdir()
+        qr = f"{runtime_paths.QR_DIRECTORY}/qrcodegen.c"
+        unexpected = f"{runtime_paths.QR_DIRECTORY}/extra.h"
+        ordinary = "source.cpp"
+        original = b"pinned QR fixture"
+        for name in (qr, unexpected, ordinary):
+            (shared / Path(name).name).write_bytes(original)
+        resolve = Path.resolve
+
+        # candidate: Exact input whose parent link is simulated by this fixture.
+        # strict: The caller's original filesystem resolution policy.
+        # Raises original path errors for any entry outside these three fixtures.
+        def resolved(candidate, *, strict=False):
+            for name in (qr, unexpected, ordinary):
+                if candidate == checkout / name:
+                    return shared / Path(name).name
+            return resolve(candidate, strict=strict)
+
+        with patch.object(Path, "resolve", new=resolved), patch.dict(
+                runtime_paths.QR_INPUT_HASHES, {qr: hashlib.sha256(original).hexdigest()}):
+            self.assertEqual(runtime_paths.read_native_build_input(checkout, qr), original)
+            for escaping in (ordinary, unexpected):
+                with self.assertRaisesRegex(ValueError, "escapes the checkout"):
+                    runtime_paths.read_native_build_input(checkout, escaping)
+            (shared / Path(qr).name).write_bytes(b"modified QR fixture")
+            with self.assertRaisesRegex(ValueError, "differs from the pinned QR component"):
+                runtime_paths.read_native_build_input(checkout, qr)
 
 
 class NativeWorkerTests(unittest.TestCase):

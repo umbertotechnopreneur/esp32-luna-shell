@@ -24,7 +24,7 @@ import json
 import os
 from pathlib import Path
 import uuid
-from runtime_paths import simulator_library_path
+from runtime_paths import read_native_build_input, simulator_library_path
 
 ROOT = Path(__file__).resolve().parents[3]
 _RUNTIME_LIBRARIES = {}
@@ -88,8 +88,7 @@ def load_runtime_library(driver="graphics"):
     if not isinstance(inputs, dict) or not required.issubset(inputs):
         raise ValueError("Native runtime provenance is incomplete; regenerate cody-simulator-graphics")
     for source, expected in inputs.items():
-        path = (ROOT / source).resolve()
-        if not path.is_relative_to(ROOT) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        if hashlib.sha256(read_native_build_input(ROOT, source)).hexdigest() != expected:
             raise ValueError(f"Stale native runtime input {source}; regenerate cody-simulator-graphics")
     payload = library.read_bytes()
     library_digest = hashlib.sha256(payload).hexdigest()
