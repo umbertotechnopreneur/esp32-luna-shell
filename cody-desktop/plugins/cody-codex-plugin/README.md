@@ -1,3 +1,7 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\worktrees\live-audio\cody-desktop\plugins\cody-codex-plugin\README.md`<br>
+> **Path relative to the Cody repository root** `cody-desktop/plugins/cody-codex-plugin/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # CCP - Cody's Codex Plugin
@@ -189,6 +193,45 @@ The owner declined separately billed APIs on 15 October. Future built-in voice
 integration remains deferred until the existing Desktop host exposes a usable
 public ingress. The public experimental queue may change with Codex versions;
 setup/native errors remain visible instead of switching to a private integration.
+
+## Work notes and spoken questions
+
+On the voice-enabled Cody firmware open **Settings > Audio > Voice tools**. Choose **Work note** to capture a clip, or **Talk to Cody** for a spoken question or Live conversation. The paired desktop plugin owns the API connection. Enable only the modes you want in the environment of the PC process that starts the broker, then restart that broker to pick up its environment. Keep the existing API key in the PC environment. These modes use their own API billing.
+
+| Mode | PC configuration | What happens |
+| --- | --- | --- |
+| Work note | `CODY_WORK_NOTES=1` | Save a clip of up to 60 seconds to the per-user PC inbox at END. Tap Save to submit. At 60 seconds capture pauses for Save or Cancel. Capture needs an authenticated PC, including when there is no followed chat. The worker uses `OPENAI_API_KEY` for `gpt-transcribe` and a structured draft from `gpt-6.2-sol`. |
+| Ask Cody | `CODY_VOICE_ASK=1` and `OPENAI_API_KEY` | Start a question and speak. Choose Send, or hold and release BOOT after listening begins. Realtime mini calls the PC for activity or context and streams its spoken response to Cody. |
+| Live conversation | `CODY_VOICE_LIVE=1` and `OPENAI_API_KEY` | Open a full-duplex GPT-Live session with the same two PC reads. Interrupt keeps the microphone open. Finish ends the conversation. The recording limit is five minutes. |
+
+The authenticated local audio link uses the plugin's audio requirements. Ask and Live also require [the optional WebSocket dependency](mcp/requirements-conversation.txt) in the plugin interpreter. `ccp_audio_status` reports the reason when a mode is unavailable. Its native queue fields describe the original Codex attachment route.
+
+### From microphone to review
+
+```mermaid
+sequenceDiagram
+    participant D as Cody
+    participant P as Paired PC
+    participant A as OpenAI API
+    D->>P: Encrypted PCM, then END for this note
+    P->>P: Commit WAV and note ID to the private inbox
+    P-->>D: Saved receipt
+    P->>A: WAV for transcription
+    A-->>P: Transcript
+    P->>A: Transcript for a structured draft
+    A-->>P: Title, summary, actions and source phrases
+    P->>P: Present draft for user review
+```
+
+On the PC, ask Codex to list or read work notes. Review the complete transcript, title, summary and proposed actions. Each action carries its supporting phrase. `ccp_work_note_edit` accepts a revised transcript or draft. Correcting just the transcript regenerates the draft without repeating transcription. Confirm and discard apply to the displayed revision. Confirmation saves the approved note locally and releases its WAV. Creating a task in another system is a separate user action. A note keeps the same identity on retransmission. After an ambiguous provider outcome, review the reported stage and request a retry explicitly. The source recording must reach the paired PC before offline processing can resume.
+
+For a short, unambiguous review requested on the physical Cody, use the existing paired semantic-question flow. Show the complete proposed action, retain its note ID and revision on the PC, and apply the user's choice only after the device answer is acknowledged. Use the PC for editing text or reviewing proposals that cannot fit on the display.
+
+### Spoken facts and playback
+
+Ask and Live bind the followed chat at START. The PC checks that identity again on a tool read, enforces the source age, and computes remaining context from the reported window and last call. The response covers the observed chat and timestamp. An expired observation, changed chat or ongoing compaction can make context unavailable.
+
+The device pulls ordered 16 kHz PCM from the PC. Realtime mini uses 24 kHz on its API connection and the PC resamples both ways. Live uses 16 kHz directly. Streaming, speaker drain and session closure have separate acknowledgements. Live uses local speech detection and an Interrupt control. Echo rejection, the audible interruption point and end-to-end latency still require measurements on the physical board.
 
 ## Followed-chat tokens and compaction
 
@@ -629,3 +672,7 @@ acceptance are tracked in [TODO.md](../../../TODO.md).
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\worktrees\live-audio\cody-desktop\plugins\cody-codex-plugin\README.md`<br>
+> **Path relative to the Cody repository root** `cody-desktop/plugins/cody-codex-plugin/README.md`

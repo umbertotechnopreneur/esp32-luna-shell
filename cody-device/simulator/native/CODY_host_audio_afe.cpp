@@ -38,12 +38,15 @@ bool setVoiceInputRouteAvailable(bool available)
 // trigger: Original native request identity.
 // started: Optional output; no simulated host capture is admitted.
 // Exception: Returns NOT_SUPPORTED and never fabricates microphone or LAN state.
-esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started)
+esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started, VoiceInputMode mode)
 {
-    (void)trigger;
+    (void)trigger; (void)mode;
     if (started) *started = false;
     return ESP_ERR_NOT_SUPPORTED;
 }
+
+// session: The host preview has no physical reply to interrupt.
+esp_err_t interruptVoiceReply(int64_t session) { (void)session; return ESP_ERR_NOT_SUPPORTED; }
 
 // expected_started_at_us: Unavailable session identity from a native input gesture.
 // accepted: Receives false because no host capture owner exists.

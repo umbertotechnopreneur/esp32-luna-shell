@@ -34,7 +34,7 @@ class VoiceInputBoundaries(unittest.TestCase):
             "esp_err_t publish(", "bool active()", "esp_err_t start_countdown_locked(",
             "esp_err_t begin_listening_locked(", "esp_err_t advance_countdown_locked(",
             "esp_err_t LUNASHELL::requestVoiceInput(",
-            "esp_err_t LUNASHELL::beginVoiceInputCountdown(",
+            "esp_err_t LUNASHELL::beginVoiceInputCountdown(", "esp_err_t LUNASHELL::interruptVoiceReply(",
             "void LUNASHELL::feedVoiceInput(", "static esp_err_t cancel_voice_input_locked()",
             "esp_err_t LUNASHELL::cancelVoiceInput()", "esp_err_t LUNASHELL::finishVoiceInput(",
             "esp_err_t LUNASHELL::cancelVoiceInput(int64_t",
@@ -49,14 +49,14 @@ class VoiceInputBoundaries(unittest.TestCase):
             ["scripts/tests/cody_native/voice_input_owner_contract.cpp"], executable), output, "compile")
         run_stage([str(executable)], output, "owner")
 
-    # self: Executes the actual physical-wake admission wrapper with fake owner boundaries.
-    # Raises on compilation, source extraction or an incorrect wake/shutdown distinction.
-    def test_completed_physical_wake_admits_one_voice_request(self):
+    # self: Exercises the real wake delegation and debounced Ask release against synthetic owners.
+    # Raises on incorrect wake forwarding, premature send or interception of unrelated button actions.
+    def test_power_wake_and_ask_button_release(self):
         output = ROOT / "artifacts/checks/voice-wake-owner"
         output.mkdir(parents=True, exist_ok=True)
         source_path = ROOT / "cody-device/components/LUNASHELL_platform/src/power/LUNASHELL_power.cpp"
         source = source_path.read_text(encoding="utf-8")
-        signatures = ("bool voice_input_is_active(", "esp_err_t wake_from_user_input(")
+        signatures = ("esp_err_t wake_from_user_input(", "bool consume_ask_boot(")
         (output / "voice_wake_under_test.inc").write_text(
             "\n\n".join(function_text(source, signature, str(source_path)) for signature in signatures),
             encoding="utf-8")
@@ -212,6 +212,7 @@ class VoiceInputBoundaries(unittest.TestCase):
         self.receiver.accept(self.packet(0, 1), self.source)
         recording = next(iter(self.receiver.records.values()))
         recording.pcm = bytearray(audio.MAX_PCM)
+        recording.received_bytes = len(recording.pcm)
         self.receiver.accept(self.packet(1, 2, bytes(32)), self.source)
         self.assertEqual(recording.status, 5)
         self.assertEqual(len(recording.pcm), audio.MAX_PCM)

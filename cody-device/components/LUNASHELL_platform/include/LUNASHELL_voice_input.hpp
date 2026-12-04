@@ -9,7 +9,7 @@ namespace LUNASHELL {
 
 enum class VoiceInputPhase : uint8_t {
     Idle, Listening, Sending, Cancelling, Received, Delivered, Cancelled, Unconfirmed, Failed,
-    Preparing, StartCountdown, SendCountdown, AwaitingPc
+    Preparing, StartCountdown, SendCountdown, AwaitingPc, ReviewNote
 };
 
 // phase: Owner-published phase that still needs capture or delivery service.
@@ -18,7 +18,7 @@ constexpr bool voice_input_phase_active(VoiceInputPhase phase)
     using Phase = VoiceInputPhase;
     return phase == Phase::Preparing || phase == Phase::StartCountdown || phase == Phase::AwaitingPc ||
         phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending ||
-        phase == Phase::Cancelling || phase == Phase::Received;
+        phase == Phase::Cancelling || phase == Phase::Received || phase == Phase::ReviewNote;
 }
 
 // phase: Owner-published phase eligible for an explicit pre-END cancellation.
@@ -26,9 +26,10 @@ constexpr bool voice_input_phase_cancellable(VoiceInputPhase phase)
 {
     using Phase = VoiceInputPhase;
     return phase == Phase::Preparing || phase == Phase::StartCountdown || phase == Phase::AwaitingPc ||
-        phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending;
+        phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending || phase == Phase::ReviewNote;
 }
 enum class VoiceInputTrigger : uint8_t { WakeWord, DoubleTap, StandbyWake, DeviceButton };
+enum class VoiceInputMode : uint8_t { Dictation = 0, WorkNote = 'N', Ask = 'Q', Live = 'L' };
 enum class VoiceInputFailure : uint8_t { None, Microphone, Transport, PcRejected, Destination };
 
 inline constexpr size_t kVoiceDestinationTitleCapacity = 23;
@@ -50,9 +51,11 @@ struct VoiceInputObservation {
     int64_t capturing_started_at_us = 0;
     int64_t changed_at_us = 0;
     char destination_title[kVoiceDestinationTitleCapacity]{}; // Frozen display title or empty while resolving the destination.
+    VoiceInputMode mode = VoiceInputMode::Dictation;
+    bool reply_playing = false;
     bool end_sent = false; // The complete END datagram left Cody. Native admission is separate.
 };
-static_assert(sizeof(VoiceInputObservation) <= 64, "Voice projection must stay within its bounded caller budget");
+static_assert(sizeof(VoiceInputObservation) <= 72, "Voice projection must stay within its bounded caller budget");
 
 // Admission uses a single current policy/route snapshot without copying radio or audio history.
 struct VoiceInputAdmissionObservation {
@@ -67,7 +70,12 @@ static_assert(sizeof(VoiceInputAdmissionObservation) <= 8, "Voice admission must
 // started: Optional result, true only after this request successfully publishes Preparing.
 // Exception: Returns original errors. An unavailable UI route, Dictation Off or a local
 // touch without the LAN route is an intentional ESP_OK no-op with started=false.
-esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started = nullptr);
+// mode: Selected product destination. Existing button and wake callers default to native dictation.
+esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started = nullptr,
+                            VoiceInputMode mode = VoiceInputMode::Dictation);
+// session: Retired listening screen identity. Only a current Live reply can be interrupted.
+// Exception: A stale gesture is ignored; original device errors are returned.
+esp_err_t interruptVoiceReply(int64_t session);
 // available: The display owner has retired a route that admits new dictation.
 // Returns whether a voice session still needs its controls; it does not cancel that session.
 bool setVoiceInputRouteAvailable(bool available);

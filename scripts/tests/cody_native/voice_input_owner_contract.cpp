@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 
 #define ESP_LOGE(...) ((void)0)
@@ -16,7 +17,18 @@ int16_t storage[kSamples]{};
 int16_t *s_ring = storage;
 size_t s_read, s_write, s_count, s_inflight_samples, s_window_read, s_window_count, s_reserved, s_packet_size;
 uint32_t s_sequence, s_ack_counter, s_silence_samples;
-uint8_t s_session[16];
+uint8_t s_session[16], s_destination_digest[32]{};
+bool s_route_available = true;
+struct {
+    bool interrupt = false, barrier = false;
+    uint32_t speech_frames = 0;
+} s_control;
+namespace LUNASHELL::voice_reply {
+// No parameters: a synthetic speaker owner is available for a fresh voice-mode request.
+esp_err_t reset() { return ESP_OK; }
+// discard: The fixture has no physical speaker queue. Track the canonical control flag instead.
+void finish(bool discard) { (void)discard; }
+}
 bool s_begun, s_final, s_publication_pending, s_destination_refresh_requested;
 int64_t s_last_ack_at, s_countdown_deadline_us, now_us = 1000000;
 LUNASHELL::VoiceInputObservation s_observation, published;
@@ -99,6 +111,26 @@ void begin()
 int main()
 {
     using namespace LUNASHELL;
+    bool note_started = false;
+    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, &note_started, VoiceInputMode::WorkNote) == ESP_OK && note_started);
+    assert(published.mode == VoiceInputMode::WorkNote && std::strcmp(published.destination_title, "Work notes on PC") == 0);
+    for (const auto byte : s_destination_digest) assert(byte == 0);
+    assert(beginVoiceInputCountdown(published.started_at_us, note_started) == ESP_OK && note_started);
+    assert(published.phase == VoiceInputPhase::AwaitingPc);
+    s_begun = true;
+    assert(advance_countdown_locked(now_us, true) == ESP_OK);
+    feedVoiceInput(storage, kSilenceSamples, false, ESP_OK);
+    assert(s_observation.phase == VoiceInputPhase::Listening);
+    // Simulate the acknowledged prefix of an almost-full minute, leaving one real frame.
+    s_observation.captured_samples = kUtteranceSamples - 1;
+    s_observation.acknowledged_samples = kUtteranceSamples - 1;
+    s_count = 0;
+    feedVoiceInput(storage, 1, true, ESP_OK);
+    assert(published.phase == VoiceInputPhase::ReviewNote && !published.end_sent);
+    feedVoiceInput(storage, 32, true, ESP_OK);
+    assert(s_observation.captured_samples == kUtteranceSamples);
+    assert(finishVoiceInput(published.started_at_us, note_started) == ESP_OK && note_started);
+    assert(published.phase == VoiceInputPhase::Sending);
     prepare();
     const int64_t pending_identity = published.started_at_us;
     feedVoiceInput(storage, 16000, true, ESP_OK);

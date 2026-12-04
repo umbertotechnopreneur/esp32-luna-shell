@@ -234,12 +234,14 @@ esp_err_t DeviceSnapshotService::reportVoiceInput(const VoiceInputObservation &i
         input.phase == VoiceInputPhase::Delivered || input.phase == VoiceInputPhase::Cancelled ||
         input.phase == VoiceInputPhase::Unconfirmed || input.phase == VoiceInputPhase::Failed ||
         input.phase == VoiceInputPhase::Preparing || input.phase == VoiceInputPhase::StartCountdown ||
-        input.phase == VoiceInputPhase::SendCountdown || input.phase == VoiceInputPhase::AwaitingPc;
+        input.phase == VoiceInputPhase::SendCountdown || input.phase == VoiceInputPhase::AwaitingPc ||
+        (input.phase == VoiceInputPhase::ReviewNote && input.mode == VoiceInputMode::WorkNote);
     const bool countdown = input.phase == VoiceInputPhase::StartCountdown || input.phase == VoiceInputPhase::SendCountdown;
     const bool capture_pending = input.phase == VoiceInputPhase::Preparing || input.phase == VoiceInputPhase::StartCountdown ||
         input.phase == VoiceInputPhase::AwaitingPc;
     const bool recording_phase = input.phase == VoiceInputPhase::Listening || input.phase == VoiceInputPhase::SendCountdown ||
-        input.phase == VoiceInputPhase::Sending || input.phase == VoiceInputPhase::Received || input.phase == VoiceInputPhase::Delivered;
+        input.phase == VoiceInputPhase::Sending || input.phase == VoiceInputPhase::Received || input.phase == VoiceInputPhase::Delivered ||
+        input.phase == VoiceInputPhase::ReviewNote;
     const bool known_failure = input.failure == VoiceInputFailure::None ||
         ((input.failure == VoiceInputFailure::Microphone || input.failure == VoiceInputFailure::PcRejected ||
             input.failure == VoiceInputFailure::Destination) &&

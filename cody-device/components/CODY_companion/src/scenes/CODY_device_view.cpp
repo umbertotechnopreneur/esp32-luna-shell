@@ -666,7 +666,10 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
     const auto prepare = [&](const char *status, const char *detail = "", const char *first = nullptr,
                              const char *second = nullptr) {
         const bool has_destination = voice.destination_title[0] != '\0';
-        return prepare_device_message(view, frame, has_destination ? "Dictation to" : "Dictation", status,
+        using Mode = LUNASHELL::VoiceInputMode;
+        const char *title = voice.mode == Mode::WorkNote ? "Work note" : voice.mode == Mode::Ask ? "Ask Cody" :
+            voice.mode == Mode::Live ? "Live conversation" : has_destination ? "Dictation to" : "Dictation";
+        return prepare_device_message(view, frame, title, status,
             has_destination ? voice.destination_title : detail, first, second, has_destination ? detail : "",
             DeviceMessageLayout::Voice);
     };
@@ -689,14 +692,26 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
     case Phase::Listening:
         // The capture owner checks for PCM on release. Its public observation
         // does not publish the private buffer size for every incoming block.
+        if (voice.mode == LUNASHELL::VoiceInputMode::Live)
+            return prepare(voice.reply_playing ? "Cody is speaking" : "Listening", "", "Finish",
+                voice.reply_playing ? "Interrupt" : "Cancel");
+        if (voice.mode == LUNASHELL::VoiceInputMode::WorkNote) return prepare("Recording", "", "Save", "Cancel");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Ask) return prepare("Listening", "Hold + release BOOT", "Send", "Cancel");
         return prepare("Listening", "", "Send", "Cancel");
+    case Phase::ReviewNote:
+        return prepare("Recording complete", "Save this note?", "Save", "Cancel");
     case Phase::Sending:
         return prepare("Sending audio");
     case Phase::Cancelling:
         return prepare("Cancelling");
     case Phase::Received:
+        if (voice.mode == LUNASHELL::VoiceInputMode::WorkNote) return prepare("On your PC", "Preparing your note");
+        if (voice.mode != LUNASHELL::VoiceInputMode::Dictation)
+            return prepare(voice.reply_playing ? "Cody is speaking" : "Waiting for reply");
         return prepare("On your PC", "Waiting for Codex");
     case Phase::Delivered:
+        if (voice.mode == LUNASHELL::VoiceInputMode::WorkNote) return prepare("Saved on your PC", "Review your note");
+        if (voice.mode != LUNASHELL::VoiceInputMode::Dictation) return prepare("Finished");
         return prepare("Sent to Codex");
     case Phase::Cancelled:
         return prepare("Discarded");

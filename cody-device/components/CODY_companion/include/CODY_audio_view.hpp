@@ -28,6 +28,9 @@ struct AudioView {
     std::array<std::array<char, 20>, 3> labels{};
     std::array<char, 24> legend{};
     CODY2D::CapsuleControl close{};
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    CODY2D::TextLine voice_tools{};
+#endif
     const CODY2D::MonoFont *title_font = nullptr;
     const CODY2D::MonoFont *body_font = nullptr;
     uint32_t revision = 0;
@@ -40,7 +43,7 @@ struct AudioView {
     esp_err_t settings_error = ESP_OK;
     bool valid = false;
 };
-static_assert(sizeof(AudioView) <= 768, "Audio presentation uses bounded display storage");
+static_assert(sizeof(AudioView) <= 848, "Audio presentation uses bounded display storage");
 
 // audio: Canonical audio projection already aged by DeviceSnapshotService.
 // read_error: Original snapshot or microphone-demand admission error.
@@ -64,6 +67,12 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
 // view: Last completely presented Audio page.
 // point: Logical touch position in the same orientation as the visible control.
 bool audio_close_at(const AudioView &view, CODY2D::Point point);
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+// view: Retired Audio page containing the Voice tools action.
+// point: Logical touch position.
+bool audio_voice_tools_at(const AudioView &view, CODY2D::Point point);
+#endif
 
 // view: Last completely presented Audio page with enabled controls.
 // point: Logical touch position in the retired orientation.

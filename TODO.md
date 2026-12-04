@@ -1,10 +1,16 @@
 > **File name** `TODO.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\TODO.md`<br>
+> **Full path** `E:\Cody\worktrees\live-audio\TODO.md`<br>
 > **Path relative to the repository root** `TODO.md`
 
 # Active work
 
 This file tracks open implementation and acceptance. See [planned-todo.md](planned-todo.md) for deferred work and development history. Apply [AGENTS.md](AGENTS.md) to each operation. An owner request authorizes relevant validation; physical device operations require separate authorization.
+
+## Voice tools on the paired PC
+
+- On a voice-enabled 1.75C, verify the receipt for a saved work note with the PC online and the Internet disconnected. Compare the reviewed transcript and actions after connection returns. Check the ordinary Codex WAV attachment route separately.
+- With API use enabled, measure button-to-first-audible-word time for a question about the followed chat. Check Italian names, numeric accuracy, changed chats and stale or compacted samples.
+- For Live, measure speaker and microphone under double talk at several levels. Check manual and voice interruption, stale-packet rejection, speaker drain and session closure after link loss. The physical device and live service are separate acceptance steps.
 
 ## Current owner queue
 
@@ -313,5 +319,5 @@ After the updated plugin loads, use a genuine new prompt to verify one advisory 
 If an authorized build reproduces the ESP-DSP GCC internal segmentation fault in `dspi_conv_f32_ansi.c`, retain the invocation and diagnostic. Establish a reason beyond reproduction and obtain fresh authorization before any rerun.
 
 > **File name** `TODO.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\TODO.md`<br>
+> **Full path** `E:\Cody\worktrees\live-audio\TODO.md`<br>
 > **Path relative to the repository root** `TODO.md`
