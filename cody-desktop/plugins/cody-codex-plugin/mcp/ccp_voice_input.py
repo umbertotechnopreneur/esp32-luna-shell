@@ -259,6 +259,41 @@ class VoiceInputServer:
             cursor += 1
         return blocks
 
+    # device: Authenticated paired identity.
+    # session: Exact utterance identity.
+    # presence: Original authenticated discovery nonce.
+    # key: Session-scoped authenticated encryption key.
+    # source: Retained UDP endpoint.
+    # payload: Validated START plaintext.
+    # now: Admission time used for the existing native readiness gate.
+    # Exceptions: Raises ValueError when the bounded active recording slots are occupied.
+    def start_recording(self, device, session, presence, key, source, payload, now):
+        if sum((not item.finished or item.conversation is not None) and item.status not in REJECTED_STATUSES
+               for item in self.records.values()) >= MAX_ACTIVE:
+            raise ValueError("Audio receiver is full")
+        conversation_mode = CONVERSATION_START.get(payload)
+        thread_id = ""
+        # Only the native WAV queue targets a selected Codex conversation.
+        if len(payload) == CHAT_DIGEST_BYTES:
+            candidate = self.responder._activity.voice_destination()
+            if candidate and hmac.compare_digest(payload, hashlib.sha256(candidate.encode("ascii")).digest()):
+                thread_id = candidate
+        recording = Recording(device, session, presence, key, source, thread_id,
+                              self.executable if thread_id else "")
+        if conversation_mode:
+            recording.purpose, recording.batch_playback = conversation_mode
+            try:
+                self.open_conversation(recording)
+            except (ValueError, ImportError, RuntimeError, OSError) as error:
+                recording.status, recording.error = 5, str(error)
+        elif not thread_id:
+            recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
+        elif not self.queue_ready_locked(thread_id, now):
+            recording.status, recording.error = 5, self.native_error or "Native audio readiness expired"
+        if recording.status in REJECTED_STATUSES:
+            print(f"CCP audio START rejected: {recording.error}", file=sys.stderr, flush=True)
+        return recording
+
     # self: Serialized receive owner with a bounded ingress budget.
     # packet: Bounded encrypted datagram; plaintext is never logged.
     # source: Exact socket endpoint; each utterance stays bound to that endpoint.
@@ -285,47 +320,30 @@ class VoiceInputServer:
             presence.hex().encode("ascii"), hashlib.sha256).digest()
         domain = b"CTL1" if flag in (5, 6) else b"DAT1"
         plaintext = self.cipher(key).decrypt(domain + sequence.to_bytes(8, "big"), packet[HEADER.size:], packet[:HEADER.size])
+        # CANCEL can overtake START only at its first distinct sequence.
+        early_cancel = flag == 4 and sequence == 1
         # Resolve any concurrent discovery rotation before taking the recording lock.
-        current_peer = self.audio_peer(device, source) if flag == 1 else peer
+        current_peer = self.audio_peer(device, source) if flag == 1 or early_cancel else peer
         with self.lock:
             identity = (device, session)
             recording = self.records.get(identity)
             if recording is None:
-                if sequence != 0 or flag != 1:
+                if flag != 1 and not early_cancel:
                     raise ValueError("Audio input requires an authenticated START")
                 nonce = presence.hex()
-                if not hmac.compare_digest(peer.key, current_peer.key) or not current_peer.admits_audio_nonce(
-                        nonce, time.monotonic()):
-                    raise ValueError("Audio START is not bound to fresh authenticated discovery")
+                now = time.monotonic()
+                if not hmac.compare_digest(peer.key, current_peer.key) or not current_peer.admits_audio_nonce(nonce, now):
+                    raise ValueError("Audio admission is not bound to fresh authenticated discovery")
                 # Retain terminal identities for replay rejection; bounded slots never evict a live recording.
-                self.records = {item: record for item, record in self.records.items()
-                    if time.monotonic() - record.touched < 180}
-                if len(self.records) >= MAX_RECORDINGS or sum((not item.finished or item.conversation is not None) and item.status not in REJECTED_STATUSES
-                    for item in self.records.values()) >= MAX_ACTIVE:
+                self.records = {item: record for item, record in self.records.items() if now - record.touched < 180}
+                if len(self.records) >= MAX_RECORDINGS:
                     raise ValueError("Audio receiver is full")
-                conversation_mode = CONVERSATION_START.get(plaintext)
-                thread_id = ""
-                # Only the legacy WAV queue targets a selected Codex conversation.
-                if len(plaintext) == CHAT_DIGEST_BYTES:
-                    candidate = self.responder._activity.voice_destination()
-                    if candidate and hmac.compare_digest(
-                            plaintext, hashlib.sha256(candidate.encode("ascii")).digest()):
-                        thread_id = candidate
-                recording = Recording(device, session, presence, key, source, thread_id,
-                                      self.executable if thread_id else "")
+                if early_cancel:
+                    # Keep the identity terminal so a delayed START cannot open a provider worker.
+                    recording = Recording(device, session, presence, key, source, "")
+                else:
+                    recording = self.start_recording(device, session, presence, key, source, plaintext, now)
                 self.records[identity] = recording
-                if conversation_mode:
-                    recording.purpose, recording.batch_playback = conversation_mode
-                    try:
-                        self.open_conversation(recording)
-                    except (ValueError, ImportError, RuntimeError, OSError) as error:
-                        recording.status, recording.error = 5, str(error)
-                elif not thread_id:
-                    recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
-                elif not self.queue_ready_locked(thread_id, time.monotonic()):
-                    recording.status, recording.error = 5, self.native_error or "Native audio readiness expired"
-                if recording.status in REJECTED_STATUSES:
-                    print(f"CCP audio START rejected: {recording.error}", file=sys.stderr, flush=True)
             if recording.source != source or not hmac.compare_digest(key, recording.key):
                 raise ValueError("Audio input endpoint or retained key changed")
             if flag in (5, 6):
@@ -335,6 +353,7 @@ class VoiceInputServer:
                 # Once native admission is in flight, cancellation cannot claim to undo it.
                 if not recording.submitting and not recording.accepted:
                     recording.status, recording.error = 5, "Explicitly cancelled on Cody"
+                    recording.finished = True
                     recording.pcm.clear()
                     if recording.playback is not None:
                         recording.playback.fail(recording.error)

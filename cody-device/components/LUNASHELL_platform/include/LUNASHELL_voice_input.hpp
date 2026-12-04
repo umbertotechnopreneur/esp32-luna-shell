@@ -30,7 +30,7 @@ constexpr bool voice_input_phase_cancellable(VoiceInputPhase phase)
 }
 enum class VoiceInputTrigger : uint8_t { WakeWord, DoubleTap, StandbyWake, DeviceButton };
 enum class VoiceInputMode : uint8_t { Dictation = 0, Ask = 'Q', Live = 'L' };
-enum class VoiceInputFailure : uint8_t { None, Microphone, Transport, PcRejected, Destination, Playback };
+enum class VoiceInputFailure : uint8_t { None, Microphone, Transport, PcRejected, Destination, Playback, PcReply };
 
 inline constexpr size_t kVoiceDestinationTitleCapacity = 23;
 

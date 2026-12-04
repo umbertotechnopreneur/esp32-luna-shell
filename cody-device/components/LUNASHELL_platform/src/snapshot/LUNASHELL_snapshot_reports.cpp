@@ -245,8 +245,8 @@ esp_err_t DeviceSnapshotService::reportVoiceInput(const VoiceInputObservation &i
         ((input.failure == VoiceInputFailure::Microphone || input.failure == VoiceInputFailure::PcRejected ||
             input.failure == VoiceInputFailure::Destination) &&
             input.phase == VoiceInputPhase::Failed) ||
-        (input.failure == VoiceInputFailure::Playback && input.mode != VoiceInputMode::Dictation &&
-            input.phase == VoiceInputPhase::Failed) ||
+        ((input.failure == VoiceInputFailure::Playback || input.failure == VoiceInputFailure::PcReply) &&
+            input.mode != VoiceInputMode::Dictation && input.phase == VoiceInputPhase::Failed) ||
         (input.failure == VoiceInputFailure::Transport &&
             (input.phase == VoiceInputPhase::Failed || input.phase == VoiceInputPhase::Unconfirmed));
     const int64_t now_us = esp_timer_get_time();

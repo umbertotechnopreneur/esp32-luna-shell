@@ -1,5 +1,5 @@
 > **File name** `CCP1.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\cody-desktop\plugins\cody-codex-plugin\protocol\CCP1.md`<br>
+> **Full path** `E:\Cody\worktrees\live-audio\cody-desktop\plugins\cody-codex-plugin\protocol\CCP1.md`<br>
 > **Path relative to the repository root** `cody-desktop/plugins/cody-codex-plugin/protocol/CCP1.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -1193,6 +1193,12 @@ during discovery rotation can be retried byte for byte. This window is shorter
 than the 180-second recording retention window. Retained pairing alone never
 admits audio. The PC rejects a missing or mismatched chat digest, including legacy
 empty START packets. The device waits for START acceptance before admitting PCM.
+After preparing an Ask or Live START, the device can cancel before acceptance.
+It sends CANCEL as sequence one using the retained endpoint and session key.
+If that CANCEL arrives first, the PC validates the discovery nonce with the
+same freshness rule as START and retains a terminal identity within its
+recording limit. Late START and duplicate CANCEL receive an authenticated
+cancelled status and leave the provider closed.
 A successful native initialization/thread-read probe for the followed chat is
 also required. Selection changes trigger a probe on the delivery worker's next
 tick. Periodic refresh is five seconds, with a ten-second maximum age. Closing
@@ -1309,5 +1315,5 @@ This is a visual preview, never a synthetic hardware observation or Codex state.
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `CCP1.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\cody-desktop\plugins\cody-codex-plugin\protocol\CCP1.md`<br>
+> **Full path** `E:\Cody\worktrees\live-audio\cody-desktop\plugins\cody-codex-plugin\protocol\CCP1.md`<br>
 > **Path relative to the repository root** `cody-desktop/plugins/cody-codex-plugin/protocol/CCP1.md`

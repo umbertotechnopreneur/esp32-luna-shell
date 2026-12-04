@@ -119,6 +119,44 @@ class VoiceGateway(unittest.TestCase):
         self.assertTrue(self.receiver.jobs.empty())
         self.receiver.queue_client.submit.assert_not_called()
 
+    # No parameters: exercise both arrival orders for CANCEL before START acknowledgement.
+    # Raises AssertionError if cancellation opens a worker or a delayed packet reopens it.
+    def test_cancel_with_start_unacknowledged(self):
+        start = b"L" + bytes(31) + b"\x01"
+        for start_arrived in (False, True):
+            with self.subTest(start_arrived=start_arrived):
+                self.session = bytes((start_arrived,)) * 16
+                self.dialog.reset_mock()
+                expected_workers = int(start_arrived)
+                if start_arrived:
+                    self.send(0, 1, start)  # Drop the acknowledgement at the device.
+                for _ in range(2):  # Drop the first CANCEL acknowledgement too.
+                    packet = self.send(1, 4)
+                    header = packet[:audio.HEADER.size]
+                    counter = audio.HEADER.unpack(header)[4]
+                    ack = AESGCM(self.key()).decrypt(b"ACK1" + counter.to_bytes(8, "big"),
+                                                     packet[audio.HEADER.size:], header)
+                    self.assertEqual(struct.unpack("!IB", ack), (1, 5))
+                self.send(0, 1, start)  # An in-flight retry can arrive after cancellation.
+                self.assertEqual(self.dialog.call_count, expected_workers)
+                self.assertEqual(self.dialog.return_value.close.call_count, expected_workers)
+                self.assertTrue(self.recording().finished)
+                self.assertEqual(self.recording().status, 5)
+                self.assertEqual(self.recording().expected, 2)
+                self.assertIsNone(self.recording().conversation)
+
+    # No parameters: require the same authenticated discovery for CANCEL as for START.
+    # Raises AssertionError if an unknown later sequence or unconfirmed discovery retained an identity.
+    def test_early_cancel_requires_fresh_discovery_and_first_sequence(self):
+        with self.assertRaisesRegex(ValueError, "authenticated START"):
+            self.send(2, 4)
+        peer = self.receiver.responder._event_peers[DEVICE]
+        self.receiver.responder._event_peers[DEVICE] = EventPeer("f" * 32, peer.key, peer.source, time.monotonic())
+        with self.assertRaisesRegex(ValueError, "fresh authenticated discovery"):
+            self.send(1, 4)
+        self.assertFalse(self.receiver.records)
+        self.dialog.assert_not_called()
+
     # No parameters: verify the legacy queue still uses the current exact chat digest.
     # Raises AssertionError if a dictation is admitted as a generic model conversation.
     def test_dictation_retains_the_selected_codex_chat(self):

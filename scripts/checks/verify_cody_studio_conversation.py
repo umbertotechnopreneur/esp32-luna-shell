@@ -16,18 +16,26 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
-# An explicitly selected installed plugin must own every gateway import for the external smoke.
-installed_plugin = None
-if __name__ == "__main__" and sys.argv[1:2] == ["--installed-openai"]:
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("ask", "live")):
-        raise SystemExit("--installed-openai requires the installed plugin directory and optional ask or live")
-    installed_plugin = Path(sys.argv[2]).resolve(strict=True)
-    installed_mcp = installed_plugin / "mcp"
-    manifest = json.loads((installed_plugin / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-    if manifest["name"] != "cody-codex-plugin" or not (installed_mcp / "ccp_voice_input.py").is_file():
-        raise SystemExit("The selected path must contain the installed Cody plugin")
+# The selected plugin supplies every gateway import in the explicit external smoke.
+provider_plugin = None
+check_mode = None
+provider_args = sys.argv[1:] if __name__ == "__main__" else []
+if provider_args[:1] in (["--installed-openai"], ["--source-openai"]):
+    installed = provider_args.pop(0) == "--installed-openai"
+    if installed and not provider_args:
+        raise SystemExit("--installed-openai requires the installed plugin directory")
+    provider_plugin = (Path(provider_args.pop(0)).resolve(strict=True) if installed else
+                       ROOT / "cody-desktop/plugins/cody-codex-plugin")
+    if len(provider_args) > 1 or (provider_args and provider_args[0] not in ("ask", "live")):
+        raise SystemExit("Choose ask or live, or omit the mode to check both")
+    check_mode = provider_args[0] if provider_args else None
+    provider_mcp = provider_plugin / "mcp"
+    manifest = json.loads((provider_plugin / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+    if manifest["name"] != "cody-codex-plugin" or not (provider_mcp / "ccp_voice_input.py").is_file():
+        raise SystemExit("The selected path must contain the Cody plugin")
+    provider_label = f"{'Installed Cody' if installed else 'Cody worktree'} {manifest['version']}"
     sys.dont_write_bytecode = True
-    sys.path.insert(0, str(installed_mcp))
+    sys.path.insert(0, str(provider_mcp))
     import ccp_voice_input
     import ccp_server
 
@@ -151,6 +159,15 @@ class ConversationPlayback(unittest.TestCase):
                 self.assertGreaterEqual(live_tone, .08, "Live never rendered the microphone tone")
                 print(f"SIMULATED voice: Ask {ask_tone:.3f}s continuous echo, Live {live_tone:.3f}s, "
                       f"40 +/- 6 ms link, {fixture.dropped_audio} lost reply recovered; Interrupt and Finish retired.")
+
+                fixture.action(1)
+                fixture.action(3)
+                wait_for(fixture, "Second Ask capture", lambda: fixture.state()[0] == 1)
+                wait_for(fixture, "Second Ask microphone input", lambda: len(fixture.receiver.latest.phrase) >= 24000)
+                fixture.receiver.latest.playback.fail("Synthetic provider rejection")
+                fixture.action(4)
+                wait_for(fixture, "Authenticated provider failure", lambda: fixture.state() == (8, False))
+                print("SIMULATED voice: confirmed provider failure after Send with speaker inactive.")
             finally:
                 fixture.close()
 
@@ -244,7 +261,7 @@ def provider_diagnostic(receiver):
 
 # mode: Explicit Ask or Live operation, one request in a fresh native runtime.
 # Exceptions: Real provider, firmware and local test-sink failures propagate.
-def check_installed_provider(mode):
+def check_provider(mode):
     from ccp_windows import windows_user_variable
     if not os.environ.get("OPENAI_API_KEY") and os.name == "nt":
         value = windows_user_variable("OPENAI_API_KEY")
@@ -254,8 +271,8 @@ def check_installed_provider(mode):
         raise RuntimeError("The installed plugin requires OPENAI_API_KEY in this process")
     for name in ("ccp_voice_input", "ccp_voice_conversation", "ccp_voice_providers", "ccp_voice_transcription",
                  "ccp_voice_playback", "ccp_server"):
-        if Path(sys.modules[name].__file__).resolve().parent != installed_mcp:
-            raise RuntimeError("The installed plugin must own every speech module")
+        if Path(sys.modules[name].__file__).resolve().parent != provider_mcp:
+            raise RuntimeError("The selected plugin must own every speech module")
     blocks = synthetic_question()
 
     class ObservedGateway(ccp_voice_input.VoiceInputServer):
@@ -310,7 +327,7 @@ def check_installed_provider(mode):
             if matched != 3:
                 raise AssertionError(f"Only {matched}/3 spoken windows matched ({fixture.receiver.wire_samples} "
                                      f"provider samples, {len(samples)} mixer samples at {rate} Hz)")
-            print(f"Installed Cody {manifest['version']} {mode}: {fixture.receiver.wire_samples} authenticated "
+            print(f"{provider_label} {mode}: {fixture.receiver.wire_samples} authenticated "
                   f"provider samples, {len(samples)} mixer samples, 3 distinct spoken windows matched.")
         except Exception as error:
             raise AssertionError(f"{mode}: {error}; {provider_diagnostic(fixture.receiver)}") from None
@@ -319,14 +336,15 @@ def check_installed_provider(mode):
 
 
 if __name__ == "__main__":
-    if installed_plugin is None:
+    if provider_plugin is None:
         unittest.main()
-    elif len(sys.argv) == 4:
-        check_installed_provider(sys.argv[3])
+    elif check_mode:
+        check_provider(check_mode)
     else:
         failures = []
         for selected in ("ask", "live"):
-            command = [sys.executable, "-B", str(Path(__file__).resolve()), "--installed-openai", str(installed_plugin), selected]
+            selection = ["--installed-openai", str(provider_plugin)] if installed else ["--source-openai"]
+            command = [sys.executable, "-B", str(Path(__file__).resolve()), *selection, selected]
             try:
                 result = subprocess.run(command, timeout=160, check=False, capture_output=True,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -334,7 +352,7 @@ if __name__ == "__main__":
                     sys.stderr.buffer.write(result.stderr)
                     failures.append(f"{selected} exit {result.returncode}")
                     continue
-                prefix = f"Installed Cody {manifest['version']} {selected}: "
+                prefix = f"{provider_label} {selected}: "
                 receipt = next((line for line in result.stdout.decode(errors="replace").splitlines()
                                 if line.startswith(prefix)), None)
                 if receipt is None:
@@ -344,4 +362,4 @@ if __name__ == "__main__":
             except (OSError, subprocess.TimeoutExpired) as error:
                 failures.append(f"{selected} {type(error).__name__}")
         if failures:
-            raise SystemExit("Installed-provider checks failed: " + ", ".join(failures))
+            raise SystemExit("Voice provider checks failed: " + ", ".join(failures))

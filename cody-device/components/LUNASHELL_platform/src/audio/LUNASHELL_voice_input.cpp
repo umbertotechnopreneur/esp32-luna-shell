@@ -399,7 +399,9 @@ esp_err_t deliver_window(int64_t now, bool finishing_live)
             s_control.final = true;
             if (!finishing_live) voice_reply::finish(false);
             break;
-        case Kind::Failed: return ESP_FAIL;
+        case Kind::Failed:
+            // The authenticated host confirmed a terminal error while producing the reply.
+            return publish(VoiceInputPhase::Failed, ESP_FAIL, VoiceInputFailure::PcReply);
         case Kind::Reset:
         case Kind::SegmentEnd:
             if (slot.kind == Kind::SegmentEnd) {
@@ -673,7 +675,7 @@ esp_err_t LUNASHELL::interruptVoiceReply(int64_t session)
     return ESP_OK;
 }
 
-// No parameters: caller holds s_mutex and has admitted a pre-END cancellation.
+// No parameters: caller holds s_mutex and has admitted an explicit cancellation.
 // Exception: Returns the original canonical publication error.
 static esp_err_t cancel_voice_input_locked()
 {
@@ -682,17 +684,17 @@ static esp_err_t cancel_voice_input_locked()
     if (s_observation.mode != LUNASHELL::VoiceInputMode::Dictation) LUNASHELL::voice_reply::release();
     s_observation.reply_playing = false;
     s_countdown_deadline_us = 0;
-    if (!s_begun) {
-        // No END can have left before START acknowledgement; the PC expires partial state.
+    if (!s_begun && (s_observation.mode == LUNASHELL::VoiceInputMode::Dictation || s_packet_size == 0)) {
+        // A conversation with no prepared START has no retained PC endpoint or worker.
         return publish(VoiceInputPhase::Cancelled);
-    } else {
-        // Retire the old ciphertext and use a new sequence/nonce for explicit CANCEL.
-        ++s_sequence;
-        s_final = false;
-        s_packet_size = 0;
-        s_window_count = s_reserved = 0;
-        return publish(VoiceInputPhase::Cancelling);
     }
+    // A sealed START can already have reached the PC. Retain its endpoint and key
+    // but retire its ciphertext, using a distinct sequence/nonce even before its ACK.
+    ++s_sequence;
+    s_final = false;
+    s_packet_size = 0;
+    s_window_count = s_reserved = 0;
+    return publish(VoiceInputPhase::Cancelling);
 }
 // No parameters: legacy owner cancellation cannot revoke an already transmitted END.
 // Exception: Returns invalid state for a terminal/post-END session or the real publication error.
@@ -746,10 +748,8 @@ esp_err_t LUNASHELL::cancelVoiceInput(int64_t expected_started_at_us, bool &acce
 esp_err_t LUNASHELL::pauseVoiceInput()
 {
     std::lock_guard<std::mutex> guard(s_mutex);
-    if (!active()) {
-        return ESP_OK;
-    }
-    if (s_observation.mode != VoiceInputMode::Dictation && s_begun) return cancel_voice_input_locked();
+    if (!active() || s_observation.phase == VoiceInputPhase::Cancelling) return ESP_OK;
+    if (s_observation.mode != VoiceInputMode::Dictation) return cancel_voice_input_locked();
     s_count = 0;
     s_countdown_deadline_us = 0;
     s_packet_size = 0;
@@ -809,8 +809,9 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
         transportFailure(ESP_ERR_TIMEOUT);
         return false;
     }
-    // Verify the frozen destination before a recovered link can open the microphone.
-    if (connected && (s_begun || s_packet_size != 0)) {
+    // Cancellation retains the original binding, including while replacing an unacknowledged START.
+    const bool cancelling = s_observation.phase == VoiceInputPhase::Cancelling;
+    if (connected && (s_begun || s_packet_size != 0 || cancelling)) {
         if (std::memcmp(s_retained_link_key, link_key, sizeof(s_retained_link_key)) != 0 ||
             !voice_port::matches(peer_ip)) {
             ESP_LOGE(kTag, "Audio resume rejected: authenticated peer changed");
@@ -828,7 +829,7 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
         transportFailure(ESP_FAIL);
         return false;
     }
-    if (!s_begun && s_packet_size == 0) {
+    if (!s_begun && !cancelling && s_packet_size == 0) {
         // A new FIND retires its previous nonce before READY is confirmed.
         if (presence_nonce[0] == '\0') return true;
         if (!voice_port::select_peer(peer_ip)) {
@@ -862,7 +863,6 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
             const bool control_ack = s_packet_size != 0 && acknowledged == s_sequence;
             const bool data_ack = s_window_count != 0 && acknowledged >= s_window[s_window_read].sequence &&
                 acknowledged < s_sequence;
-            const bool cancelling = s_observation.phase == VoiceInputPhase::Cancelling;
             if (error == ESP_OK && decoded == 5 && (control_ack || data_ack) &&
                 (!cancelling || (control_ack && s_packet[46] == 4 && s_plain[4] == 5))) {
                 s_ack_counter = get32(s_reply + 42);
@@ -951,9 +951,9 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
         ++s_window_count;
         s_packet_size = 0;
     }
-    if (s_packet_size == 0 && s_window_count == 0 && s_begun && (s_observation.phase == VoiceInputPhase::Sending ||
-        s_observation.phase == VoiceInputPhase::Cancelling)) {
-        const esp_err_t error = prepare(device_id, s_observation.phase == VoiceInputPhase::Cancelling ? 4 : 3);
+    if (s_packet_size == 0 && s_window_count == 0 &&
+        (cancelling || (s_begun && s_observation.phase == VoiceInputPhase::Sending))) {
+        const esp_err_t error = prepare(device_id, cancelling ? 4 : 3);
         if (error != ESP_OK) { transportFailure(error); return false; }
     }
     for (size_t offset = 0; offset < s_window_count; ++offset) {

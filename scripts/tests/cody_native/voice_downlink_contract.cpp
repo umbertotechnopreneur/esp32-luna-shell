@@ -237,6 +237,25 @@ void ask_playback_failure_after_end()
     }
 }
 
+// No parameters. A confirmed remote error never becomes an ambiguous delivery or a local playback fault.
+void confirmed_host_reply_failure()
+{
+    for (const auto mode : {VoiceInputMode::Ask, VoiceInputMode::Live}) {
+        start();
+        s_observation.mode = mode;
+        if (mode == VoiceInputMode::Ask) {
+            s_final = true;
+            s_observation.phase = VoiceInputPhase::Received;
+            s_observation.end_sent = true;
+        }
+        assert(tick_control(clock_us) == ESP_OK);
+        received(sends.back(), Kind::Failed, 0, 1, 0);
+        assert(tick_control(clock_us += 5000) == ESP_FAIL);
+        assert(s_observation.phase == VoiceInputPhase::Failed && s_observation.failure == VoiceInputFailure::PcReply);
+        assert(!s_observation.reply_playing && speaker.empty() && sends.size() == 1);
+    }
+}
+
 // No parameters. Execute the production receive, drain and send loop with timing controlled above.
 int main()
 {
@@ -244,4 +263,5 @@ int main()
     interrupt_and_timeout();
     finish_with_pending_pcm();
     ask_playback_failure_after_end();
+    confirmed_host_reply_failure();
 }

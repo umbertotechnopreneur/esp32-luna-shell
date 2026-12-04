@@ -177,6 +177,17 @@ int main()
     assert(conversation_speech_reserved.load());
     assert(cancelVoiceInput() == ESP_OK && !conversation_speech_reserved.load());
 
+    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Live) == ESP_OK);
+    bool waiting_accepted = false;
+    assert(beginVoiceInputCountdown(published.started_at_us, waiting_accepted) == ESP_OK && waiting_accepted);
+    assert(published.phase == VoiceInputPhase::AwaitingPc && !s_begun && s_sequence == 0);
+    s_packet_size = 98; // Sealed START, with its ACK still outstanding.
+    assert(cancelVoiceInput(published.started_at_us, waiting_accepted) == ESP_OK && waiting_accepted);
+    assert(published.phase == VoiceInputPhase::Cancelling && !s_begun && s_sequence == 1 && s_packet_size == 0);
+    assert(!conversation_speech_reserved.load());
+    assert(pauseVoiceInput() == ESP_OK && s_sequence == 1); // Keep the same CANCEL nonce.
+    assert(publish(VoiceInputPhase::Cancelled) == ESP_OK);
+
     injected_publication_error = ESP_FAIL;
     assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Ask) == ESP_FAIL);
     assert(!conversation_speech_reserved.load());

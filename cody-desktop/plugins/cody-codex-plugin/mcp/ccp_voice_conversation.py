@@ -1,7 +1,7 @@
 """Bounded voice sessions for an authenticated Cody microphone.
 
 Install requirements-conversation.txt in the plugin interpreter to enable this feature.
-Credentials and WebSocket state belong to the PC worker. Receiver methods never wait
+Credentials and network connections belong to the PC worker. Receiver methods never wait
 for network I/O, backend calls or worker shutdown. Playback callbacks only update
 local bounded memory and must never re-enter the conversation lock.
 """

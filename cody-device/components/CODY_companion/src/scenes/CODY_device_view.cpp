@@ -771,17 +771,20 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         // The owner already returns after three seconds. A terminal failure has
         // no retry/dismiss capability; do not expose a button that cancels again.
         const bool rejected = voice.failure == LUNASHELL::VoiceInputFailure::PcRejected;
+        const bool reply_failed = voice.failure == LUNASHELL::VoiceInputFailure::PcReply;
         const bool destination = voice.failure == LUNASHELL::VoiceInputFailure::Destination;
         const char *destination_status = voice.error == ESP_ERR_NOT_SUPPORTED ? "Chat title unsupported" : "Chat unavailable";
         const char *status = destination ? destination_status : rejected ? "PC rejected audio" :
             voice.failure == LUNASHELL::VoiceInputFailure::Microphone ? "Microphone failed" :
+            reply_failed ? "Voice reply failed" :
             voice.failure == LUNASHELL::VoiceInputFailure::Playback ? "Playback failed" :
             voice.failure == LUNASHELL::VoiceInputFailure::Transport ? "Audio link failed" : "Audio failed";
         using Mode = LUNASHELL::VoiceInputMode;
         const char *title = voice.mode == Mode::Ask ? "Ask Cody" :
             voice.mode == Mode::Live ? "Live conversation" : "Dictation";
         return prepare_device_message(view, frame, title, status,
-            destination ? "Check Codex chat on PC" : rejected ? "Check audio on PC" : "Returning to your screen",
+            destination ? "Check Codex chat on PC" :
+            reply_failed ? "Check OpenAI on PC" : rejected ? "Check audio on PC" : "Returning to your screen",
             nullptr, nullptr, detail, DeviceMessageLayout::VoiceFailure);
     }
     }

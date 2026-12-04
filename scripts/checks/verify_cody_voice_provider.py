@@ -147,12 +147,14 @@ class ProviderChecks(unittest.TestCase):
         response = connection.getresponse.return_value
         response.status = 200
         response.read.return_value = b'{"text":"A spoken question"}'
-        with patch.object(transcription.http.client, "HTTPSConnection", return_value=connection) as factory:
-            self.assertEqual(transcription.transcribe_question(pcm, "test-only", threading.Event()),
+        stopped = threading.Event()
+        with patch.object(transcription, "TranscriptionConnection", return_value=connection) as factory:
+            self.assertEqual(transcription.transcribe_question(pcm, "test-only", stopped),
                              "A spoken question")
             with self.assertRaisesRegex(VoiceProtocolError, "at least 100 ms"):
-                transcription.transcribe_question(pcm[:4], "test-only", threading.Event())
-        factory.assert_called_once_with("api.openai.com", timeout=20)
+                transcription.transcribe_question(pcm[:4], "test-only", stopped)
+        factory.assert_called_once_with(stopped)
+        response.close.assert_called_once_with()
         request = connection.request.call_args
         self.assertEqual(request.args, ("POST", "/v1/audio/transcriptions"))
         self.assertIn(b"\r\n\r\ngpt-transcribe\r\n", request.kwargs["body"])
@@ -160,7 +162,7 @@ class ProviderChecks(unittest.TestCase):
         with wave.open(io.BytesIO(data), "rb") as wav:
             self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (1, 2, 16000))
             self.assertEqual(wav.readframes(wav.getnframes()), pcm)
-        connection.close.assert_called_once_with()
+        connection.close_wire.assert_called_once_with()
 
     # No parameters. Both cancellation windows avoid a Realtime request.
     # Raises AssertionError if a stopped session still transcribes or creates a reply.
@@ -197,6 +199,80 @@ class ProviderChecks(unittest.TestCase):
         self.assertFalse(instance.worker.is_alive())
         self.connect.assert_not_called()
         self.assertFalse(self.finished.is_set())
+
+    # No parameters. Uses real socket operations with controlled TCP and TLS setup.
+    # Exceptions: AssertionError if Stop leaves a TLS handshake or HTTP read blocked.
+    def test_ask_stop_interrupts_transcription_socket(self):
+        self.transcribe.side_effect = transcription.transcribe_question
+        client = transcription.http.client
+        native_select = transcription.select.select
+        for stage in ("tls", "headers", "body"):
+            with self.subTest(stage=stage):
+                sender, peer = socket.socketpair()
+                blocked = threading.Event()
+
+                class LocalTLS(socket.socket):
+                    # No parameters. Mimics a TLS handshake waiting for its peer's reply.
+                    # Exceptions: SSLWantReadError until the peer supplies a response.
+                    def do_handshake(self):
+                        if stage == "tls":
+                            raise transcription.ssl.SSLWantReadError()
+
+                    # buffer: Destination passed by the production TLS reader.
+                    # size: Maximum bytes requested from the stream.
+                    # Exceptions: SSLWantReadError if the nonblocking socket has no bytes.
+                    def recv_into(self, buffer, size=0):
+                        try:
+                            return super().recv_into(buffer, size)
+                        except BlockingIOError:
+                            raise transcription.ssl.SSLWantReadError() from None
+
+                # connection: HTTPS owner under test; replace outbound dialing with a private socket.
+                # Exceptions: Local socket configuration errors propagate.
+                def dial_local(connection):
+                    sender.settimeout(10)
+                    connection.sock = sender
+
+                # transport: Connected, borrowed TCP socket transferred to the TLS wrapper.
+                # options: Production hostname and handshake options retained for assertion.
+                # Exceptions: Local socket construction errors propagate.
+                def wrap_local(transport, **options):
+                    timeout = transport.gettimeout()
+                    wrapped = LocalTLS(fileno=transport.detach())
+                    wrapped.settimeout(timeout)
+                    return wrapped
+
+                # readers: Sockets monitored for reads.
+                # writers: Sockets monitored for writes.
+                # errors: Sockets monitored for errors.
+                # timeout: Deadline of this select invocation.
+                # Exceptions: Real socket selection errors propagate.
+                def observe_wait(readers, writers, errors, timeout):
+                    result = native_select(readers, writers, errors, timeout)
+                    if readers and not result[0]:
+                        blocked.set()
+                    return result
+
+                tls = Mock()
+                tls.wrap_socket.side_effect = wrap_local
+                with (sender, peer,
+                      patch.object(transcription.ssl, "create_default_context", return_value=tls),
+                      patch.object(client.HTTPConnection, "connect", dial_local),
+                      patch.object(transcription.select, "select", observe_wait)):
+                    if stage == "body":
+                        peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n")
+                    instance = self.start("ask")
+                    instance.feed_pcm_16k(bytes(3200))
+                    instance.finish_input()
+                    self.assertTrue(blocked.wait(2))
+                    instance.close()
+                    instance.worker.join(2)
+                    self.assertFalse(instance.worker.is_alive())
+                    tls.wrap_socket.assert_called_once_with(sender, server_hostname="api.openai.com",
+                                                            do_handshake_on_connect=False)
+                    self.connect.assert_not_called()
+                    self.assertFalse(self.finished.is_set())
+                    self.assertFalse(self.errors)
 
     # Exceptions: AssertionError if truncation uses generated time in place of played time.
     def test_ask_interrupt_uses_played_time(self):
