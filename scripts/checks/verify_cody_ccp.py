@@ -2794,6 +2794,134 @@ class ArchivedChatHandoffTests(unittest.TestCase):
         self.assertFalse(any(row["type"] == "chat" for row in fresh["upserts"]))
 
 
+class CompactChatPageTests(unittest.TestCase):
+    # self: An isolated native registry with two authenticated test recipients and no network listener.
+    def setUp(self):
+        from ccp_state_registry import StateRegistry, token
+
+        self.registry = StateRegistry()
+        self.pc = "a" * 32
+        self.recipient = ("b" * 12, "c" * 64)
+        self.zero = "0" * 16
+        self.clock = time.monotonic_ns() - 2_000_000
+        self.identity = lambda name: token("chat", (name,))
+
+    # session, event, fields: Decoded public hook input for the selected test turn.
+    def observe(self, session, event="UserPromptSubmit", **fields):
+        from ccp_codex_hooks import decode_hook
+
+        self.clock += 1
+        payload = dict(session_id=session, turn_id="turn", hook_event_name=event,
+                       cwd="D:/Cody", emitted_ns=self.clock, **fields)
+        self.registry.observe(decode_hook(payload, self.clock))
+
+    # view, chat, offset, anchor: The exact compact page and its cursor.
+    # colors: Optional genuine project-color metadata, isolated by session ID.
+    def page(self, view="chats", chat=None, offset=0, anchor=None, colors=None):
+        import base64
+        import struct
+
+        encoded = self.registry.compact_chat_page(self.pc, self.recipient, view,
+            chat or self.zero, offset, anchor or self.zero, colors or {})
+        data = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        version, status, first, total, count, source = struct.unpack_from("!BBHHBQ", data)
+        self.assertEqual(version, 1)
+        self.assertEqual(source, int(self.registry.binding(self.pc)["source_id"], 16))
+        cursor = 15
+
+        def text_field():
+            nonlocal cursor
+            end = cursor + 1 + data[cursor]
+            text = data[cursor + 1:end].decode("ascii")
+            cursor = end
+            return text
+
+        rows = []
+        for _ in range(count):
+            if view == "chats":
+                identity, pending, color = struct.unpack_from("!QBB", data, cursor)
+                cursor += 10
+                rows.append((f"{identity:016x}", pending, color, text_field(), text_field()))
+            else:
+                identity, kind, state, repeats = struct.unpack_from("!QBBH", data, cursor)
+                cursor += 12
+                rows.append((f"{identity:016x}", kind, state, repeats, text_field()))
+        self.assertEqual(cursor, len(data))
+        return status, first, total, rows
+
+    # self: Distinct open turns, an ended chat, an idle chat and a pending question scoped to one recipient.
+    def test_only_five_live_chats_and_own_question_first(self):
+        for name in "abcdefgh":
+            self.observe(name)
+        self.observe("g", "Stop")
+        self.observe("h", "SessionEnd")
+        self.observe("idle", "SessionStart")
+        self.registry.observe_title("a", "A" * 120, self.clock / 1e9)
+        owner = Mock()
+        owner.state_questions.side_effect = lambda device, association: (
+            [Mock(question_state="open", ticket_state="pending", chat_id="a", observed_ns=self.clock)]
+            if (device, association) == self.recipient else [])
+        self.registry.attach_questions(owner)
+        status, first, count, rows = self.page(colors={"a": 8})
+        self.assertEqual((status, first, count), (0, 0, 5))
+        self.assertEqual([row[0] for row in rows], [self.identity(n) for n in "afedc"])
+        self.assertEqual(rows[0][1:], (1, 8, "Cody", "A" * 93 + "..."))
+        owner.state_questions.assert_called_once_with(*self.recipient)
+        with patch("ccp_state_registry.time.monotonic_ns", return_value=self.clock + 121_000_000_000):
+            self.assertEqual([r[0] for r in self.page()[3]], [self.identity("a")])
+            owner.state_questions.side_effect = None
+            owner.state_questions.return_value = []
+            self.assertEqual(self.page(), (0, 0, 0, []))
+
+    # self: Genuine grouped calls to two chats and a changed list while paging through one.
+    def test_stable_feed_anchor_and_exclusive_next(self):
+        for session in ("one", "two"):
+            self.observe(session)
+        for tool, identity in (("Read", "r1"), ("Read", "r2"), ("Write", "w"), ("Bash", "b"), ("Glob", "g")):
+            self.observe("one", "PreToolUse", tool_name=tool, tool_use_id=identity)
+            self.observe("one", "PostToolUse", tool_name=tool, tool_use_id=identity)
+        self.observe("two", "PreToolUse", tool_name="OtherTool", tool_use_id="other")
+        chosen = self.identity("one")
+        first = self.page("events", chosen)
+        self.assertEqual(first[:3], (0, 0, 4))
+        last = first[3][-1][0]
+        tail = self.page("events", chosen, 1, last)
+        self.assertEqual(tail[:3], (0, 3, 4))
+        self.assertEqual(tail[3][0][2:4], (2, 2))
+        self.observe("one", "PreToolUse", tool_name="Additional", tool_use_id="new")
+        resumed = self.page("events", chosen, 0, last)
+        self.assertEqual(resumed[3][0], first[3][-1])
+        self.assertEqual(self.page("events", chosen, 0, "f" * 16), (1, 0, 0, []))
+        self.assertEqual(self.page("events", self.identity("missing")), (1, 0, 0, []))
+
+    # self: Confirmed heartbeat and its independently bound, read-only CHATCAP request.
+    def test_wire_rejects_forged_cursor_endpoint_and_signed_invalid_offset(self):
+        key = bytes(range(32))
+        device = self.recipient[0]
+        source = ("192.0.2.30", ccp.DEVICE_PORT)
+        peer = ccp.EventPeer("d" * 32, key, source, time.monotonic())
+        state = Mock(pc_id=self.pc)
+        state.retained_keys.return_value = ccp.RetainedKeys(key, None)
+        wire = ccp.CompanionResponder(state, Mock(), activity.ActivityStore(state_registry=self.registry))
+        wire._event_peers[device] = peer
+        fields = dict(device=device, pc=self.pc, nonce=peer.nonce, seq="1" * 16, view="chats",
+                      chat=self.zero, offset="0", anchor=self.zero)
+        proof = ccp.make_proof(key, "chat-cap-v1", *fields.values())
+        wire._accept_chat_page(dict(fields, proof=proof), source)
+        raw, sent_to = wire._socket.sendto.call_args.args
+        self.assertEqual(sent_to, source)
+        kind, reply = ccp.parse_datagram(raw)
+        self.assertEqual((kind, reply["seq"], reply["view"]), ("CHATPAGE", fields["seq"], "chats"))
+        self.assertEqual(reply["proof"], ccp.make_proof(key, "chat-page-v1", *fields.values(), reply["data"]))
+        with self.assertRaises(ValueError):
+            wire._accept_chat_page(dict(fields, proof=proof, seq="2" * 16), source)
+        with self.assertRaises(ValueError):
+            wire._accept_chat_page(dict(fields, proof=proof), ("192.0.2.31", ccp.DEVICE_PORT))
+        fields.update(view="events", chat="a" * 16, offset="2", anchor="4" * 16)
+        with self.assertRaises(ValueError):
+            wire._accept_chat_page(dict(fields, proof=ccp.make_proof(key, "chat-cap-v1", *fields.values())), source)
+
+
 class ChatFlowTests(unittest.TestCase):
     # self: A source with one chat slot, an actual rejection and then a changed generation.
     # Raises AssertionError if permanent partial history keeps a recovered receiver in an error loop.
