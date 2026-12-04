@@ -38,6 +38,7 @@ function Get-DeviceActionParameters {
         'boot-screens' = @('Rotation','AtMs','SafeGuide','PythonExecutable')
         'simulator-luna' = @('PythonExecutable','ToolArguments')
         'package-simulator' = @()
+        voice = @('PythonExecutable')
         'codex-audio' = @('CodexExecutable','EnableAudioQueue','InstallAudioDependencies','PythonExecutable')
         check = @('Check','PythonExecutable','ToolArguments')
         generate = @('Generator','PythonExecutable','ToolArguments')
@@ -290,6 +291,10 @@ function Invoke-DeviceCommand([string]$RequestedAction, [hashtable]$Options, [sc
         }
         'simulator-luna' { Invoke-HostTool (Join-Path $ProjectRoot 'cody-device/simulator/windows/lunashell_simulator.py') $Options.ToolArguments $Options.PythonExecutable }
         'package-simulator' { Invoke-HostTool (Join-Path $ProjectRoot 'scripts/commands/package-simulator.ps1') @() '' }
+        'voice' {
+            if ($BeforeInteractiveLaunch) { & $BeforeInteractiveLaunch }
+            Invoke-HostTool (Join-Path $ProjectRoot 'cody-desktop/plugins/cody-codex-plugin/mcp/ccp_voice_panel.py') @() $Options.PythonExecutable
+        }
         'codex-audio' {
             $audioOptions = @{}
             foreach ($key in (Get-DeviceActionParameters)['codex-audio']) {

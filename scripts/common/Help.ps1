@@ -70,6 +70,7 @@ function Show-DeviceHelp {
     Write-DeviceHelpEntry -Syntax 'device.ps1 relay -RelayOperation recover -RelayConfig <private.json> -RelayRevision <name>' -Description 'Stop all writers before reactivating the selected existing revision. Ingress stays closed.' -Width $width
     Write-DeviceHelpSection -Title 'FIRMWARE' -Icon '🔨' -Width $width -Color Cyan
     Write-DeviceHelpEntry -Syntax 'device.ps1 preflight' -Description $firmware.preflight.Description -Detail 'Runs the host setup steps in order. A failure stops setup at that step and retains completed installations.' -Width $width
+    Write-DeviceHelpEntry -Syntax 'Device.ps1 voice [-PythonExecutable <path>]' -Description 'Open Cody Voice for note review and speech settings.' -Width $width
     Write-DeviceHelpEntry -Syntax 'Device.ps1 codex-audio -EnableAudioQueue [-CodexExecutable <path>]' -Description 'Opt in to public experimental WAV queue delivery in the genuine followed chat. Uses the installed native CLI; no listener, API key or transcription service.' -Detail 'Without EnableAudioQueue, inspect the executable only. InstallAudioDependencies is explicit. The queue client never starts or resumes a model session. Queue admission is not transcription or understanding. Reload CCP after successful setup.' -Width $width
     Write-DeviceHelpSection -Title 'Build and configuration' -Icon '🎯' -Width $width -Subsection
     foreach ($name in @('set-target','build','reconfigure','update-lock','size')) {

@@ -196,7 +196,22 @@ setup/native errors remain visible instead of switching to a private integration
 
 ## Work notes and spoken questions
 
-On the voice-enabled Cody firmware open **Settings > Audio > Voice tools**. Choose **Work note** to capture a clip, or **Talk to Cody** for a spoken question or Live conversation. The paired desktop plugin owns the API connection. Enable only the modes you want in the environment of the PC process that starts the broker, then restart that broker to pick up its environment. Keep the existing API key in the PC environment. These modes use their own API billing.
+Open **Cody Voice** from the repository root with:
+
+```powershell
+.\scripts\device.ps1 voice
+```
+
+Use the Python interpreter already configured for the companion service if the
+default launcher uses a different environment. The window talks to the local
+authenticated broker. **Work notes** lists and reviews notes, supports corrections,
+shows the quoted source for each proposed action and lets you keep or skip it.
+**Save approved note** saves the displayed revision in one transaction. **Copy
+actions** prepares the selected text for pasting into another application.
+**Voice settings** saves individual mode choices immediately. Environment flags
+provide defaults until you choose a setting for that mode.
+
+On the voice-enabled Cody firmware open **Settings > Audio > Voice tools**. Choose **Work note** to capture a clip, or **Talk to Cody** for a spoken question or Live conversation. The paired desktop plugin owns the API connection. Enable the modes in Cody Voice. For a headless broker, set the environment flags before startup. Keep the existing API key in the PC environment. These modes use their own API billing.
 
 | Mode | PC configuration | What happens |
 | --- | --- | --- |

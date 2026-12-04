@@ -50,7 +50,7 @@ MAX_REQUEST_BYTES = 65536
 # Two 24k-character transcripts plus the complete bounded draft fit in 512 KiB of UTF-8.
 MAX_NOTE_BYTES = 512 * 1024
 NOTE_CONTENT_ROUTE = "/ccp/work-note-content"
-NOTE_CONTENT_TOOLS = frozenset(("ccp_work_note_read", "ccp_work_note_edit", "ccp_work_note_list"))
+NOTE_CONTENT_TOOLS = frozenset(("ccp_work_note_read", "ccp_work_note_edit", "ccp_work_note_list", "ccp_work_note_confirm"))
 IDLE_GRACE_SECONDS = 60.0
 LEASE_RENEW_SECONDS = 10.0
 LEASE_RETRY_SECONDS = (1.0, 3.0, 10.0, 30.0)
@@ -322,6 +322,48 @@ class ControlHandler(BaseHTTPRequestHandler):
             print(f"CCP control response failed: {error}", file=sys.stderr, flush=True)
 
 
+# server: Authenticated local broker.
+# operation: Exact voice dashboard read or single toggle update.
+# payload: Empty for reads, or one mode and explicit boolean for updates.
+# Raises OSError, RuntimeError or ValueError for setup or persistence failures.
+def voice_panel_settings(server, operation, payload):
+    service = server.service
+    audio = service.responder.audio
+    if operation == "voice/settings/set":
+        if set(payload) != {"mode", "enabled"}:
+            raise ValueError("Voice settings require mode and enabled")
+        audio.set_voice_mode(payload["mode"], payload["enabled"])
+    elif payload:
+        raise ValueError("Voice settings read accepts no arguments")
+    preferences = audio.settings.snapshot()
+    voice = audio.status()
+    devices = service.state.public_status()
+    physical = [item for item in devices if item["source"] != "SIMULATED" and item["retained_pairing"]]
+    connected = [item["device_id"] for item in physical if item["connected"] and not item["pairing_pending"]]
+    thread = service.activity.voice_destination()
+    context_available = False
+    title = ""
+    if thread:
+        activity, technical = service.activity.snapshot_bundle()
+        if activity["title"] != "-" and activity["titlestate"] == "current":
+            title = bytes.fromhex(activity["title"]).decode("ascii")
+        age = technical["usageage"]
+        context_available = (age != "-" and int(age) < 120000 and technical["compaction"] != "active"
+                             and "-" not in (technical["used"], technical["capacity"])
+                             and 0 <= int(technical["used"]) <= int(technical["capacity"]))
+    return {
+        "enabled": preferences, "audio_available": voice["available"],
+        "audio_error": voice["error"] if not voice["available"] else None,
+        "paired": len(physical), "connected": len(connected),
+        "api_key_available": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+        "ask_error": voice["ask_unavailable_reason"], "live_error": voice["live_unavailable_reason"],
+        "followed_chat": bool(thread), "chat_title": title, "context_available": context_available,
+        "active": [{"mode": item["purpose"], "input_ended": item["pc_received"],
+                    "reply_streaming": item["reply_streaming"]}
+                   for item in voice["recordings"] if item["active"] and item["device_id"] in connected],
+    }
+
+
 # server: Exclusive local owner of service, active client leases and shutdown grace.
 # operation: Fixed local operation requested by an authenticated same-user client.
 # payload: Strictly bounded JSON object.
@@ -346,6 +388,10 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
         return {"status": "stopping"}
     if operation == "bridge/status":
         return bridge_status(server)
+    if operation in ("voice/settings/read", "voice/settings/set"):
+        with server.lease_lock:
+            server.last_transport_activity = time.monotonic()
+        return voice_panel_settings(server, operation, payload)
     if operation.startswith("monitor/"):
         return monitor_control(server, operation, payload)
     if operation == "animation/request":

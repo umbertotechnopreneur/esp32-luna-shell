@@ -26,11 +26,12 @@ MAX_PENDING_FRAMES = 2048
 
 # mode: Explicit user-selected mode, either ask or live.
 # Exceptions: None. Missing optional setup is reported without opening a connection.
-def readiness_error(mode):
+# enabled: Effective broker setting, or None to use the process default.
+def readiness_error(mode, enabled=None):
     flag = FLAGS.get(mode)
     if flag is None:
         return "Unknown Cody voice mode"
-    if os.environ.get(flag) != "1":
+    if not (os.environ.get(flag) == "1" if enabled is None else enabled):
         return f"Set {flag}=1 to enable this voice mode"
     if not os.environ.get("OPENAI_API_KEY", "").strip():
         return "OPENAI_API_KEY is missing from the plugin process"
@@ -59,11 +60,12 @@ class VoiceConversation:
     # on_error: Report a sanitized terminal error from the worker.
     # on_done: Notify the host after successful completion, independently of hardware drain.
     # clear_playback: Bounded local-memory callback that flushes the device output queue.
+    # enabled: Effective broker setting, or None to use the process default.
     # on_turn_done: Release the Live speaker segment on an acoustic boundary or session end.
     # Exceptions: ValueError for unavailable setup; RuntimeError if a worker cannot start.
     def __init__(self, mode, read_tool, emit_pcm, on_error, *, on_done=None, clear_playback=None,
-                 on_turn_done=None):
-        error = readiness_error(mode)
+                 on_turn_done=None, enabled=None):
+        error = readiness_error(mode, enabled)
         if error:
             raise ValueError(error)
         self.mode = mode

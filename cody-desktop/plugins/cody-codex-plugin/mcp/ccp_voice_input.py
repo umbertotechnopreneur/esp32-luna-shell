@@ -18,6 +18,7 @@ import ccp_audio_config as audio_config
 import ccp_work_notes as work_notes
 import ccp_voice_conversation as conversation
 import ccp_voice_playback as playback
+from ccp_voice_settings import VoiceSettings
 from ccp_audio_queue import PublicAudioQueue, NativeInputRejected
 from ccp_reply_source import CodexReplySource
 
@@ -65,6 +66,7 @@ class Recording:
     control_seq: int = 0
     control_request: tuple = ()
     control_reply: bytes = b""
+    reply_streaming: bool = False
     received_bytes: int = 0
     created: float = field(default_factory=time.monotonic)
 
@@ -81,7 +83,10 @@ class VoiceInputServer:
     # Exceptions: Configuration failures remain explicit optional state for the readiness owner.
     def __init__(self, responder):
         self.responder = responder
-        self.notes = work_notes.WorkNotesService(runtime_directory())
+        directory = runtime_directory()
+        self.settings = VoiceSettings(directory)
+        self.notes = work_notes.WorkNotesService(directory, lambda: self.settings.enabled('note'))
+        self.settings_update = threading.Lock()
         self.socket = None
         self.error = ""
         self.rejections = 0
@@ -187,7 +192,8 @@ class VoiceInputServer:
     # recording: Admitted session; its chat identity is frozen at START.
     # Raises RuntimeError when the optional provider or its configuration is unavailable.
     def open_conversation(self, recording):
-        problem = conversation.readiness_error(recording.purpose)
+        enabled = self.settings.enabled(recording.purpose)
+        problem = conversation.readiness_error(recording.purpose, enabled)
         if problem:
             raise RuntimeError(problem)
         reply = playback.VoicePlayback()
@@ -196,7 +202,7 @@ class VoiceInputServer:
             recording.purpose,
             lambda name: playback.read_voice_tool(self.responder._activity, recording.thread_id, name),
             reply.emit, reply.fail, on_done=reply.finish, clear_playback=reply.clear,
-            on_turn_done=reply.segment_end)
+            on_turn_done=reply.segment_end, enabled=enabled)
 
     # recording: Authenticated, endpoint-bound session with a separate control nonce domain.
     # sequence: Stop-and-wait control request identity.
@@ -213,6 +219,8 @@ class VoiceInputServer:
             raise ValueError("Audio control request is out of sequence")
         if flag == 5:
             kind, pcm = recording.playback.pull(value)
+            if kind != playback.PENDING:
+                recording.reply_streaming = kind == playback.PCM
             if kind in (playback.EOF, playback.FAILED):
                 recording.finished = True
                 recording.status = 4
@@ -223,6 +231,7 @@ class VoiceInputServer:
             if recording.conversation is None:
                 raise ValueError("Voice interruption requires an open session")
             recording.conversation.interrupt(value // 16)
+            recording.reply_streaming = False
             kind, pcm = 0, b""
         body = struct.pack("!IB", sequence, kind) + pcm
         recording.control_seq, recording.control_request, recording.control_reply = sequence, (flag, value), body
@@ -630,6 +639,14 @@ class VoiceInputServer:
                     recording.pcm.clear()
                 self.jobs.task_done()
 
+    # mode: Selected voice feature.
+    # enabled: Explicit on/off preference from the PC panel.
+    # Raises current settings and worker startup errors.
+    def set_voice_mode(self, mode, enabled):
+        with self.settings_update:
+            self.settings.set(mode, enabled)
+            self.notes.start()
+
     # self: Reports transport/native state without PCM, keys or transcript contents.
     def status(self) -> dict:
         with self.lock:
@@ -642,8 +659,8 @@ class VoiceInputServer:
                 "delivery_scope": "queue_admission_only",
                 "transcription_available": False,
                 "work_notes_enabled": self.notes.enabled(),
-                "ask_unavailable_reason": conversation.readiness_error("ask") or None,
-                "live_unavailable_reason": conversation.readiness_error("live") or None,
+                "ask_unavailable_reason": conversation.readiness_error("ask", self.settings.enabled("ask")) or None,
+                "live_unavailable_reason": conversation.readiness_error("live", self.settings.enabled("live")) or None,
                 "native_configuration_source": self.configuration_source,
                 "native_ready": native_ready,
                 "native_error": self.native_error or None,
@@ -652,6 +669,7 @@ class VoiceInputServer:
                     "native_queue_id": item.native_queue_id or None, "artifact": item.artifact or None,
                     "unconfirmed": item.status == 6,
                     "purpose": item.purpose, "note_id": item.note_id or None,
+                    "active": item.conversation is not None, "reply_streaming": item.reply_streaming,
                     "codex_accepted": item.purpose == "dictation" and item.accepted, "error": item.error or None} for item in self.records.values()]}
 
 

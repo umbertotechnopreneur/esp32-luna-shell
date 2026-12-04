@@ -57,8 +57,8 @@ def note_tool_definitions() -> list[dict]:
          "A changed transcript without a replacement draft queues fresh summarization. Keep evidence verbatim.",
          {**revision, "draft": provider.DRAFT_SCHEMA, "transcript": {"type": "string", "maxLength": provider.MAX_TRANSCRIPT}},
          ["note_id", "revision"]),
-        ("confirm", "Confirm the displayed revision only after the user explicitly approves. Saves locally without executing actions.",
-         revision, ["note_id", "revision"]),
+        ("confirm", "Save the approved revision locally, optionally including final transcript and draft edits. Requires explicit user approval.",
+         {**revision, "transcript": {"type": "string"}, "draft": provider.DRAFT_SCHEMA}, ["note_id", "revision"]),
         ("discard", "Discard the selected local note and its content after explicit user request.",
          revision, ["note_id", "revision"]),
         ("retry", "Retry a failed processing stage after user request. An unconfirmed request may have been billed.",
@@ -71,15 +71,16 @@ def note_tool_definitions() -> list[dict]:
 
 class WorkNotesService:
     # runtime_dir: Existing per-user CCP runtime storage owner.
+    # is_enabled: Callable providing the current capture and processing preference.
     # Exceptions: None; no storage or network is opened by construction.
-    def __init__(self, runtime_dir: Path):
+    def __init__(self, runtime_dir: Path, is_enabled=enabled):
         self.database = Path(runtime_dir) / "work-notes" / "inbox.sqlite3"
         self.stop = threading.Event()
         self.wake = threading.Event()
         self.worker = None
         self.worker_error = None
 
-    enabled = staticmethod(enabled)
+        self.enabled = is_enabled
 
     # No parameters: start at most one background worker in this broker.
     # Raises RuntimeError if thread startup fails.
@@ -303,7 +304,13 @@ class WorkNotesService:
             elif operation == "confirm":
                 if row["status"] != "review":
                     raise ValueError("Only a work note awaiting review can be confirmed")
-                database.execute("UPDATE notes SET status='confirmed',audio=NULL,revision=revision+1 WHERE id=?", (note_id,))
+                if "transcript" in arguments and "draft" not in arguments:
+                    raise ValueError("Approval with a corrected transcript requires a reviewed draft")
+                if "draft" in arguments:
+                    self._edit(database, row, arguments)
+                    database.execute("UPDATE notes SET status='confirmed',audio=NULL WHERE id=?", (note_id,))
+                else:
+                    database.execute("UPDATE notes SET status='confirmed',audio=NULL,revision=revision+1 WHERE id=?", (note_id,))
             result = dict(database.execute("SELECT id AS note_id,status,revision FROM notes WHERE id=?", (note_id,)).fetchone())
         if operation in ("retry", "edit"):
             self.wake.set()

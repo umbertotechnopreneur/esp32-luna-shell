@@ -247,6 +247,24 @@ class WorkNoteLifecycle(unittest.TestCase):
                 self.assertTrue(failure["isError"])
                 self.assertIn("database is locked", failure["structuredContent"]["error"])
 
+    # No parameters. The edited transcript, chosen actions and acceptance share one revision.
+    def test_approve_edited_note_in_one_step(self):
+        self.service.accept_pcm(DEVICE, RECORDING, PCM)
+        self.service.start()
+        review = self.wait_status("review")
+        note_id = review["note_id"]
+        arguments = {"note_id": note_id, "revision": review["revision"],
+                     "transcript": "Revised transcript", "draft": {"title": "Revised", "summary": "Reviewed", "actions": []}}
+        saved = self.service.run_tool("ccp_work_note_confirm", arguments)
+        self.assertEqual(saved["revision"], review["revision"] + 1)
+        self.assertEqual(saved["status"], "confirmed")
+        self.assertEqual(self.service.run_tool("ccp_work_note_confirm", arguments), saved)
+        result = self.service.run_tool("ccp_work_note_read", {"note_id": note_id})
+        self.assertEqual(result["transcript"], "Revised transcript")
+        self.assertEqual(result["original_transcript"], review["transcript"])
+        self.assertEqual(result["draft"]["actions"], [])
+        self.assertEqual(self.transcriptions, 1)
+
     # No parameters: ensure disabled capture does not create storage or invoke the provider.
     # Raises AssertionError if the local opt-in boundary admits a note.
     def test_capture_requires_opt_in(self):
