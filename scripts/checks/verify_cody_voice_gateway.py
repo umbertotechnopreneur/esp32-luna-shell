@@ -198,6 +198,80 @@ class VoiceGateway(unittest.TestCase):
         self.assertTrue(self.receiver.jobs.empty())
         self.receiver.queue_client.submit.assert_not_called()
 
+    # sequence: Authenticated control identity used with the negotiated window.
+    # flag: Pull or interrupt request.
+    # value: Expected playback cursor or microphone sample cutoff.
+    # Raises AssertionError for a changed endpoint, nonce, request identity or window shape.
+    def batch(self, sequence, flag, value):
+        start = self.receiver.socket.sendto.call_count
+        self.send(sequence, flag, struct.pack("!I", value))
+        blocks, counters = [], []
+        emitted = self.receiver.socket.sendto.call_args_list[start:]
+        for ordinal, call in enumerate(emitted):
+            packet, endpoint = call.args
+            header = packet[:audio.HEADER.size]
+            magic, device, session, presence, counter, echoed, size = audio.HEADER.unpack(header)
+            self.assertEqual((magic, device, session, presence, echoed, endpoint),
+                             (b"CYA2", bytes.fromhex(DEVICE), self.session, PRESENCE, flag, self.source))
+            body = AESGCM(self.key()).decrypt(b"ACK1" + counter.to_bytes(8, "big"), packet[audio.HEADER.size:], header)
+            identity, kind, position, count = struct.unpack_from("!IBBB", body)
+            self.assertEqual((identity, position, count, len(body)), (sequence, ordinal, len(emitted), size))
+            blocks.append((kind, body[7:]))
+            counters.append(counter)
+        self.assertTrue(1 <= len(blocks) <= audio.WINDOW)
+        return blocks, counters
+
+    # No parameters. Measure a pull against four 30 ms blocks with a lost middle packet.
+    # Raises AssertionError if a retry advances the cursor or reuses an encryption nonce.
+    def test_window_retransmission_and_terminal(self):
+        self.send(0, 1, b"Q" + bytes(31) + b"\x01")
+        self.send(1, 2, PCM)
+        self.send(2, 3)
+        chunks = [bytes((marker, 0)) * 480 for marker in range(6)]
+        self.dialog.call_args.args[1](b"".join(chunks))
+        self.dialog.call_args.kwargs["on_done"]()
+        first, counters = self.batch(1, 5, 0)
+        self.assertEqual(first, [(playback.PCM, part) for part in chunks[:4]])
+        # A receiver missing ordinal 1 requests the exact same window after its retransmit timer.
+        retry, fresh = self.batch(1, 5, 0)
+        self.assertEqual(retry, first)
+        self.assertGreater(min(fresh), max(counters))
+        last, _ = self.batch(2, 5, 4)
+        self.assertEqual(last, [(playback.PCM, part) for part in chunks[4:]] + [(playback.EOF, b"")])
+        self.assertEqual(self.batch(2, 5, 4)[0], last)
+        self.dialog.return_value.close.assert_called_once_with()
+        self.assertEqual(self.batch(3, 6, 0)[0], [(playback.PENDING, struct.pack("!I", 6))])
+        self.assertEqual(self.batch(4, 5, 6)[0], [(playback.EOF, b"")])
+        self.dialog.return_value.interrupt.assert_not_called()
+
+    # No parameters. A high-priority interruption can overtake a lost or already processed pull.
+    # Raises AssertionError if the host replays interrupted PCM or cannot resume at its acknowledged cursor.
+    def test_interrupt_supersedes_pending_window(self):
+        for processed in (False, True):
+            with self.subTest(processed=processed):
+                self.session = bytes((0xB0 + processed,)) * 16
+                self.send(0, 1, b"L" + bytes(31) + b"\x01")
+                callbacks = self.dialog.call_args
+                callbacks.args[1](bytes((1, 0)) * (4 * 480))
+                self.dialog.return_value.interrupt_live.side_effect = lambda sample: callbacks.kwargs["clear_playback"]()
+                if processed:
+                    self.assertEqual(len(self.batch(1, 5, 0)[0]), 4)
+                cursor = 4 if processed else 0
+                ack = [(playback.PENDING, struct.pack("!I", cursor))]
+                # The control overtakes PCM the gateway has not received. Keep sample precision.
+                cutoff = 1387
+                with self.assertRaisesRegex(ValueError, "capture limit"):
+                    self.batch(2, 6, audio.MAX_PCM * 5 // 2 + 1)
+                self.assertEqual(self.batch(2, 6, cutoff)[0], ack)
+                self.assertEqual(self.batch(2, 6, cutoff)[0], ack)
+                with self.assertRaises(ValueError):
+                    self.batch(1, 5, 0)
+                self.assertEqual(self.batch(3, 5, cursor)[0], [(playback.RESET, b"")])
+                self.assertEqual(self.batch(4, 5, cursor)[0], [(playback.PENDING, b"")])
+                self.dialog.return_value.interrupt_live.assert_called_once_with(cutoff)
+                self.dialog.return_value.interrupt.assert_not_called()
+                self.dialog.return_value.interrupt_live.reset_mock()
+
     # No parameters: provider configuration is checked before admitting microphone PCM.
     # Raises AssertionError if a missing key starts a provider or accepts a later chunk.
     def test_live_missing_key_rejects_the_capture(self):

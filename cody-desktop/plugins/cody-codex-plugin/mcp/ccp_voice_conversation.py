@@ -8,23 +8,26 @@ local bounded memory and must never re-enter the conversation lock.
 
 from __future__ import annotations
 
-from collections import deque
+from functools import partial
 from importlib import import_module
 import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 
-from ccp_voice_providers import AskProtocol, LiveProtocol, VoiceProtocolError
+from ccp_voice_providers import AskProtocol, LiveHistory, LiveProtocol, VoiceProtocolError
 from ccp_voice_transcription import QUESTION_PCM_BYTES, transcribe_question
 
 CHUNK_BYTES = 3200
-MAX_PENDING_FRAMES = 2048
 PCM_BYTES_PER_SECOND = 32000
 OPEN_TIMEOUT_SECONDS = 8
 SESSION_START_TIMEOUT_SECONDS = 10
+ASK_IDLE_TIMEOUT_SECONDS = 45
+LIVE_CLOSE_TIMEOUT_SECONDS = 5
+LIVE_RETIRE_SECONDS = 0.25
 LIVE_STEADY_BYTES = 3 * PCM_BYTES_PER_SECOND
 LIVE_STARTUP_BYTES = (OPEN_TIMEOUT_SECONDS + SESSION_START_TIMEOUT_SECONDS) * PCM_BYTES_PER_SECOND
 
@@ -76,7 +79,13 @@ class VoiceConversation:
         self.stopped = threading.Event()
         self.ready = threading.Event()
         self.capture_done = threading.Event()
-        self.inbox = deque()
+        self.generation = self.live_origin = 0
+        self.live_end = self.live_read = 0  # Absolute byte offsets in the device microphone stream.
+        self.recent_pcm = bytearray()
+        self.question = bytearray()
+        self.connection_socket = None
+        self.close_timer = None
+        self.retire_timer = None
         self.pending_bytes = 0
         self.max_pending = QUESTION_PCM_BYTES if mode == "ask" else LIVE_STARTUP_BYTES
         self.input_finished = False
@@ -94,57 +103,153 @@ class VoiceConversation:
         with self.lock:
             if self.stopped.is_set() or self.input_finished or self.input_error:
                 raise RuntimeError("The voice input is closed")
-            if self.pending_bytes + len(pcm) > self.max_pending or len(self.inbox) >= MAX_PENDING_FRAMES:
+            end = self.live_end + len(pcm)
+            pending = self.pending_bytes + len(pcm) if self.mode == "ask" else max(0, end - self.live_read)
+            if pending > self.max_pending or (self.mode == "live" and len(pcm) > LIVE_STARTUP_BYTES):
                 self.input_error = ("The spoken question exceeds the audio limit" if self.mode == "ask" else
                                     "The voice network worker could not accept microphone audio in time")
                 self.capture_done.set()
                 raise RuntimeError(self.input_error)
             if pcm:
-                self.inbox.append(memoryview(bytes(pcm)))
-                self.pending_bytes += len(pcm)
+                if self.mode == "ask":
+                    self.question.extend(pcm)
+                else:
+                    # This single rolling buffer also owns the short prefix needed when
+                    # the authenticated interrupt arrives after its microphone packets.
+                    self.recent_pcm.extend(pcm)
+                    overflow = len(self.recent_pcm) - LIVE_STARTUP_BYTES
+                    if overflow > 0:
+                        del self.recent_pcm[:overflow]
+                    self.live_end = end
+                self.pending_bytes = pending
                 self.last_input = time.monotonic()
 
-    # Exceptions: None. The worker processes all previously accepted audio before END.
+    # No parameters. Ask commits the recording; Live stops both directions at once.
+    # Exceptions: Local playback callback errors propagate to the receiver.
     def finish_input(self):
         with self.lock:
+            if self.input_finished:
+                return
             self.input_finished = True
             self.capture_done.set()
+            if self.mode == "live":
+                self.recent_pcm.clear()
+                self.pending_bytes = 0
+                self.interrupted_at = None
+                if self.clear_playback:
+                    self.clear_playback()
+                if not self.stopped.is_set():
+                    # A wedged send cannot service session.close. Abort the transport
+                    # if the worker doesn't finish the graceful close in time.
+                    self.close_timer = threading.Timer(LIVE_CLOSE_TIMEOUT_SECONDS, self._abort_transport)
+                    self.close_timer.daemon = True
+                    self.close_timer.start()
+
+    # No parameters. Interrupt socket I/O without waiting on a WebSocket writer lock.
+    # Exceptions: A concurrently closed or unconnected socket is already retired.
+    def _abort_transport(self):
+        with self.lock:
+            transport = self.connection_socket
+        self._shutdown(transport)
+
+    # transport: Exact socket to retire. A later generation may already own another socket.
+    # Exceptions: A concurrently closed or unconnected socket is already retired.
+    @staticmethod
+    def _shutdown(transport):
+        if transport is not None:
+            try:
+                transport.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    # sock: Connected transport passed by the public websockets connection factory.
+    # protocol: Negotiated WebSocket protocol object.
+    # generation: Provider socket identity selected by the worker.
+    # options: ClientConnection options supplied by websockets.
+    # Exceptions: Library construction and transport setup failures propagate.
+    def _create_connection(self, sock, protocol, *, generation, **options):
+        connection = import_module("websockets.sync.client").ClientConnection(sock, protocol, **options)
+        with self.lock:
+            self.connection_socket = sock
+            cancelled = (self.stopped.is_set() or generation != self.generation
+                         or (self.mode == "live" and self.input_finished))
+        if cancelled:
+            self._shutdown(sock)
+        return connection
 
     # played_ms: Duration acknowledged by the device for the currently playing answer.
     # Exceptions: ValueError for invalid duration; local queue callback errors propagate.
     def interrupt(self, played_ms):
         if type(played_ms) is not int or played_ms < 0:
             raise ValueError("Playback duration must be a nonnegative integer")
+        if self.mode == "live":
+            self.interrupt_live()
+            return
         with self.lock:
             self.interrupted_at = played_ms
             if self.clear_playback:
                 self.clear_playback()
+
+    # start_sample: Absolute device sample at speech onset. Legacy controls use a 60 ms lookback.
+    # Exceptions: ValueError for an invalid sample coordinate. Expired audio is reported explicitly.
+    def interrupt_live(self, start_sample=None):
+        if start_sample is not None and (type(start_sample) is not int or not 0 <= start_sample <= 5 * 60 * 16000):
+            raise ValueError("Invalid Cody microphone sample offset")
+        with self.lock:
+            if self.stopped.is_set() or self.input_finished:
+                return
+            if start_sample is None:
+                start_sample = max(0, self.live_end // 2 - 960)
+            self.live_read = 2 * start_sample
+            if self.live_read < self.live_end - len(self.recent_pcm):
+                self.input_error = "The microphone audio for this interruption is no longer available"
+            self.pending_bytes = max(0, self.live_end - self.live_read)
+            self.generation += 1
+            self.live_origin = start_sample
+            self.max_pending = LIVE_STARTUP_BYTES
+            self.ready.clear()
+            if self.clear_playback:
+                self.clear_playback()
+            if self.connection_socket is not None and self.retire_timer is None:
+                # Give a healthy session time to finalize. A stalled writer must never
+                # retain the microphone cursor past this bounded connection handoff.
+                self.retire_timer = threading.Timer(LIVE_RETIRE_SECONDS, self._shutdown, (self.connection_socket,))
+                self.retire_timer.daemon = True
+                self.retire_timer.start()
 
     # Exceptions: None. The worker releases the socket asynchronously.
     def close(self):
         with self.lock:
             self.stopped.set()
             self.capture_done.set()
-            self.inbox.clear()
+            self.recent_pcm.clear()
+            self.question.clear()
             self.pending_bytes = 0
+        self._abort_transport()
 
     # pcm: Provider audio, converted to mono PCM16LE at 16 kHz.
+    # generation: Exact Live socket identity, or absent for the single Ask response.
     # Exceptions: Output callback errors propagate to the worker.
-    def play(self, pcm):
+    def play(self, pcm, generation=None):
         with self.lock:
-            if pcm and not self.stopped.is_set() and self.interrupted_at is None:
+            if (pcm and (generation is None or generation == self.generation)
+                    and not self.stopped.is_set() and self.interrupted_at is None
+                    and not (self.mode == "live" and self.input_finished)):
                 self.emit_pcm(pcm)
 
     # Exceptions: Host callback errors propagate to the worker.
     def clear_output(self):
         with self.lock:
-            if not self.stopped.is_set() and self.clear_playback:
+            if (not self.stopped.is_set() and self.clear_playback
+                    and not (self.mode == "live" and self.input_finished)):
                 self.clear_playback()
 
+    # generation: Current Live connection which observed this speaker boundary.
     # Exceptions: Host callback errors propagate to the worker.
-    def turn_done(self):
+    def turn_done(self, generation=None):
         with self.lock:
-            if not self.stopped.is_set() and self.interrupted_at is None and self.on_turn_done:
+            if ((generation is None or generation == self.generation) and not self.stopped.is_set()
+                    and not self.input_finished and self.interrupted_at is None and self.on_turn_done):
                 self.on_turn_done()
 
     # No parameters. Wait for explicit Send without opening a provider connection.
@@ -159,18 +264,19 @@ class VoiceConversation:
                 if self.input_error:
                     raise VoiceProtocolError(self.input_error)
                 if self.input_finished:
-                    frames, self.inbox = self.inbox, deque()
+                    pcm, self.question = self.question, bytearray()
                     self.pending_bytes = 0
-                    break
+                    return pcm
                 if time.monotonic() - self.last_input > 15:
                     raise VoiceProtocolError("Cody stopped supplying microphone audio")
-        else:
-            return None
-        return b"".join(frames)
+        return None
 
+    # generation: Only the current generation may advance the retained microphone cursor.
     # Exceptions: VoiceProtocolError if the receiver detected an overflow or abandoned input.
-    def _take_input(self):
+    def _take_input(self, generation):
         with self.lock:
+            if generation != self.generation:
+                return "retired", None
             if self.stopped.is_set():
                 return "", None
             if self.input_error:
@@ -179,15 +285,14 @@ class VoiceConversation:
                 played = self.interrupted_at
                 self.interrupted_at = None
                 return "interrupt", played
-            if self.inbox:
-                entry = self.inbox[0]
-                frame = entry[:CHUNK_BYTES]
-                if len(entry) == len(frame):
-                    self.inbox.popleft()
-                else:
-                    self.inbox[0] = entry[len(frame):]
+            if self.pending_bytes and self.mode == "live":
+                offset = self.live_read - (self.live_end - len(self.recent_pcm))
+                if offset < 0:
+                    raise VoiceProtocolError("Cody microphone replay exceeded its memory limit")
+                frame = self.recent_pcm[offset:offset + CHUNK_BYTES]
+                self.live_read += len(frame)
                 self.pending_bytes -= len(frame)
-                if self.mode == "live" and self.pending_bytes <= LIVE_STEADY_BYTES - CHUNK_BYTES:
+                if self.pending_bytes <= LIVE_STEADY_BYTES - CHUNK_BYTES:
                     self.max_pending = LIVE_STEADY_BYTES
                 return "pcm", frame
             if self.input_finished:
@@ -198,48 +303,47 @@ class VoiceConversation:
 
     # ws: Worker-owned authenticated socket.
     # protocol: The selected Realtime or Live wire implementation.
+    # generation: Immutable connection identity used during receive and upload.
     # Exceptions: Transport, callback and provider protocol errors propagate to _run.
-    def _exchange(self, ws, protocol):
+    def _exchange(self, ws, protocol, generation):
         deadline = time.monotonic() + SESSION_START_TIMEOUT_SECONDS
         end_sent = False
-        if self.stopped.is_set():
+        if self.stopped.is_set() or generation != self.generation or (self.mode == "live" and self.input_finished):
             return
         if self.mode == "live":
             protocol.start(ws.send)
-        while not self.stopped.is_set() and not protocol.done:
+        while generation == self.generation and not self.stopped.is_set() and not protocol.done:
             now = time.monotonic()
             if deadline and now >= deadline:
                 raise VoiceProtocolError("The voice provider did not respond in time")
             if self.mode == "live":
                 protocol.tick(now)
             if protocol.ready and self.mode == "ask":
-                action, value = self._take_input()
+                action, value = self._take_input(generation)
                 if action == "interrupt":
                     protocol.interrupt(ws.send, value)
             elif protocol.ready:
                 for _ in range(8):
-                    action, value = self._take_input()
-                    if self.stopped.is_set():
+                    action, value = self._take_input(generation)
+                    if self.stopped.is_set() or action == "retired":
                         break
-                    if action == "interrupt":
-                        protocol.interrupt(ws.send, value)
-                    elif action == "pcm":
+                    if action == "pcm":
                         protocol.feed(ws.send, value)
                     elif action == "end" and not end_sent:
                         end_sent = True
                         protocol.finish(ws.send)
-                        deadline = now + 5
+                        deadline = now + LIVE_CLOSE_TIMEOUT_SECONDS
                     else:
                         break
                     if self.stopped.is_set() or protocol.done:
                         break
-            if protocol.done or self.stopped.is_set():
+            if protocol.done or generation != self.generation or self.stopped.is_set():
                 break
             try:
                 message = ws.recv(timeout=0.015)
             except TimeoutError:
                 continue
-            if self.stopped.is_set():
+            if self.stopped.is_set() or generation != self.generation:
                 break
             event = json.loads(message)
             if event.get("type") == "error":
@@ -251,8 +355,74 @@ class VoiceConversation:
             was_ready = protocol.ready
             protocol.handle(ws.send, event)
             if protocol.ready and not was_ready:
-                self.ready.set()
-                deadline = time.monotonic() + 45 if self.mode == "ask" else None
+                with self.lock:
+                    if generation == self.generation:
+                        self.ready.set()
+                deadline = time.monotonic() + ASK_IDLE_TIMEOUT_SECONDS if self.mode == "ask" else None
+            elif (self.mode == "ask" and protocol.ready
+                  and event.get("type") == "response.output_audio.delta" and event.get("delta")):
+                deadline = time.monotonic() + ASK_IDLE_TIMEOUT_SECONDS
+
+    # ws: Superseded connection; output PCM can no longer reach the speaker.
+    # protocol: Old Live context. Only final transcript fragments may amend its text history.
+    # Exceptions: Transport failures on this old generation are handled by the rotation owner.
+    def _retire_live(self, ws, protocol):
+        protocol.finish(ws.send)
+        deadline = time.monotonic() + LIVE_RETIRE_SECONDS
+        while not self.stopped.is_set() and not self.input_finished:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                event = json.loads(ws.recv(timeout=min(remaining, 0.025)))
+            except TimeoutError:
+                continue
+            kind = event.get("type")
+            if kind == "session.closed":
+                return
+            if kind in ("session.input_transcript.delta", "session.output_transcript.delta"):
+                role = "user" if kind == "session.input_transcript.delta" else "assistant"
+                protocol.history.append(role, event, protocol.origin)
+
+    # key: Worker-scoped credential, never retained by the device or history.
+    # ask: Completed recorded-question protocol, or None for a Live conversation.
+    # Exceptions: Connection errors propagate unless the user has already retired that connection.
+    def _serve(self, key, ask):
+        connect = import_module("websockets.sync.client").connect
+        history = LiveHistory()
+        transport_log = logging.Logger("cody.voice.private")
+        transport_log.disabled = True
+        while True:
+            with self.lock:
+                if self.stopped.is_set() or (ask is None and self.input_finished):
+                    return
+                if self.input_error:
+                    raise VoiceProtocolError(self.input_error)
+                generation = self.generation
+                protocol = ask or LiveProtocol(self, generation, self.live_origin, history)
+            try:
+                with connect(protocol.url, additional_headers={"Authorization": "Bearer " + key},
+                             compression=None, logger=transport_log, open_timeout=OPEN_TIMEOUT_SECONDS,
+                             close_timeout=1, max_size=2 * 1024 * 1024, max_queue=16,
+                             create_connection=partial(self._create_connection, generation=generation)) as ws:
+                    self._exchange(ws, protocol, generation)
+                    if (ask is None and protocol.ready and not protocol.closing and generation != self.generation
+                            and not self.stopped.is_set() and not self.input_finished):
+                        self._retire_live(ws, protocol)
+            except Exception:
+                with self.lock:
+                    if generation == self.generation and not self.stopped.is_set():
+                        if not (self.mode == "live" and self.input_finished and not protocol.ready):
+                            raise
+            finally:
+                with self.lock:
+                    self.connection_socket = None
+                    if self.retire_timer is not None:
+                        self.retire_timer.cancel()
+                        self.retire_timer = None
+            with self.lock:
+                if self.stopped.is_set() or generation == self.generation:
+                    return
 
     # Exceptions: All worker errors become a single sanitized terminal callback.
     def _run(self):
@@ -274,26 +444,19 @@ class VoiceConversation:
                 protocol = AskProtocol(self, transcript)
                 del transcript
             else:
-                protocol = LiveProtocol(self)
-            if self.stopped.is_set():
-                return
-            connect = import_module("websockets.sync.client").connect
-            # Per-connection debug logging can include handshake headers and audio messages.
-            transport_log = logging.Logger("cody.voice.private")
-            transport_log.disabled = True
-            with connect(protocol.url, additional_headers={"Authorization": "Bearer " + key},
-                         compression=None, logger=transport_log, open_timeout=OPEN_TIMEOUT_SECONDS, close_timeout=1,
-                         max_size=2 * 1024 * 1024, max_queue=16) as ws:
-                self._exchange(ws, protocol)
-                if self.stopped.is_set() and self.mode == "live" and protocol.ready and not protocol.closing:
-                    protocol.finish(ws.send)
+                protocol = None
+            self._serve(key, protocol)
         except Exception as exc:
             error = safe_error(exc)
         finally:
             with self.lock:
                 cancelled = self.stopped.is_set()
+                self.connection_socket = None
+                if self.close_timer is not None:
+                    self.close_timer.cancel()
                 self.stopped.set()
-                self.inbox.clear()
+                self.recent_pcm.clear()
+                self.question.clear()
                 self.pending_bytes = 0
             if not cancelled:
                 if error:

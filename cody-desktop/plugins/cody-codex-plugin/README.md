@@ -11,7 +11,7 @@ uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
 for authenticated vNext state synchronization. Pairing requires local Wi-Fi
 and IP connectivity.
 
-CCP **0.7.5** includes voice conversations and the local Studio telemetry reader and handles native tool records
+CCP **0.7.6** includes voice conversations and the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
 so a newly installed client can read the broker owned by an already open Codex chat.
 The installed plugin owns the local connection between Codex and Cody.
@@ -195,13 +195,13 @@ file delivery; no transcript is invented. `ccp_audio_status` reports
 ## Talk to ChatGPT from Cody
 
 On Cody, open **Settings > Audio > Voice tools** after pairing the device and
-turning on Dictation. The paired Cody add-in uses `OPENAI_API_KEY` from its host
+turning on Dictation. The firmware in this branch requires Cody add-in 0.7.6 or newer for windowed reply audio. The paired Cody add-in uses `OPENAI_API_KEY` from its host
 environment and includes the two conversation modes below.
 
 | Mode | How to use it |
 | --- | --- |
-| Ask Cody | Record a question, then tap **Send**. The add-in transcribes the clip with `gpt-transcribe`, sends that text to `gpt-realtime-2.1-mini`, and returns its spoken answer. |
-| Live conversation | Start talking. The add-in streams microphone audio to `gpt-live-1.1` and plays spoken responses as they arrive. Tap **Finish** to end the session. |
+| Ask Cody | Record a question, then tap **Send**. The add-in transcribes the clip with `gpt-transcribe`, sends that text to `gpt-realtime-2.1-mini`, and returns its spoken answer. Tap **Stop** while waiting or during the answer. Recordings support up to 60 seconds. |
+| Live conversation | Start talking. The add-in streams microphone audio to `gpt-live-1.1` and plays spoken responses as they arrive. Tap **Interrupt** to speak again, or **Finish** to stop local playback and close the session. |
 
 ```mermaid
 sequenceDiagram
@@ -227,6 +227,16 @@ The add-in uses the authenticated Cody connection and the existing
 [audio](mcp/requirements-audio.txt) and [WebSocket](mcp/requirements-conversation.txt)
 dependencies. Voice requests use the API account associated with the configured key.
 The transcript for Ask Cody exists only while the add-in handles the request.
+
+When you interrupt Live, the add-in opens a new Live connection. It carries forward
+available transcript fragments from before the interruption and replays microphone
+audio from the start of your new phrase. The next reply includes the time needed
+to connect. Audio and conversation context stay in the worker's bounded memory.
+
+In the native Cody Studio device window on Windows, enable **Simulator > Simulated microphone and offline echo**
+to try Ask, Send, Interrupt and Finish with a generated microphone tone. The echo
+returns through the firmware's normal receiver and speaker mixer. Turn the option
+off to release the simulated microphone and its loopback connection.
 
 ## Followed-chat tokens and compaction
 

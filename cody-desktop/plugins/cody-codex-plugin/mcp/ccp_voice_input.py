@@ -28,7 +28,8 @@ MAX_RECORDINGS = 64
 MAX_ACTIVE = 4
 WINDOW = 4
 CHAT_DIGEST_BYTES = hashlib.sha256().digest_size
-CONVERSATION_START = {b"Q" + bytes(CHAT_DIGEST_BYTES): "ask", b"L" + bytes(CHAT_DIGEST_BYTES): "live"}
+CONVERSATION_START = {tag + bytes(CHAT_DIGEST_BYTES - 1) + bytes((version,)): (mode, bool(version))
+                      for tag, mode in ((b"Q", "ask"), (b"L", "live")) for version in (0, 1)}
 AUDIO_PEER_LEASE_SECONDS = 10.0
 DESTINATION_REJECTED = 7
 REJECTED_STATUSES = (5, DESTINATION_REJECTED)
@@ -63,7 +64,8 @@ class Recording:
     playback: playback.VoicePlayback | None = None
     control_seq: int = 0
     control_request: tuple = ()
-    control_reply: bytes = b""
+    control_replies: list[bytes] = field(default_factory=list)
+    batch_playback: bool = False
     reply_streaming: bool = False
     received_bytes: int = 0
     created: float = field(default_factory=time.monotonic)
@@ -187,21 +189,63 @@ class VoiceInputServer:
             recording.purpose, reply.emit, reply.fail, on_done=reply.finish,
             clear_playback=reply.clear, on_turn_done=reply.segment_end)
 
-    # recording: Authenticated, endpoint-bound session with a separate control nonce domain.
-    # sequence: Stop-and-wait control request identity.
-    # flag: 5 pulls a playback block; 6 interrupts using the measured speaker frame count.
-    # value: Requested output index or played frame count.
-    # Raises ValueError for invalid replay, missing session or a skipped control sequence.
+    # recording: Authenticated endpoint, cached window and playback cursor under the receiver lock.
+    # sequence: Positive control request identity, independent of the upload sequence.
+    # flag: Pull or interrupt. Interrupt may supersede one missing window request.
+    # value: Playback cursor for a pull. A batch Live interrupt carries the zero-based
+    # microphone sample at which the new utterance begins. Legacy interrupts carry played frames.
+    # Raises ValueError for invalid cursors, replay or a missing conversation.
     def control(self, recording, sequence, flag, value):
         if recording.playback is None:
             raise ValueError("Playback is unavailable for this audio session")
-        if sequence == recording.control_seq and (flag, value) == recording.control_request:
-            self.send_reply(recording, flag, recording.control_reply)
-            return
-        if sequence != recording.control_seq + 1:
-            raise ValueError("Audio control request is out of sequence")
-        if flag == 5:
-            kind, pcm = recording.playback.pull(value)
+        request = (flag, value)
+        if (sequence, request) != (recording.control_seq, recording.control_request):
+            skipped_pull = recording.batch_playback and flag == 6 and sequence == recording.control_seq + 2
+            if sequence != recording.control_seq + 1 and not skipped_pull:
+                raise ValueError("Audio control request is out of sequence")
+            if flag == 6:
+                live_cutoff = recording.batch_playback and recording.purpose == "live"
+                if live_cutoff and value > (MAX_PCM * 5 // 2):
+                    raise ValueError("Live microphone cutoff exceeds the five-minute capture limit")
+                if recording.conversation is not None:
+                    if live_cutoff:
+                        # Control may arrive before its corresponding upload window. Retain the
+                        # absolute sample offset, even when the gateway has not received it yet.
+                        if not recording.finished:
+                            recording.conversation.interrupt_live(value)
+                    else:
+                        recording.conversation.interrupt(value // 16)
+                elif not (recording.batch_playback and recording.finished):
+                    raise ValueError("Voice interruption requires an open session")
+                # A terminal reply can be in flight when the user interrupts. Let the device
+                # reconcile its cursor and fetch the same terminal state without reopening the session.
+                recording.reply_streaming = False
+                cursor = struct.pack("!I", recording.playback.index) if recording.batch_playback else b""
+                blocks = [(playback.PENDING, cursor)]
+            else:
+                blocks = self.pull_reply(recording, value)
+            replies = []
+            for ordinal, (kind, pcm) in enumerate(blocks):
+                header = struct.pack("!IB", sequence, kind)
+                if recording.batch_playback:
+                    header += bytes((ordinal, len(blocks)))
+                replies.append(header + pcm)
+            recording.control_seq, recording.control_request, recording.control_replies = sequence, request, replies
+        # Publish the whole immutable window before any I/O: partial send failures are retryable.
+        recording.touched = time.monotonic()
+        for reply in recording.control_replies:
+            self.send_reply(recording, flag, reply)
+
+    # recording: Admitted receiver record; only this receiver advances its playback cursor.
+    # cursor: First block the device has not consumed from previous requests.
+    # Raises ValueError for a skipped or stale playback cursor.
+    def pull_reply(self, recording, cursor):
+        blocks = []
+        for _ in range(WINDOW if recording.batch_playback else 1):
+            kind, pcm = recording.playback.pull(cursor)
+            if kind == playback.PENDING and blocks:
+                break
+            blocks.append((kind, pcm))
             if kind != playback.PENDING:
                 recording.reply_streaming = kind == playback.PCM
             if kind in (playback.EOF, playback.FAILED):
@@ -210,16 +254,10 @@ class VoiceInputServer:
                 if kind == playback.FAILED:
                     recording.status, recording.error = 5, recording.playback.error
                 recording.end_conversation()
-        else:
-            if recording.conversation is None:
-                raise ValueError("Voice interruption requires an open session")
-            recording.conversation.interrupt(value // 16)
-            recording.reply_streaming = False
-            kind, pcm = 0, b""
-        body = struct.pack("!IB", sequence, kind) + pcm
-        recording.control_seq, recording.control_request, recording.control_reply = sequence, (flag, value), body
-        recording.touched = time.monotonic()
-        self.send_reply(recording, flag, body)
+            if kind != playback.PCM:
+                break
+            cursor += 1
+        return blocks
 
     # self: Serialized receive owner with a bounded ingress budget.
     # packet: Bounded encrypted datagram; plaintext is never logged.
@@ -265,7 +303,7 @@ class VoiceInputServer:
                 if len(self.records) >= MAX_RECORDINGS or sum((not item.finished or item.conversation is not None) and item.status not in REJECTED_STATUSES
                     for item in self.records.values()) >= MAX_ACTIVE:
                     raise ValueError("Audio receiver is full")
-                mode = CONVERSATION_START.get(plaintext)
+                conversation_mode = CONVERSATION_START.get(plaintext)
                 thread_id = ""
                 # Only the legacy WAV queue targets a selected Codex conversation.
                 if len(plaintext) == CHAT_DIGEST_BYTES:
@@ -276,8 +314,8 @@ class VoiceInputServer:
                 recording = Recording(device, session, presence, key, source, thread_id,
                                       self.executable if thread_id else "")
                 self.records[identity] = recording
-                if mode:
-                    recording.purpose = mode
+                if conversation_mode:
+                    recording.purpose, recording.batch_playback = conversation_mode
                     try:
                         self.open_conversation(recording)
                     except (ValueError, ImportError, RuntimeError, OSError) as error:

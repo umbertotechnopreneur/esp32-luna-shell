@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import base64
 import json
 import struct
@@ -109,19 +110,62 @@ class AskProtocol:
             self.done = True
 
 
+class LiveHistory:
+    """Session-local transcript fragments, indexed by absolute microphone sample time."""
+
+    # No parameters. Released with the single in-memory conversation worker.
+    def __init__(self):
+        self.fragments = deque()
+        self.bytes = 0
+
+    # role: Original speaker identity.
+    # event: Public transcript delta and its provider session interval.
+    # origin: First microphone sample of the connection that delivered the delta.
+    # Exceptions: Malformed optional history is skipped without changing audio delivery.
+    def append(self, role, event, origin):
+        text = event.get("delta")
+        start, end = event.get("start_ms"), event.get("end_ms")
+        if not isinstance(text, str) or not text or type(start) is not int or type(end) is not int or not 0 <= start <= end:
+            return
+        size = len(text.encode("utf-8"))
+        if size > 4096:
+            return
+        self.fragments.append((origin + 16 * start, origin + 16 * end, role, text, size))
+        self.bytes += size
+        while self.bytes > 4096 or len(self.fragments) > 64:
+            self.bytes -= self.fragments.popleft()[-1]
+
+    # cutoff: Absolute capture onset. Replayed caller speech must not also be seeded as text.
+    # Exceptions: None. Keep original roles and delta whitespace, ordered by provider timestamps.
+    def before(self, cutoff):
+        kept = [fragment for fragment in self.fragments if fragment[1] <= cutoff]
+        kept.sort(key=lambda fragment: fragment[0])
+        self.fragments = deque(kept)
+        self.bytes = sum(fragment[-1] for fragment in kept)
+        messages = []
+        for _, _, role, text, _ in kept:
+            if messages and messages[-1]["role"] == role:
+                messages[-1]["content"][0]["text"] += text
+            else:
+                part = "input_text" if role == "user" else "output_text"
+                messages.append({"type": "message", "role": role, "content": [{"type": part, "text": text}]})
+        return messages
+
+
 class LiveProtocol:
     url = "wss://api.openai.com/v1/live/sessions"
 
-    # owner: Conversation callbacks and terminal controls.
+    # owner: Conversation callbacks which check the generation under the playback lock.
+    # generation: Unique identity for this WebSocket.
+    # origin: First replayed microphone sample, measured from the initial device START.
+    # history: Bounded transcript shared only between sockets of this one conversation.
     # Exceptions: None.
-    def __init__(self, owner):
+    def __init__(self, owner, generation, origin, history):
         self.owner = owner
-        self.ready = False
-        self.done = False
-        self.closing = False
-        self.input_text_end_ms = 0
-        self.interrupted_at_input_ms = None
-        self.output_gap = False
+        self.generation = generation
+        self.origin = origin
+        self.history = history
+        self.ready = self.done = self.closing = False
         self.active_output = False
         self.quiet_samples = 0
         self.last_output = None
@@ -129,13 +173,19 @@ class LiveProtocol:
     # send: Worker-owned WebSocket text sender.
     # Exceptions: Transport failures propagate.
     def start(self, send):
-        send_event(send, "session.start", session={
+        session = {
             "model": "gpt-live-1.1", "store": False, "instructions": STYLE,
             "audio": {"format": {"type": "audio/pcm", "rate": 16000}, "output": {"voice": "marin"}},
-        })
+        }
+        if self.generation:
+            session["instructions"] += " The caller interrupted. Listen for their new question before replying."
+            prior = self.history.before(self.origin)
+            if prior:
+                session["input"] = prior
+        send_event(send, "session.start", session=session)
 
     # send: Worker-owned WebSocket text sender.
-    # pcm: Ordered PCM16LE microphone bytes at the session's declared 16 kHz.
+    # pcm: Contiguous mono PCM for this generation, beginning exactly at origin.
     # Exceptions: Transport failures propagate.
     def feed(self, send, pcm):
         send_event(send, "session.input_audio.append", audio=base64.b64encode(pcm).decode("ascii"))
@@ -145,81 +195,54 @@ class LiveProtocol:
     def finish(self, send):
         if not self.closing:
             self.closing = True
-            self.end_segment()
+            self.active_output = False
             send_event(send, "session.close")
 
-    # send: Worker-owned WebSocket sender for the documented Live steering event.
-    # played_ms: Device playback duration. Live does not accept a truncation timestamp.
-    # Exceptions: Transport errors propagate.
-    def interrupt(self, send, played_ms):
-        if self.interrupted_at_input_ms is not None:
-            return
-        self.interrupted_at_input_ms = self.input_text_end_ms
-        self.output_gap = False
-        self.active_output = False
-        self.quiet_samples = 0
-        self.last_output = time.monotonic()
-        send_event(send, "session.instructions.append", delegation_id=None, content=(
-            "The caller interrupted. Stop the previous answer and listen to the caller. "
-            "Respond naturally to their new utterance."
-        ))
-
-    # No parameters. Release the local playback segment or observe a gap while muted.
-    # Exceptions: Callback errors propagate.
+    # No parameters. The gap releases the speaker, independently of turn identity.
+    # Exceptions: Playback callback errors propagate.
     def end_segment(self):
-        was_playing = self.active_output
+        if self.active_output:
+            self.owner.turn_done(self.generation)
         self.active_output = False
         self.quiet_samples = 0
         self.last_output = None
-        self.output_gap = True
-        if was_playing:
-            self.owner.turn_done()
 
-    # now: Current monotonic clock value for the output stream.
+    # now: Current monotonic time.
     # Exceptions: Callback errors propagate.
     def tick(self, now):
         if self.last_output is not None and now - self.last_output >= OUTPUT_GAP_SECONDS:
             self.end_segment()
 
-    # pcm: Provider PCM16LE. Analyze 20 ms slices even when a message contains several frames.
-    # Exceptions: Callback errors propagate.
+    # pcm: PCM16LE belonging exclusively to this connection.
+    # Exceptions: Playback callback errors propagate.
     def audio(self, pcm):
         for start in range(0, len(pcm), OUTPUT_FRAME_BYTES):
             frame = pcm[start:start + OUTPUT_FRAME_BYTES]
-            silent = all(abs(value) <= 16 for (value,) in struct.iter_unpack("<h", frame))
-            if silent:
+            if all(abs(value) <= 16 for (value,) in struct.iter_unpack("<h", frame)):
                 self.quiet_samples += len(frame) // 2
                 if self.quiet_samples >= QUIET_FRAMES:
                     self.end_segment()
-                    continue
             else:
                 self.quiet_samples = 0
                 self.last_output = time.monotonic()
-                # Primary Live PCM has no turn IDs. A steering acknowledgment or
-                # a gap alone cannot open the local player after an interruption.
-                if (self.interrupted_at_input_ms is not None and self.output_gap
-                        and self.input_text_end_ms > self.interrupted_at_input_ms):
-                    self.interrupted_at_input_ms = None
-                self.output_gap = False
-                self.active_output = self.interrupted_at_input_ms is None
+                self.active_output = True
             if self.active_output:
-                self.owner.play(frame)
+                self.owner.play(frame, self.generation)
 
-    # send: Worker-owned WebSocket text sender.
+    # send: Worker-owned WebSocket sender.
     # event: Validated Live event.
-    # Exceptions: Invalid messages and callback errors propagate.
+    # Exceptions: Unexpected provider closure or malformed audio propagate to the worker.
     def handle(self, send, event):
         kind = event["type"]
         if kind == "session.started":
             self.ready = True
         elif kind == "session.closed":
-            self.end_segment()
             if not self.closing:
-                self.owner.clear_output()
                 raise VoiceProtocolError("The voice provider closed the Live session")
             self.done = True
-        elif kind == "session.output_audio.delta" and not self.closing:
-            self.audio(audio_bytes(event))
-        elif kind == "session.input_transcript.delta" and not self.closing:
-            if event["delta"].strip():
-                self.input_text_end_ms = max(self.input_text_end_ms, event["end_ms"])
+        elif not self.closing:
+            if kind == "session.output_audio.delta":
+                self.audio(audio_bytes(event))
+            elif kind in ("session.input_transcript.delta", "session.output_transcript.delta"):
+                role = "user" if kind == "session.input_transcript.delta" else "assistant"
+                self.history.append(role, event, self.origin)
