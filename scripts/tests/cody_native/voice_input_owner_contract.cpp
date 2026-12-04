@@ -22,13 +22,13 @@ uint8_t s_session[16], s_destination_digest[32]{};
 bool s_route_available = true;
 struct {
     bool interrupt = false, barrier = false;
-    uint32_t speech_frames = 0;
+    uint32_t speech_frames = 0, interrupt_sample = 0;
 } s_control;
 namespace LUNASHELL::voice_reply {
 std::mutex s_lock;
 bool s_active = false, s_closing = false, s_discard = false, s_releasing = false;
 size_t s_count = 0, s_read = 0;
-uint32_t s_retired = 0;
+uint32_t s_retired = 0, s_mixer_generation = 0;
 esp_err_t s_error = ESP_OK, output_policy = ESP_OK;
 int s_task = 1;
 
@@ -136,23 +136,42 @@ int main()
         assert(advance_countdown_locked(now_us, true) == ESP_OK);
         feedVoiceInput(storage, kSilenceSamples, false, ESP_OK);
         assert(s_observation.phase == VoiceInputPhase::Listening);
-        assert(finishVoiceInput(published.started_at_us, accepted) == ESP_OK && accepted);
-        assert(published.phase == VoiceInputPhase::Sending);
-        assert(conversation_speech_reserved.load());
-        // Ending a playback segment lets the mixer retire while Live still reserves future output.
         if (mode == VoiceInputMode::Live) {
+            s_observation.reply_playing = true;
+            const uint32_t onset = s_observation.captured_samples;
+            feedVoiceInput(storage, 320, true, ESP_OK);
+            feedVoiceInput(storage, 640, true, ESP_OK);
+            assert(s_control.interrupt && s_control.interrupt_sample == onset);
+            feedVoiceInput(storage, 320, true, ESP_OK);
+            assert(interruptVoiceReply(s_observation.started_at_us) == ESP_OK && s_control.interrupt_sample == onset);
+            s_control.interrupt = false; // The receiver acknowledged the prior interrupt.
+            assert(interruptVoiceReply(s_observation.started_at_us) == ESP_OK &&
+                s_control.interrupt_sample == s_observation.captured_samples - 960);
+            s_control.interrupt = false;
+            s_observation.reply_playing = false;
+            // A turn ending leaves the session reserved while capture is still open.
             voice_reply::s_active = true;
             voice_reply::finish(false);
             assert(voice_reply::s_closing);
             voice_reply::retire_playback(ESP_OK, 40);
-            assert(conversation_speech_reserved.load() && !voice_reply::s_active);
+            assert(conversation_speech_reserved.load());
         }
         voice_reply::s_active = true;
-        s_observation.end_sent = true;
-        assert(publish(VoiceInputPhase::Delivered) == ESP_OK);
+        assert(finishVoiceInput(published.started_at_us, accepted) == ESP_OK && accepted);
+        assert(published.phase == VoiceInputPhase::Sending);
+        if (mode == VoiceInputMode::Ask) {
+            assert(!voice_reply::s_releasing);
+            s_observation.end_sent = true;
+            assert(publish(VoiceInputPhase::Received) == ESP_OK);
+            assert(cancelVoiceInput(published.started_at_us, accepted) == ESP_OK && accepted);
+            assert(published.phase == VoiceInputPhase::Cancelling);
+        }
         assert(conversation_speech_reserved.load() && voice_reply::s_releasing && voice_reply::s_discard);
         voice_reply::retire_playback(ESP_OK, 80);
         assert(!conversation_speech_reserved.load() && !voice_reply::s_releasing);
+        // The authenticated terminal acknowledgement closes the session after local retirement.
+        s_observation.end_sent = true;
+        assert(publish(mode == VoiceInputMode::Live ? VoiceInputPhase::Delivered : VoiceInputPhase::Cancelled) == ESP_OK);
     }
     assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Live) == ESP_OK);
     assert(conversation_speech_reserved.load());

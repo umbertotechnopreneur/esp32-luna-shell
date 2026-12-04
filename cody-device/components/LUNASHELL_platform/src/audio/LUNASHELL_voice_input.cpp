@@ -1,18 +1,22 @@
 // The AFE owns microphone PCM. The paired CCP worker authenticates upload and reply controls.
 #include "LUNASHELL_voice_input.hpp"
 #include "LUNASHELL_voice_reply.hpp"
+#include "LUNASHELL_voice_downlink.hpp"
+#include "esp_attr.h"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_platform.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_random.h"
 #include "esp_timer.h"
+#ifdef CODY_HOST_SIMULATOR
+#include "CODY_host_voice_port.hpp"
+#else
+#include "esp_random.h"
 #include "psa/crypto.h"
-#include "lwip/sockets.h"
-#include "lwip/inet.h"
+#include "LUNASHELL_voice_udp.hpp"
+#endif
 #include <cerrno>
 #include <cstdlib>
-#include <fcntl.h>
 #include <cstring>
 #include <mutex>
 #include <algorithm>
@@ -36,14 +40,15 @@ uint8_t s_session[16]{};
 uint8_t s_destination_digest[32]{};
 uint8_t s_presence[16]{};
 uint8_t s_packet[kPacket]{};
-// Control replies carry the echoed request sequence, record kind and up to 480 PCM frames.
-uint8_t s_reply[kPacket + 5]{};
-uint8_t s_plain[5 + kChunk * 2]{};
+// Each independent reply stays below the LAN MTU and is ordered by its authenticated ordinal.
+uint8_t s_reply[kPacket + 7]{};
+uint8_t s_plain[7 + kChunk * 2]{};
+EXT_RAM_BSS_ATTR LUNASHELL::voice_downlink::Window s_downlink;
 struct ReplyControl {
     uint8_t packet[kHeader + 4 + 16]{};
-    uint32_t sequence = 0, block = 0, acknowledged = 0;
-    int64_t sent_at = 0, poll_after = 0;
-    uint32_t speech_frames = 0;
+    uint32_t sequence = 0, block = 0;
+    int64_t sent_at = 0, started_at = 0, poll_after = 0;
+    uint32_t speech_frames = 0, interrupt_sample = 0;
     uint8_t pending = 0;
     bool interrupt = false, barrier = false, final = false;
 };
@@ -55,7 +60,7 @@ struct PendingAudioPacket {
     size_t size = 0;
     size_t samples = 0;
     uint32_t sequence = 0;
-    int64_t sent_at = 0;
+    int64_t sent_at = 0, first_sent_at = 0;
 };
 constexpr size_t kWindow = 4;
 PendingAudioPacket s_window[kWindow]{};
@@ -63,8 +68,6 @@ static_assert(sizeof(s_window) <= 4352, "Audio ciphertext window is component-ow
 size_t s_window_read, s_window_count, s_reserved;
 uint32_t s_sequence, s_ack_counter;
 size_t s_packet_size;
-int s_socket = -1;
-sockaddr_in s_peer{};
 int64_t s_sent_at, s_last_ack_at;
 int64_t s_countdown_deadline_us = 0;
 uint32_t s_silence_samples = 0;
@@ -208,6 +211,9 @@ esp_err_t derive(const uint8_t *link_key, const char *presence_nonce)
         s_presence[i] = static_cast<uint8_t>(std::strtoul(pair, nullptr, 16));
     }
     // The domain is 14 bytes including its trailing separator.
+#ifdef CODY_HOST_SIMULATOR
+    return voice_port::key_for(link_key, reinterpret_cast<const uint8_t *>(text), 79, s_key);
+#else
     psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
     psa_set_key_bits(&attributes, 256);
@@ -226,6 +232,7 @@ esp_err_t derive(const uint8_t *link_key, const char *presence_nonce)
         return ESP_FAIL;
     }
     return ESP_OK;
+#endif
 }
 // encrypt: Selects data encryption versus authenticated reply decryption.
 // domain: Independent CTL1 domain for encrypted controls, otherwise DAT1/ACK1.
@@ -241,6 +248,9 @@ esp_err_t crypt(bool encrypt, const uint8_t *packet, size_t input_size,
     uint8_t nonce[12]{};
     std::memcpy(nonce, domain ? domain : (encrypt ? "DAT1" : "ACK1"), 4);
     std::memcpy(nonce + 8, packet + 42, 4);
+#ifdef CODY_HOST_SIMULATOR
+    return voice_port::aead(encrypt, s_key, nonce, packet, kHeader, input_size, output, output_capacity, output_size);
+#else
     psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
     psa_set_key_bits(&attributes, 256);
@@ -262,6 +272,7 @@ esp_err_t crypt(bool encrypt, const uint8_t *packet, size_t input_size,
         return ESP_FAIL;
     }
     return ESP_OK;
+#endif
 }
 // destination: Canonical digest and caption from the same authenticated activity sample.
 // Exception: Returns the original publication error when freezing the destination.
@@ -296,6 +307,7 @@ esp_err_t prepare(const char *device_id, uint8_t flags)
     if (flags == 1) {
         if (named_mode) s_packet[kHeader] = static_cast<uint8_t>(s_observation.mode);
         std::memcpy(s_packet + kHeader + static_cast<size_t>(named_mode), s_destination_digest, sizeof(s_destination_digest));
+        if (named_mode) s_packet[kHeader + bytes - 1] = 1; // Version 1 grants a four-packet reply window.
     }
     s_packet[47] = static_cast<uint8_t>(bytes >> 8);
     s_packet[48] = static_cast<uint8_t>(bytes);
@@ -329,106 +341,135 @@ esp_err_t set_reply_playing(bool playing)
     return publish(s_observation.phase);
 }
 
-// received: Actual authenticated-peer datagram length.
-// now: Monotonic receive time. No arrival alone extends an acknowledgement deadline.
-// Exception: Authenticated semantic/codec failures terminate the current voice session.
+// received: Bytes actually received from the retained peer.
+// now: Monotonic arrival time. Stale replies never complete a newer window.
+// Exception: Returns an authenticated formatting failure; unauthenticated packets are ignored.
 esp_err_t receive_control(size_t received, int64_t now)
 {
+    using namespace LUNASHELL::voice_downlink;
     if (s_observation.phase == LUNASHELL::VoiceInputPhase::Cancelling ||
-        !s_control.pending || received < kHeader + 5 + 16 || received > sizeof(s_reply) ||
+        !s_control.pending || received < kHeader + 7 + 16 || received > sizeof(s_reply) ||
         s_reply[46] != s_control.pending || std::memcmp(s_reply, "CYA2", 4) ||
-        std::memcmp(s_reply + 4, s_packet + 4, 38) || get32(s_reply + 42) <= s_control.acknowledged)
-        return ESP_OK;
+        std::memcmp(s_reply + 4, s_packet + 4, 38)) return ESP_OK;
     const size_t bytes = (size_t(s_reply[47]) << 8) | s_reply[48];
     if (received != kHeader + bytes + 16) return ESP_OK;
     size_t decoded = 0;
     if (crypt(false, s_reply, received - kHeader, s_plain, sizeof(s_plain), decoded) != ESP_OK ||
         decoded != bytes || get32(s_plain) != s_control.sequence) return ESP_OK;
-    const uint8_t kind = s_plain[4], flag = s_control.pending;
-    if ((flag == 6 && kind != 0) || (kind != 1 && bytes != 5) || kind > 5) return ESP_ERR_INVALID_RESPONSE;
-    if (kind == 1 && (bytes <= 5 || (bytes - 5) % 2 != 0 || (bytes - 5) / 2 > kChunk))
-        return ESP_ERR_INVALID_RESPONSE;
-    s_control.acknowledged = get32(s_reply + 42);
-    s_control.pending = 0;
-    s_last_ack_at = now;
-    if (flag == 6) {
+    const auto kind = static_cast<Kind>(s_plain[4]);
+    if (s_control.pending == 6) {
+        if (kind != Kind::Pending || s_plain[5] || s_plain[6] != 1 || bytes != 11) return ESP_ERR_INVALID_RESPONSE;
+        // The host may have processed or missed our superseded pull. Its cursor disambiguates the two.
+        s_control.block = get32(s_plain + 7);
+        s_control.pending = 0;
         s_control.interrupt = false;
+        s_control.barrier = true;
         s_control.speech_frames = 0;
+        s_last_ack_at = now;
         return set_reply_playing(false);
     }
-    switch (kind) {
-    case 0: s_control.poll_after = now + 30000; break;
-    case 1: {
-        if (!s_control.interrupt) {
-            const auto error = LUNASHELL::voice_reply::enqueue(s_plain + 5, (bytes - 5) / 2);
-            if (error != ESP_OK) return error;
-            const auto publication = set_reply_playing(true);
-            if (publication != ESP_OK) return publication;
-        }
-        ++s_control.block;
-        break;
-    }
-    case 2:
-        if (!s_observation.end_sent) return ESP_ERR_INVALID_RESPONSE;
-        s_control.final = true;
-        LUNASHELL::voice_reply::finish(false);
-        break;
-    case 3: return ESP_FAIL;
-    case 4:
-        LUNASHELL::voice_reply::finish(true);
-        s_control.barrier = true;
-        break;
-    case 5:
-        if (s_observation.mode != LUNASHELL::VoiceInputMode::Live) return ESP_ERR_INVALID_RESPONSE;
-        ++s_control.block;
-        LUNASHELL::voice_reply::finish(false);
-        s_control.barrier = true;
-        break;
-    }
+    if (!s_downlink.accept(s_plain[5], s_plain[6], kind, s_plain + 7, bytes - 7)) return ESP_ERR_INVALID_RESPONSE;
+    s_last_ack_at = now;
     return ESP_OK;
 }
 
-// now: Monotonic control-service time. DAT1 and CTL1 have separate sequential nonce spaces.
-// Exception: Reports only original crypto, socket, playback or canonical state failures.
+// now: Monotonic time for polling an empty provider queue.
+// finishing_live: The user has stopped Live and no further PCM may enter the speaker.
+// Exception: Preserves local playback, status and authenticated protocol errors.
+esp_err_t deliver_window(int64_t now, bool finishing_live)
+{
+    using namespace LUNASHELL;
+    using voice_downlink::Kind;
+    while (s_downlink.read < s_downlink.count) {
+        const auto &slot = s_downlink.blocks[s_downlink.read];
+        switch (slot.kind) {
+        case Kind::Pcm:
+            if (!finishing_live) {
+                const auto error = voice_reply::enqueue(slot.pcm, slot.size / 2);
+                if (error == ESP_ERR_NOT_FINISHED) return ESP_OK; // The caller checks the sticky player status.
+                if (error != ESP_OK) return publish(VoiceInputPhase::Failed, error, VoiceInputFailure::Playback);
+                const auto published = set_reply_playing(true);
+                if (published != ESP_OK) return published;
+            }
+            ++s_control.block;
+            break;
+        case Kind::Pending: s_control.poll_after = now + 30000; break;
+        case Kind::Eof:
+            if (!s_observation.end_sent) return ESP_ERR_INVALID_RESPONSE;
+            s_control.final = true;
+            if (!finishing_live) voice_reply::finish(false);
+            break;
+        case Kind::Failed: return ESP_FAIL;
+        case Kind::Reset:
+        case Kind::SegmentEnd:
+            if (slot.kind == Kind::SegmentEnd) {
+                if (s_observation.mode != VoiceInputMode::Live) return ESP_ERR_INVALID_RESPONSE;
+                ++s_control.block;
+            }
+            if (!finishing_live) {
+                voice_reply::finish(slot.kind == Kind::Reset);
+                s_control.barrier = true;
+            }
+            break;
+        }
+        ++s_downlink.read;
+    }
+    s_control.pending = 0;
+    return ESP_OK;
+}
+
+// now: Monotonic control-service time, independent of microphone ACK progress.
+// Exception: Returns original transport, publication or playback error.
 esp_err_t tick_control(int64_t now)
 {
     using namespace LUNASHELL;
     if (!has_reply() || !s_begun || s_observation.phase == VoiceInputPhase::Cancelling) return ESP_OK;
     if (s_observation.mode == VoiceInputMode::Ask && !s_final) return ESP_OK;
+    const bool finishing_live = s_observation.mode == VoiceInputMode::Live &&
+        (s_observation.phase == VoiceInputPhase::Sending || s_observation.phase == VoiceInputPhase::Received);
+    if (finishing_live) s_control.interrupt = false;
+    if (s_control.interrupt && s_control.pending == 5) s_control.pending = 0;
+    if (s_control.pending == 5 && s_downlink.complete()) {
+        const auto error = deliver_window(now, finishing_live);
+        if (error != ESP_OK) return error;
+    }
+    // A full queue and a retired mixer can both return ESP_ERR_NOT_FINISHED on enqueue.
+    // Read status after admission so an asynchronous driver failure wins over backpressure or EOF.
     const auto player = voice_reply::status();
-    if (player.error != ESP_OK) return player.error;
+    if (player.error != ESP_OK) return publish(VoiceInputPhase::Failed, player.error, VoiceInputFailure::Playback);
+    if (s_control.pending == 5 && s_downlink.complete()) return ESP_OK;
     if (s_control.final) {
         if (!player.active) return publish(VoiceInputPhase::Delivered);
         return ESP_OK;
     }
-    if (s_control.barrier && !player.active) {
+    if (s_control.barrier && (!player.active || finishing_live)) {
         s_control.barrier = false;
         s_control.speech_frames = 0;
         const auto publication = set_reply_playing(false);
         if (publication != ESP_OK) return publication;
     }
     if (!s_control.pending) {
-        if (s_control.barrier || (s_control.interrupt ? player.active : (!player.writable || now < s_control.poll_after)))
-            return ESP_OK;
+        if (!s_control.interrupt && (s_control.barrier || now < s_control.poll_after)) return ESP_OK;
         uint8_t *packet = s_control.packet;
-        // The same session identity as START; controls cannot create sessions.
         std::memcpy(packet, s_packet, 42);
         if (++s_control.sequence == 0) return ESP_ERR_INVALID_SIZE;
         put32(s_control.sequence, packet + 42);
         packet[46] = s_control.interrupt ? 6 : 5;
         packet[47] = 0;
         packet[48] = 4;
-        put32(s_control.interrupt ? player.retired_frames : s_control.block, packet + kHeader);
+        put32(s_control.interrupt ? s_control.interrupt_sample : s_control.block, packet + kHeader);
         size_t encrypted = 0;
         const auto error = crypt(true, packet, 4, s_reply, sizeof(s_reply), encrypted, "CTL1");
         if (error != ESP_OK || encrypted != 20) return error == ESP_OK ? ESP_ERR_INVALID_SIZE : error;
         std::memcpy(packet + kHeader, s_reply, encrypted);
+        s_downlink.reset();
         s_control.pending = packet[46];
         s_control.sent_at = 0;
+        s_control.started_at = now;
     }
-    if (s_control.sent_at && now - s_control.sent_at < 100000) return ESP_OK;
-    const auto sent = sendto(s_socket, s_control.packet, sizeof(s_control.packet), 0,
-        reinterpret_cast<const sockaddr *>(&s_peer), sizeof(s_peer));
+    if (now - s_control.started_at >= voice_poll::kAckTimeoutUs) return ESP_ERR_TIMEOUT;
+    if (s_control.sent_at && now - s_control.sent_at < voice_downlink::kRetryUs) return ESP_OK;
+    const auto sent = voice_port::send(s_control.packet, sizeof(s_control.packet));
     if (sent != int(sizeof(s_control.packet)) && !(sent < 0 && retryable_socket_error(errno))) return ESP_FAIL;
     s_control.sent_at = now;
     return ESP_OK;
@@ -458,6 +499,9 @@ esp_err_t LUNASHELL::requestVoiceInput(VoiceInputTrigger trigger, bool *started,
         ESP_LOGE(kTag, "Voice input rejected unknown trigger=%u (%s)", unsigned(trigger), esp_err_to_name(ESP_ERR_INVALID_ARG));
         return ESP_ERR_INVALID_ARG;
     }
+#ifdef CODY_HOST_SIMULATOR
+    if (!voice_port::open() || mode == VoiceInputMode::Dictation) return ESP_ERR_NOT_SUPPORTED;
+#endif
     const bool conversation = mode == VoiceInputMode::Ask || mode == VoiceInputMode::Live;
     if (mode != VoiceInputMode::Dictation && !conversation) return ESP_ERR_INVALID_ARG;
     if (!s_route_available) return ESP_OK;
@@ -590,6 +634,9 @@ void LUNASHELL::feedVoiceInput(const int16_t *samples, size_t count, bool speech
         // Three consecutive 20-ms equivalent AFE speech blocks reject transient echo/cues.
         s_control.speech_frames = speech ? s_control.speech_frames + static_cast<uint32_t>(admitted) : 0;
         if (s_control.speech_frames >= 960) {
+            // The replacement session starts with the first captured VAD frame in this run.
+            s_control.interrupt_sample = s_observation.captured_samples + static_cast<uint32_t>(admitted)
+                - s_control.speech_frames;
             s_control.interrupt = true;
             voice_reply::finish(true);
         }
@@ -602,16 +649,25 @@ void LUNASHELL::feedVoiceInput(const int16_t *samples, size_t count, bool speech
         s_observation.captured_samples == limit) {
         // Initial silence is valid acquired audio too. Missing blocks cannot manufacture it.
         if (dictation) start_countdown_locked(VoiceInputPhase::SendCountdown, now);
-        else publish(VoiceInputPhase::Sending);
+        else {
+            if (live) {
+                voice_reply::release();
+                s_observation.reply_playing = false;
+            }
+            publish(VoiceInputPhase::Sending);
+        }
     }
 }
 // session: Identity of the fully retired Live screen.
-// Exception: A stale touch is ignored. The CCP worker awaits real DMA retirement before sending STOP.
+// Exception: A stale or duplicate touch leaves the retained microphone cutoff unchanged.
 esp_err_t LUNASHELL::interruptVoiceReply(int64_t session)
 {
     std::lock_guard<std::mutex> guard(s_mutex);
     if (session != s_observation.started_at_us || s_observation.mode != VoiceInputMode::Live ||
-        !s_observation.reply_playing || !active()) return ESP_OK;
+        !s_observation.reply_playing || !active() || s_control.interrupt || s_control.barrier) return ESP_OK;
+    // A tap can follow the start of speech. Retain up to 60 ms of real microphone input.
+    const uint32_t captured = s_observation.captured_samples;
+    s_control.interrupt_sample = captured - std::min(captured, uint32_t{960});
     s_control.interrupt = true;
     voice_reply::finish(true);
     return ESP_OK;
@@ -632,6 +688,7 @@ static esp_err_t cancel_voice_input_locked()
     } else {
         // Retire the old ciphertext and use a new sequence/nonce for explicit CANCEL.
         ++s_sequence;
+        s_final = false;
         s_packet_size = 0;
         s_window_count = s_reserved = 0;
         return publish(VoiceInputPhase::Cancelling);
@@ -642,7 +699,7 @@ static esp_err_t cancel_voice_input_locked()
 esp_err_t LUNASHELL::cancelVoiceInput()
 {
     std::lock_guard<std::mutex> guard(s_mutex);
-    if (s_observation.end_sent || !voice_input_phase_cancellable(s_observation.phase)) {
+    if (!voice_input_can_stop(s_observation)) {
         ESP_LOGE(kTag, "Voice cancellation rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_STATE));
         return ESP_ERR_INVALID_STATE;
     }
@@ -660,6 +717,10 @@ esp_err_t LUNASHELL::finishVoiceInput(int64_t expected_started_at_us, bool &acce
         s_observation.captured_samples == 0) {
         return ESP_OK;
     }
+    if (s_observation.mode == VoiceInputMode::Live) {
+        voice_reply::release();
+        s_observation.reply_playing = false;
+    }
     const esp_err_t error = s_observation.mode == VoiceInputMode::Dictation
         ? start_countdown_locked(VoiceInputPhase::SendCountdown, esp_timer_get_time()) : publish(VoiceInputPhase::Sending);
     accepted = error == ESP_OK;
@@ -673,7 +734,7 @@ esp_err_t LUNASHELL::cancelVoiceInput(int64_t expected_started_at_us, bool &acce
     accepted = false;
     std::lock_guard<std::mutex> guard(s_mutex);
     if (expected_started_at_us <= 0 || expected_started_at_us != s_observation.started_at_us ||
-        s_observation.end_sent || !voice_input_phase_cancellable(s_observation.phase)) {
+        !voice_input_can_stop(s_observation)) {
         return ESP_OK;
     }
     const esp_err_t error = cancel_voice_input_locked();
@@ -688,6 +749,7 @@ esp_err_t LUNASHELL::pauseVoiceInput()
     if (!active()) {
         return ESP_OK;
     }
+    if (s_observation.mode != VoiceInputMode::Dictation && s_begun) return cancel_voice_input_locked();
     s_count = 0;
     s_countdown_deadline_us = 0;
     s_packet_size = 0;
@@ -749,9 +811,8 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
     }
     // Verify the frozen destination before a recovered link can open the microphone.
     if (connected && (s_begun || s_packet_size != 0)) {
-        in_addr current_address{};
         if (std::memcmp(s_retained_link_key, link_key, sizeof(s_retained_link_key)) != 0 ||
-            inet_pton(AF_INET, peer_ip, &current_address) != 1 || current_address.s_addr != s_peer.sin_addr.s_addr) {
+            !voice_port::matches(peer_ip)) {
             ESP_LOGE(kTag, "Audio resume rejected: authenticated peer changed");
             transportFailure(ESP_ERR_INVALID_STATE);
             return false;
@@ -763,31 +824,14 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
     if (!connected) {
         return voice_poll::disconnected_needs_fast_poll(now, s_observation.started_at_us, s_last_ack_at);
     }
-    if (s_socket < 0) {
-        s_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (s_socket < 0) {
-            ESP_LOGE(kTag, "Audio socket creation failed: errno=%d", errno);
-            transportFailure(ESP_FAIL);
-            return false;
-        }
-        const int flags = fcntl(s_socket, F_GETFL, 0);
-        if (flags < 0 || fcntl(s_socket, F_SETFL, flags | O_NONBLOCK) < 0) {
-            ESP_LOGE(kTag, "Audio socket flags failed: errno=%d", errno);
-            if (close(s_socket) != 0) {
-                ESP_LOGE(kTag, "Audio socket cleanup failed: errno=%d", errno);
-            }
-            s_socket = -1;
-            transportFailure(ESP_FAIL);
-            return false;
-        }
+    if (!voice_port::open()) {
+        transportFailure(ESP_FAIL);
+        return false;
     }
     if (!s_begun && s_packet_size == 0) {
         // A new FIND retires its previous nonce before READY is confirmed.
         if (presence_nonce[0] == '\0') return true;
-        s_peer = {};
-        s_peer.sin_family = AF_INET;
-        s_peer.sin_port = htons(42119);
-        if (inet_pton(AF_INET, peer_ip, &s_peer.sin_addr) != 1) {
+        if (!voice_port::select_peer(peer_ip)) {
             transportFailure(ESP_ERR_INVALID_ARG);
             return false;
         }
@@ -800,89 +844,97 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
         const esp_err_t error = prepare(device_id, 1);
         if (error != ESP_OK) { transportFailure(error); return false; }
     }
-    sockaddr_in source{};
-    socklen_t source_size = sizeof(source);
-    const int received = recvfrom(s_socket, s_reply, sizeof(s_reply), MSG_DONTWAIT,
-        reinterpret_cast<sockaddr *>(&source), &source_size);
-    if (received >= 0 && (source.sin_addr.s_addr != s_peer.sin_addr.s_addr || source.sin_port != s_peer.sin_port)) {
-        ESP_LOGE(kTag, "Audio reply rejected: unexpected endpoint");
-    } else if (received >= int(kHeader + 5 + 16) && has_reply() && (s_reply[46] == 5 || s_reply[46] == 6)) {
-        const auto control_error = receive_control(static_cast<size_t>(received), now);
-        if (control_error != ESP_OK) { transportFailure(control_error); return false; }
-    } else if (received == int(kHeader + 5 + 16) && s_reply[46] == 0 && s_reply[47] == 0 && s_reply[48] == 5 &&
-        std::memcmp(s_reply, "CYA2", 4) == 0 &&
-        std::memcmp(s_reply + 4, s_packet + 4, 38) == 0 && get32(s_reply + 42) > s_ack_counter) {
-        size_t decoded = 0;
-        const esp_err_t error = crypt(false, s_reply, size_t(received) - kHeader, s_plain, sizeof(s_plain), decoded);
-        const uint32_t acknowledged = decoded == 5 ? get32(s_plain) : 0;
-        const bool control_ack = s_packet_size != 0 && acknowledged == s_sequence;
-        const bool data_ack = s_window_count != 0 && acknowledged >= s_window[s_window_read].sequence &&
-            acknowledged < s_sequence;
-        if (error == ESP_OK && decoded == 5 && (control_ack || data_ack)) {
-            s_ack_counter = get32(s_reply + 42);
-            s_last_ack_at = now;
-            const uint8_t status = s_plain[4];
-            if (status < 1 || status > kDestinationRejected) {
-                ESP_LOGE(kTag, "Audio acknowledgement status rejected: %u", unsigned(status));
-                transportFailure(ESP_ERR_INVALID_RESPONSE);
-                return false;
-            }
-            if (status == 6) {
-                publish(VoiceInputPhase::Unconfirmed, ESP_ERR_INVALID_RESPONSE);
-                return false;
-            }
-            if (status == kDestinationRejected) {
-                publish(VoiceInputPhase::Failed, ESP_ERR_INVALID_STATE, VoiceInputFailure::Destination);
-                return false;
-            }
-            if (status == 5) {
-                if (s_observation.phase != VoiceInputPhase::Cancelling) {
-                    // The authenticated PC rejected the transfer. Its more
-                    // specific native-admission cause remains in the PC log.
-                    ESP_LOGE(kTag, "Audio transfer rejected by PC: phase=%u (%s)",
-                        unsigned(s_observation.phase), esp_err_to_name(ESP_ERR_NOT_ALLOWED));
-                    publish(VoiceInputPhase::Failed, ESP_ERR_NOT_ALLOWED, VoiceInputFailure::PcRejected);
-                } else {
-                    publish(VoiceInputPhase::Cancelled);
+    // One microphone window and one playback window can arrive together. Bound work under the AFE lock.
+    for (size_t datagram = 0; datagram < kWindow + LUNASHELL::voice_downlink::kWindow; ++datagram) {
+        bool from_peer = false;
+        const int received = voice_port::receive(s_reply, sizeof(s_reply), from_peer);
+        if (received >= 0 && !from_peer) {
+            ESP_LOGE(kTag, "Audio reply rejected: unexpected endpoint");
+        } else if (received >= int(kHeader + 5 + 16) && has_reply() && (s_reply[46] == 5 || s_reply[46] == 6)) {
+            const auto control_error = receive_control(static_cast<size_t>(received), now);
+            if (control_error != ESP_OK) { transportFailure(control_error); return false; }
+        } else if (received == int(kHeader + 5 + 16) && s_reply[46] == 0 && s_reply[47] == 0 && s_reply[48] == 5 &&
+            std::memcmp(s_reply, "CYA2", 4) == 0 &&
+            std::memcmp(s_reply + 4, s_packet + 4, 38) == 0 && get32(s_reply + 42) > s_ack_counter) {
+            size_t decoded = 0;
+            const esp_err_t error = crypt(false, s_reply, size_t(received) - kHeader, s_plain, sizeof(s_plain), decoded);
+            const uint32_t acknowledged = decoded == 5 ? get32(s_plain) : 0;
+            const bool control_ack = s_packet_size != 0 && acknowledged == s_sequence;
+            const bool data_ack = s_window_count != 0 && acknowledged >= s_window[s_window_read].sequence &&
+                acknowledged < s_sequence;
+            const bool cancelling = s_observation.phase == VoiceInputPhase::Cancelling;
+            if (error == ESP_OK && decoded == 5 && (control_ack || data_ack) &&
+                (!cancelling || (control_ack && s_packet[46] == 4 && s_plain[4] == 5))) {
+                s_ack_counter = get32(s_reply + 42);
+                s_last_ack_at = now;
+                const uint8_t status = s_plain[4];
+                if (status < 1 || status > kDestinationRejected) {
+                    ESP_LOGE(kTag, "Audio acknowledgement status rejected: %u", unsigned(status));
+                    transportFailure(ESP_ERR_INVALID_RESPONSE);
+                    return false;
                 }
-                return false;
-            }
-            if (!s_begun && control_ack && status != 1) {
-                transportFailure(ESP_ERR_INVALID_RESPONSE);
-                return false;
-            }
-            if (status == 4 && !has_reply()) { publish(VoiceInputPhase::Delivered); return false; }
-            if (status == 3 || status == 4) {
-                s_final = true;
-                if (s_observation.phase != VoiceInputPhase::Received) publish(VoiceInputPhase::Received);
-            } else if (data_ack) {
-                // A cumulative authenticated ACK retires only the contiguous owned prefix.
-                while (s_window_count != 0 && s_window[s_window_read].sequence <= acknowledged) {
-                    const size_t samples = s_window[s_window_read].samples;
-                    s_read = (s_read + samples) % kSamples;
-                    s_count -= samples;
-                    s_reserved -= samples;
-                    s_observation.acknowledged_samples += static_cast<uint32_t>(samples);
-                    s_window_read = (s_window_read + 1) % kWindow;
-                    --s_window_count;
+                if (status == 6) {
+                    publish(VoiceInputPhase::Unconfirmed, ESP_ERR_INVALID_RESPONSE);
+                    return false;
                 }
-            } else if (!s_final && control_ack) {
-                s_begun = true;
-                ++s_sequence;
-                s_packet_size = 0;
+                if (status == kDestinationRejected) {
+                    publish(VoiceInputPhase::Failed, ESP_ERR_INVALID_STATE, VoiceInputFailure::Destination);
+                    return false;
+                }
+                if (status == 5) {
+                    if (s_observation.phase != VoiceInputPhase::Cancelling) {
+                        // The authenticated PC rejected the transfer. Its more
+                        // specific native-admission cause remains in the PC log.
+                        ESP_LOGE(kTag, "Audio transfer rejected by PC: phase=%u (%s)",
+                            unsigned(s_observation.phase), esp_err_to_name(ESP_ERR_NOT_ALLOWED));
+                        publish(VoiceInputPhase::Failed, ESP_ERR_NOT_ALLOWED, VoiceInputFailure::PcRejected);
+                    } else {
+                        publish(VoiceInputPhase::Cancelled);
+                    }
+                    return false;
+                }
+                if (!s_begun && control_ack && status != 1) {
+                    transportFailure(ESP_ERR_INVALID_RESPONSE);
+                    return false;
+                }
+                if (status == 4 && !has_reply()) { publish(VoiceInputPhase::Delivered); return false; }
+                if (status == 3 || status == 4) {
+                    s_final = true;
+                    if (s_observation.phase != VoiceInputPhase::Received) publish(VoiceInputPhase::Received);
+                } else if (data_ack) {
+                    // A cumulative authenticated ACK retires only the contiguous owned prefix.
+                    while (s_window_count != 0 && s_window[s_window_read].sequence <= acknowledged) {
+                        const size_t samples = s_window[s_window_read].samples;
+                        s_read = (s_read + samples) % kSamples;
+                        s_count -= samples;
+                        s_reserved -= samples;
+                        s_observation.acknowledged_samples += static_cast<uint32_t>(samples);
+                        s_window_read = (s_window_read + 1) % kWindow;
+                        --s_window_count;
+                    }
+                } else if (!s_final && control_ack) {
+                    s_begun = true;
+                    ++s_sequence;
+                    s_packet_size = 0;
+                }
             }
+        } else if (received < 0) {
+            const int receive_error = errno;
+            if (receive_error == EAGAIN || receive_error == EWOULDBLOCK) break;
+            if (!retryable_socket_error(receive_error)) {
+                ESP_LOGE(kTag, "Audio receive failed: errno=%d", receive_error);
+                transportFailure(ESP_FAIL);
+                return false;
+            }
+            // Retain ciphertext and deadlines. A fresh ACK will confirm recovery.
+            break;
         }
-    } else if (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        const int receive_error = errno;
-        if (!retryable_socket_error(receive_error)) {
-            ESP_LOGE(kTag, "Audio receive failed: errno=%d", receive_error);
-            transportFailure(ESP_FAIL);
-            return false;
-        }
-        // Retain ciphertext and deadlines. A fresh ACK will confirm recovery.
     }
     const auto control_error = tick_control(now);
-    if (control_error != ESP_OK) { transportFailure(control_error); return false; }
+    if (control_error != ESP_OK) {
+        if (active()) transportFailure(control_error);
+        return false;
+    }
     if (!active()) return false;
     while (s_begun && !s_final && s_window_count < kWindow && s_count > s_reserved &&
         (s_observation.phase == VoiceInputPhase::Listening || s_observation.phase == VoiceInputPhase::SendCountdown ||
@@ -894,7 +946,7 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
         pending.size = s_packet_size;
         pending.samples = s_inflight_samples;
         pending.sequence = s_sequence++;
-        pending.sent_at = 0;
+        pending.sent_at = pending.first_sent_at = 0;
         s_reserved += pending.samples;
         ++s_window_count;
         s_packet_size = 0;
@@ -906,9 +958,13 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
     }
     for (size_t offset = 0; offset < s_window_count; ++offset) {
         auto &pending = s_window[(s_window_read + offset) % kWindow];
+        if (pending.first_sent_at && now - pending.first_sent_at >= voice_poll::kAckTimeoutUs) {
+            transportFailure(ESP_ERR_TIMEOUT);
+            return false;
+        }
         if (pending.sent_at != 0 && now - pending.sent_at < 100000) continue;
-        const int sent = sendto(s_socket, pending.bytes, pending.size, 0,
-            reinterpret_cast<const sockaddr *>(&s_peer), sizeof(s_peer));
+        if (!pending.first_sent_at) pending.first_sent_at = now;
+        const int sent = voice_port::send(pending.bytes, pending.size);
         if (sent != int(pending.size)) {
             const int send_error = errno;
             ESP_LOGE(kTag, "Audio window send failed: errno=%d", send_error);
@@ -922,8 +978,7 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
         pending.sent_at = now;
     }
     if (s_packet_size != 0 && (s_sent_at == 0 || now - s_sent_at >= 100000)) {
-        const int sent = sendto(s_socket, s_packet, s_packet_size, 0,
-            reinterpret_cast<const sockaddr *>(&s_peer), sizeof(s_peer));
+        const int sent = voice_port::send(s_packet, s_packet_size);
         if (sent != int(s_packet_size)) {
             const int send_error = errno;
             ESP_LOGE(kTag, "Audio send failed: errno=%d", send_error);
@@ -942,3 +997,12 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
     }
     return active();
 }
+
+#ifdef CODY_HOST_SIMULATOR
+// No parameters. An explicitly disconnected synthetic session no longer owns the device output.
+void cody_host_retire_voice_session()
+{
+    std::lock_guard<std::mutex> guard(s_mutex);
+    if (active()) publish(LUNASHELL::VoiceInputPhase::Cancelled);
+}
+#endif

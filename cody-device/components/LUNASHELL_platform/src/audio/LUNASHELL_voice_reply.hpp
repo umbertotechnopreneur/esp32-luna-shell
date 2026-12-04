@@ -23,8 +23,8 @@ Status status();
 // frames: Actual decoded frame count, up to kBlockFrames.
 // Exception: Returns queue or worker admission errors without dropping a block.
 esp_err_t enqueue(const uint8_t *pcm, size_t frames);
-// discard: Drop network blocks not submitted to the mixer. Already handed-off
-// frames finish through the codec, so retired_frames can be reported accurately.
+// discard: Drop queued network and mixer PCM for this segment. An interrupted
+// codec tail has no exact played-frame receipt and reports zero retired frames.
 void finish(bool discard);
 // No parameters: discard unaired blocks and return the reservation after mixer retirement.
 // Exception: None. Terminal and pre-START cancellation paths may call this more than once.

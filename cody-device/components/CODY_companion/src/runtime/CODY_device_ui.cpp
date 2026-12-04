@@ -63,6 +63,7 @@
 #include "scene_data.hpp"
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
 #include "cody_host_studio.h"
+#include "CODY_host_voice_port.hpp"
 #include "cody_host_studio_events.hpp"
 #include "CODY_debug_views.hpp"
 #include "../../../../simulator/native/CODY_host_studio_statistics.hpp"
@@ -375,6 +376,7 @@ struct UiState : CODY::DeviceUiModel {
     bool home_swipe_valid = false;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
     int64_t presented_voice_session = 0;
+    decltype(CODY::PlainView::text)::value_type pressed_voice_action{};
     CODY::VoiceRibbonFrame voice_ribbon{};
     uint16_t voice_ribbon_energy = 0;
 #endif
@@ -790,7 +792,12 @@ using VoicePhase = LUNASHELL::VoiceInputPhase;
 // Exception: None.
 bool voice_route_available(const DeviceRuntime &ui)
 {
-    return CODY::Waveshare::kDevice.voice_recording && ui.state.surprise_page == 0 &&
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+    const bool microphone_available = voice_port::open(); // Only while the operator enables the simulated microphone.
+#else
+    constexpr bool microphone_available = CODY::Waveshare::kDevice.voice_recording;
+#endif
+    return microphone_available && ui.state.surprise_page == 0 &&
         !ui.state.mascot_home && CODY::onboarding_dashboard_active() &&
         !ui.state.audio_open && !ui.state.diagnostics &&
         ui.state.screensaver.phase != CODY::ScreensaverPhase::Visible &&
@@ -2304,10 +2311,22 @@ esp_err_t render(const FrameView &frame, bool force = false,
         return error;
     }
     frame_retry_at_us = 0;
+    const bool held_action = ui.state.contact == Target::FirstAction || ui.state.contact == Target::SecondAction;
+    bool same_voice_action = false;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+    if (held_action && frame.layer == Layer::Voice && old.layer == Layer::Voice &&
+        ui.state.presented_voice_session == ui.model.voice.input.started_at_us) {
+        // Sending, waiting and speaking can repaint the same Stop button during one tap.
+        // Only preserve the contact when the same visible action still covers both measured points.
+        const int slot = ui.state.contact == Target::FirstAction ? 1 : 2;
+        same_voice_action = ui.state.pressed_voice_action == ui.state.view.plain.text[slot + 2] &&
+            CODY::device_action_at(ui.state.view, ui.state.activity_touch_start) == slot &&
+            CODY::device_action_at(ui.state.view, ui.state.activity_touch_last) == slot;
+    }
+#endif
     if (!old.valid || old.display_revision != frame_revision || old.layer != frame.layer || old.screen != screen ||
         (content_changed &&
-         (frame.layer == Layer::CodexBrowser ||
-          ui.state.contact == Target::FirstAction || ui.state.contact == Target::SecondAction ||
+         (frame.layer == Layer::CodexBrowser || (held_action && !same_voice_action) ||
           ui.state.contact == Target::VoucherScroll || ui.state.contact == Target::VoucherDismiss))) {
         ui.state.contact = Target::None;
     }
@@ -3153,6 +3172,10 @@ esp_err_t sample_touch()
         const auto target = target_at(point);
         if (pressed_edge) {
             ui.state.contact = target;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
+            if (ui.state.retired.layer == Layer::Voice && (target == Target::FirstAction || target == Target::SecondAction))
+                ui.state.pressed_voice_action = ui.state.view.plain.text[target == Target::FirstAction ? 3 : 4];
+#endif
             ui.state.activity_touch_start = point;
             if (ui.state.retired.layer == Layer::Counter)
                 ui.state.counter_pressed_at_us = target == Target::None ? esp_timer_get_time() : 0;

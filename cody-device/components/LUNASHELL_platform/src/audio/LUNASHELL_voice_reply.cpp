@@ -24,7 +24,7 @@ EXT_RAM_BSS_ATTR Block s_blocks[kCapacity];
 std::mutex s_lock;
 TaskHandle_t s_task = nullptr;
 size_t s_read = 0, s_count = 0;
-uint32_t s_request = 0, s_retired = 0;
+uint32_t s_request = 0, s_retired = 0, s_mixer_generation = 0;
 bool s_active = false, s_closing = false, s_discard = false, s_releasing = false;
 esp_err_t s_error = ESP_OK;
 
@@ -48,6 +48,8 @@ void close_playback(bool discard)
     if (discard) {
         s_discard = true;
         s_count = 0;
+        if (s_mixer_generation != 0)
+            discarded_conversation_generation.store(s_mixer_generation, std::memory_order_release);
     }
     xTaskNotifyGive(s_task);
 }
@@ -59,7 +61,10 @@ void retire_playback(esp_err_t error, uint32_t submitted)
 {
     std::lock_guard<std::mutex> guard(s_lock);
     s_error = error;
-    s_retired = error == ESP_OK ? submitted : 0;
+    // Live does not transmit a truncation offset to the provider. After a discard,
+    // submitted frames can include dropped mixer blocks and cannot be claimed as played.
+    s_retired = error == ESP_OK && !s_discard ? submitted : 0;
+    s_mixer_generation = 0;
     s_active = s_closing = s_discard = false;
     s_count = s_read = 0;
     if (s_releasing) {
@@ -83,7 +88,14 @@ esp_err_t begin_playback(uint32_t request, bool &skipped)
         }
         const auto policy = output_allowed();
         if (policy != ESP_OK) return policy;
-        const auto error = LUNASHELL_audio_begin_speech(16000, request);
+        uint32_t generation = 0;
+        const auto error = begin_conversation_speech(request, generation);
+        if (error == ESP_OK) {
+            std::lock_guard<std::mutex> guard(s_lock);
+            s_mixer_generation = generation;
+            if (s_discard) discarded_conversation_generation.store(generation, std::memory_order_release);
+            return ESP_OK;
+        }
         if (error != ESP_ERR_NOT_FINISHED || attempt + 1 == kHandoffAttempts) return error;
         // The old synthesis owner observes the reservation and retires its stream on its own task.
         vTaskDelay(pdMS_TO_TICKS(10));

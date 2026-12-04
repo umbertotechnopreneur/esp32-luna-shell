@@ -24,6 +24,7 @@
 #include "LUNASHELL_audio_mixer.hpp"
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
 #include "LUNASHELL_audio_stream.hpp"
+#include "LUNASHELL_audio_conversation.hpp"
 #include "LUNASHELL_audio_resampler.hpp"
 #endif
 #include "LUNASHELL_audio_controls.h"
@@ -2211,6 +2212,9 @@ struct StreamWorkerState {
     bool held = false;
     bool cancelled = false;
     bool mixed_any = false;
+    bool terminal = false;
+    bool restore_mute = false;
+    bool prior_mute = true;
 };
 
 // state: Worker-owned stream block and terminal retirement deadline.
@@ -2236,7 +2240,13 @@ esp_err_t service_audio_stream(StreamWorkerState &state, int64_t now, bool &read
     auto error = LUNASHELL::observe_audio_stream(s_audio_stream, generation, &observed);
     if (error != ESP_OK) return error;
     if (!observed.active) return ESP_OK;
+    if (!observed.cancelled &&
+        LUNASHELL::discarded_conversation_generation.load(std::memory_order_acquire) == generation) {
+        error = LUNASHELL::cancel_audio_stream(s_audio_stream, generation, ESP_OK);
+        return error == ESP_OK ? ESP_ERR_NOT_FINISHED : error;
+    }
     state.cancelled = observed.cancelled;
+    state.terminal = observed.input_ended || observed.cancelled;
     if (state.held && (state.offset == state.block.frames || observed.cancelled)) {
         error = LUNASHELL::complete_audio_stream_block(s_audio_stream, generation, ESP_OK);
         if (error == ESP_ERR_NOT_FINISHED) return error;
@@ -2254,7 +2264,7 @@ esp_err_t service_audio_stream(StreamWorkerState &state, int64_t now, bool &read
         observed.in_flight = true;
     }
     if (!state.held && !observed.in_flight && observed.queued_blocks == 0 &&
-        (observed.input_ended || observed.cancelled) && now >= state.drain_until_us) {
+        state.terminal && !state.restore_mute && now >= state.drain_until_us) {
         if (observed.input_ended && !observed.cancelled && !state.mixed_any) {
             state.failure = ESP_ERR_INVALID_RESPONSE;
             return state.failure;
@@ -2298,7 +2308,9 @@ void cue_worker(void *context)
                 vTaskDelay(1);
                 continue;
             }
-            any = stream_ready;
+            // A short producer gap may still have valid PCM in DMA. Restore the
+            // codec policy when its tail expires or the producer explicitly ends.
+            any = stream_ready || (stream.restore_mute && (stream.terminal || check_time >= stream.drain_until_us));
 #endif
             portENTER_CRITICAL(&s_cue_mux);
             for (auto &slot : s_cue_owner.slots) {
@@ -2339,8 +2351,16 @@ void cue_worker(void *context)
             if (error == ESP_OK) error = static_cast<esp_err_t>(esp_codec_dev_get_out_vol(s_speaker, &volume));
             bool mute_policy_read = false;
             if (error == ESP_OK) {
-                error = static_cast<esp_err_t>(esp_codec_dev_get_out_mute(s_speaker, &previous_mute));
-                mute_policy_read = error == ESP_OK;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+                if (stream.restore_mute) {
+                    previous_mute = stream.prior_mute;
+                    mute_policy_read = true;
+                } else
+#endif
+                {
+                    error = static_cast<esp_err_t>(esp_codec_dev_get_out_mute(s_speaker, &previous_mute));
+                    mute_policy_read = error == ESP_OK;
+                }
             }
             if (error == ESP_OK && (volume < 0 || volume > 100)) error = ESP_ERR_INVALID_RESPONSE;
             if (error == ESP_OK && volume > 0) error = static_cast<esp_err_t>(esp_codec_dev_set_out_mute(s_speaker, false));
@@ -2544,10 +2564,12 @@ void cue_worker(void *context)
                 portEXIT_CRITICAL(&s_cue_mux);
             }
             bool flush_tail = cancelled_cue;
+            bool had_output = wrote;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-            flush_tail = flush_tail || stream.drain_until_us > esp_timer_get_time();
+            had_output = wrote || stream.restore_mute;
+            flush_tail = flush_tail || (stream.terminal && stream.drain_until_us > esp_timer_get_time());
 #endif
-            if (wrote && flush_tail && error == ESP_OK) {
+            if (had_output && flush_tail && error == ESP_OK) {
                 bool silence_output = cancelled_cue;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
                 silence_output = silence_output || stream.cancelled || stream.failure != ESP_OK;
@@ -2569,7 +2591,14 @@ void cue_worker(void *context)
                 if (error == ESP_OK) stream.drain_until_us = esp_timer_get_time();
 #endif
             }
-            if (mute_policy_read) {
+            bool keep_output = false;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+            keep_output = mute_policy_read && had_output && error == ESP_OK && !stream.terminal &&
+                stream.drain_until_us > esp_timer_get_time();
+            stream.restore_mute = keep_output;
+            stream.prior_mute = previous_mute;
+#endif
+            if (mute_policy_read && !keep_output) {
                 const int mute_error = esp_codec_dev_set_out_mute(s_speaker, previous_mute);
                 if (mute_error != ESP_CODEC_DEV_OK) {
                     s_audio_state_poisoned.store(true, std::memory_order_release);
@@ -2579,7 +2608,7 @@ void cue_worker(void *context)
                     if (error == ESP_OK) error = static_cast<esp_err_t>(mute_error);
                 }
             }
-            if (wrote) {
+            if (had_output && !keep_output) {
                 const auto publication = LUNASHELL::DeviceSnapshotService::instance().reportPlayback(
                     false, 0, rate, volume, error);
                 if (error == ESP_OK) error = publication;
@@ -3015,6 +3044,16 @@ extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint3
         return error;
     }
     return ESP_OK;
+}
+
+// request: Segment identity supplied by the conversation worker.
+// generation: Receives the exact admitted stream for asynchronous cancellation.
+// Exception: Returns any normal speech admission failure.
+esp_err_t LUNASHELL::begin_conversation_speech(uint32_t request, uint32_t &generation)
+{
+    const auto error = LUNASHELL_audio_begin_speech(16000, request);
+    if (error == ESP_OK) generation = s_speech_audio.generation;
+    return error;
 }
 
 // samples: Borrowed mono PCM input, consumed or copied before returning.

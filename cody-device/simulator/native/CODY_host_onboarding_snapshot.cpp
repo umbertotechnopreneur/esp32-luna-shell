@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
 #include "CODY_host_audio_codec.hpp"
+#include "CODY_host_voice_port.hpp"
 #include "CODY_settings.hpp"
 #include "LUNASHELL_clock.hpp"
 extern "C" esp_err_t cody_host_audio_test_playback(CodyHostAudioPlaybackProbe *, std::size_t);
@@ -1260,9 +1261,9 @@ esp_err_t DeviceSnapshotService::readVoiceInputAdmissionObservation(VoiceInputAd
     const auto &link = s_snapshot.radios.codex_link;
     const bool wifi_ready = wifi.health == DeviceHealth::Ready && wifi.data_valid && !wifi.data_stale &&
         wifi.last_error == ESP_OK && wifi.connected && wifi.ip_acquired && wifi.ip_address[0] != '\0';
-    admission = {prefs.dictation_error, prefs.dictation_valid, prefs.dictation_enabled,
-        wifi.started && wifi.connection_state_valid && wifi_ready && link.retained_link_present &&
-        !link.pending_pairing_present && !link.command_pending && codex_presence::ready_current(link, esp_timer_get_time())};
+    const bool lan_ready = wifi.started && wifi.connection_state_valid && wifi_ready && link.retained_link_present &&
+        !link.pending_pairing_present && !link.command_pending && codex_presence::ready_current(link, esp_timer_get_time());
+    admission = {prefs.dictation_error, prefs.dictation_valid, prefs.dictation_enabled, voice_port::open() || lan_ready};
     return ESP_OK;
 }
 #endif
@@ -1307,6 +1308,17 @@ esp_err_t DeviceSnapshotService::readBatteryObservation(BatterySnapshot &battery
     age_measured_sample(copy, esp_timer_get_time(), measured_sample_ttl_us(s_snapshot));
     battery = copy;
     return ESP_OK;
+}
+
+// requested_at_us: This isolated voice peer has no selected Codex chat.
+// destination: No synthetic chat title is published.
+// Exception: Dictation requires the real chat destination owner.
+esp_err_t DeviceSnapshotService::readVoiceInputDestination(int64_t requested_at_us,
+    VoiceInputDestinationObservation &destination) const
+{
+    (void)requested_at_us;
+    (void)destination;
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 // clock: Receives an aged clock from the canonical snapshot, never the PC clock.
@@ -1417,3 +1429,14 @@ esp_err_t DeviceSnapshotService::reportPlayback(bool active, uint32_t mean_level
     return ESP_OK;
 }
 } // namespace LUNASHELL
+
+// No parameters. Opt-in synthetic mic/peer reuse the native speaker and its clock policy.
+// Exception: Returns the first real backend or snapshot error.
+esp_err_t cody_host_prepare_voice_snapshot()
+{
+    {
+        std::lock_guard<std::mutex> guard(s_mutex);
+        if (!s_seeded || s_studio_voice_active) return ESP_ERR_INVALID_STATE;
+    }
+    return LUNASHELL::DeviceSnapshotService::instance().reportVoice(LUNASHELL::VoiceState::Listening, ESP_OK, 0);
+}

@@ -1,6 +1,7 @@
 #include "CODY_host_audio_codec.hpp"
 #include "CODY_host_onboarding_snapshot.hpp"
 #include "LUNASHELL_platform.h"
+#include "LUNASHELL_audio_conversation.hpp"
 #include "CODY_codex_audio.hpp"
 #include "CODY_device_effects.hpp"
 #include "CODY_settings.hpp"
@@ -329,6 +330,53 @@ CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_playback(CodyHostAudioPlay
 }
 
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+// discard: Zero writes two distinct voiced blocks across a deliberate producer gap.
+// One discards the opened generation before the second marker reaches the mixer.
+// Exception: Preserves the first native stream, timeout or retirement error.
+CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_test_speech_stream(uint32_t discard)
+{
+    if (discard > 1) return ESP_ERR_INVALID_ARG;
+    {
+        std::lock_guard<std::mutex> lock(s_start_mutex);
+        if (s_output_mode != 2 || !s_start_attempted || s_start_result != ESP_OK) return ESP_ERR_INVALID_STATE;
+    }
+    uint64_t before;
+    {
+        std::lock_guard<std::mutex> lock(s_probe_mutex);
+        before = s_probe.nonzero_frames;
+    }
+    constexpr uint32_t request = 0x50524f42;
+    uint32_t generation = 0;
+    auto error = LUNASHELL::begin_conversation_speech(request, generation);
+    if (error != ESP_OK) return error;
+    std::array<int16_t, 480> marker;
+    marker.fill(10000);
+    error = LUNASHELL_audio_write_speech(marker.data(), marker.size(), request);
+    if (discard) {
+        LUNASHELL::discarded_conversation_generation.store(generation, std::memory_order_release);
+    } else if (error == ESP_OK) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(s_probe_mutex);
+                if (s_probe.nonzero_frames > before) break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                error = ESP_ERR_TIMEOUT;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        // The first marker lasts 30 ms. Leave the producer idle after it has finished.
+        if (error == ESP_OK) std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    }
+    if (error == ESP_OK) {
+        marker.fill(-10000);
+        error = LUNASHELL_audio_write_speech(marker.data(), marker.size(), request);
+    }
+    return LUNASHELL_audio_end_speech(request, error);
+}
+
 // Consumed by simulator diagnostics in both host-output and PCM-probe mode.
 CODY_HOST_AUDIO_EXPORT esp_err_t cody_host_audio_speech_status(uint32_t *request_id,
     uint32_t *state, uint32_t *samples, uint32_t *rate, esp_err_t *last_error)

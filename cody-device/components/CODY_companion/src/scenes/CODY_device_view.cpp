@@ -748,12 +748,15 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         if (voice.mode == LUNASHELL::VoiceInputMode::Ask) return prepare("Listening", "Hold + release BOOT", "Send", "Cancel");
         return prepare("Listening", "", "Send", "Cancel");
     case Phase::Sending:
+        if (voice.mode == LUNASHELL::VoiceInputMode::Live) return prepare("Finishing");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Ask) return prepare("Sending audio", "", nullptr, "Stop");
         return prepare("Sending audio");
     case Phase::Cancelling:
         return prepare("Cancelling");
     case Phase::Received:
-        if (voice.mode != LUNASHELL::VoiceInputMode::Dictation)
-            return prepare(voice.reply_playing ? "Cody is speaking" : "Waiting for reply");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Live) return prepare("Finishing");
+        if (voice.mode == LUNASHELL::VoiceInputMode::Ask)
+            return prepare(voice.reply_playing ? "Cody is speaking" : "Waiting for reply", "", nullptr, "Stop");
         return prepare("On your PC", "Waiting for Codex");
     case Phase::Delivered:
         if (voice.mode != LUNASHELL::VoiceInputMode::Dictation) return prepare("Finished");
@@ -772,6 +775,7 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         const char *destination_status = voice.error == ESP_ERR_NOT_SUPPORTED ? "Chat title unsupported" : "Chat unavailable";
         const char *status = destination ? destination_status : rejected ? "PC rejected audio" :
             voice.failure == LUNASHELL::VoiceInputFailure::Microphone ? "Microphone failed" :
+            voice.failure == LUNASHELL::VoiceInputFailure::Playback ? "Playback failed" :
             voice.failure == LUNASHELL::VoiceInputFailure::Transport ? "Audio link failed" : "Audio failed";
         using Mode = LUNASHELL::VoiceInputMode;
         const char *title = voice.mode == Mode::Ask ? "Ask Cody" :

@@ -245,6 +245,8 @@ esp_err_t DeviceSnapshotService::reportVoiceInput(const VoiceInputObservation &i
         ((input.failure == VoiceInputFailure::Microphone || input.failure == VoiceInputFailure::PcRejected ||
             input.failure == VoiceInputFailure::Destination) &&
             input.phase == VoiceInputPhase::Failed) ||
+        (input.failure == VoiceInputFailure::Playback && input.mode != VoiceInputMode::Dictation &&
+            input.phase == VoiceInputPhase::Failed) ||
         (input.failure == VoiceInputFailure::Transport &&
             (input.phase == VoiceInputPhase::Failed || input.phase == VoiceInputPhase::Unconfirmed));
     const int64_t now_us = esp_timer_get_time();
@@ -261,7 +263,8 @@ esp_err_t DeviceSnapshotService::reportVoiceInput(const VoiceInputObservation &i
         (capture_pending && (input.capturing_started_at_us != 0 || input.captured_samples != 0)) ||
         (input.end_sent && (input.captured_samples == 0 || input.phase == VoiceInputPhase::Idle ||
             capture_pending || input.phase == VoiceInputPhase::Listening || input.phase == VoiceInputPhase::SendCountdown ||
-            input.phase == VoiceInputPhase::Cancelling || input.phase == VoiceInputPhase::Cancelled)) ||
+            (input.mode == VoiceInputMode::Dictation &&
+             (input.phase == VoiceInputPhase::Cancelling || input.phase == VoiceInputPhase::Cancelled)))) ||
         input.acknowledged_samples > input.captured_samples || input.started_at_us < 0 || input.started_at_us > now_us ||
         (input.phase != VoiceInputPhase::Idle && input.started_at_us == 0) || input.changed_at_us <= 0 ||
         input.changed_at_us < input.started_at_us || input.changed_at_us > now_us ||

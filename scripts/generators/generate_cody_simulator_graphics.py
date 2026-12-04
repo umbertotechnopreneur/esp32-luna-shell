@@ -177,6 +177,9 @@ DEVICE_AUDIO_SOURCES = (
     "cody-device/simulator/native/CODY_host_audio_winmm.cpp",
     "cody-device/simulator/native/CODY_host_audio_alsa.cpp",
     "cody-device/simulator/native/CODY_host_audio_afe.cpp",
+    "cody-device/simulator/native/CODY_host_voice.cpp",
+    "cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_voice_input.cpp",
+    "cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_voice_reply.cpp",
     "cody-device/simulator/native/CODY_host_audio_runtime.cpp",
 )
 TTS_COMPONENT = ROOT / "cody-device/components/LUNASHELL_tts"
@@ -235,6 +238,7 @@ def source_provenance(device_runtime=False):
     if device_runtime:
         paths.update(ROOT / source for source in QR_INPUT_HASHES)
         paths.update(ROOT / source for source in DEVICE_AUDIO_SOURCES)
+        paths.update((ROOT / "cody-device/components/LUNASHELL_platform/src/audio").glob("*.hpp"))
         paths.update(ROOT / source for source in DEVICE_UI_SOURCES)
         paths.update(ROOT / path for path in (
             "cody-device/simulator/native/CODY_host_device_bootstrap.hpp",
