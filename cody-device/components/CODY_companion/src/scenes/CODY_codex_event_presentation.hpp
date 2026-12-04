@@ -26,6 +26,7 @@
 #include "CODY2D_controls.hpp"
 #include "CODY_theme_generated.hpp"
 #include "CODY_typography.hpp"
+#include "CODY_ui_components.hpp"
 #include "CODY_ui_navigation.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "esp_err.h"
@@ -300,6 +301,22 @@ inline void style(Action &action)
     }
 }
 
+// action: The same role and intent that admit the action, independent of its caption.
+inline UI::ButtonTone button_tone(const Action &action)
+{
+    using Tone = LUNASHELL::CodexChoiceTone;
+    using UI::ButtonTone;
+    if (action.id == ActionId::Retry || action.id == ActionId::Failures) return ButtonTone::Attention;
+    if (action.id == ActionId::Open) return ButtonTone::Primary;
+    switch (action.tone) {
+    case Tone::Neutral: return ButtonTone::Secondary;
+    case Tone::Positive: return ButtonTone::Positive;
+    case Tone::Negative: return ButtonTone::Destructive;
+    case Tone::Info: return ButtonTone::Primary;
+    }
+    return ButtonTone::Secondary;
+}
+
 inline constexpr char kReadConfirmationLabel[] = "OK";
 
 // font: Actual shared Cody body-font glyphs and metrics.
@@ -341,13 +358,15 @@ inline esp_err_t prepare_control(const Action &action, const CODY2D::MonoFont &f
     second = {};
     control.bounds = {bounds.x, bounds.y, bounds.width, bounds.height};
     control.enabled = action.enabled;
-    control.corner_radius = action.card ? 28 : 0;
+    control.corner_radius = action.card ? 28 : bounds.height / 2;
     control.top_color = action.colors[0];
     control.bottom_color = action.colors[1];
     control.border_color = action.colors[2];
     control.icon_color = action.colors[3];
     if (action.icon == CODY2D::ActionIcon::Check) {
-        return prepare_read_confirmation(font, control);
+        const auto error = prepare_read_confirmation(font, control);
+        if (error == ESP_OK) UI::style_raised_button(control, UI::ButtonTone::Positive);
+        return error;
     }
     const char *label = action.label;
     const char *space = action.card && !action.row ? std::strchr(label, ' ') : nullptr;
@@ -384,6 +403,11 @@ inline esp_err_t prepare_control(const Action &action, const CODY2D::MonoFont &f
             {static_cast<int16_t>(bounds.x + (bounds.width - width_second) / 2),
              static_cast<int16_t>(top + font.height + 2U)},
             action.enabled ? Theme::text_bright : Theme::text_muted, second);
+    }
+    if (error == ESP_OK && !action.row) {
+        const auto tone = button_tone(action);
+        UI::style_raised_button(control, tone);
+        if (second.valid) second.color = UI::raised_button_ink(tone);
     }
     return error;
 }

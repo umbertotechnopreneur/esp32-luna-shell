@@ -21,6 +21,9 @@ struct FixtureOwner {
     std::mutex mutex;
     LUNASHELL::CodexAccountSnapshot account{};
     LUNASHELL::CodexTokenIntervalsSnapshot intervals{};
+    LUNASHELL::CodexVoucherSnapshot vouchers{};
+    LUNASHELL::CodexVoucherSnapshot staged_vouchers{};
+    char voucher_scenario_revision[65]{};
     Page page = Page::None;
     int64_t context_published_at_us = 0;
 };
@@ -174,6 +177,28 @@ esp_err_t validate(const CodyHostStudioCase &request)
     return ESP_OK;
 }
 
+// expiries: Explicit bounded synthetic UTC expiries, including zero for no expiry.
+// count: Number of entries at expiries, from one to the canonical maximum.
+// revision: Exact lowercase hexadecimal scenario revision receiving this one-use observation.
+// Exception: Returns invalid input or a missing fixture owner before changing its state.
+CODY_HOST_STUDIO_API esp_err_t cody_host_studio_test_stage_voucher_expiries(
+    const uint32_t *expiries, size_t count, const char *revision)
+{
+    if (!expiries || count == 0 || count > LUNASHELL::CodexVoucherSnapshot::kMaximumExpiries ||
+        !revision || strnlen(revision, 65) != 64 ||
+        !std::all_of(revision, revision + 64, [](char value) {
+            return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+        })) return ESP_ERR_INVALID_ARG;
+    if (!s_owner) return ESP_ERR_NO_MEM;
+    std::lock_guard<std::mutex> lock(s_owner->mutex);
+    auto &staged = s_owner->staged_vouchers;
+    staged = {};
+    staged.expiry_count = static_cast<uint8_t>(count);
+    std::copy_n(expiries, count, staged.expiries_unix_seconds);
+    std::memcpy(s_owner->voucher_scenario_revision, revision, 65);
+    return ESP_OK;
+}
+
 // request: Validated case published after the canonical host link owner.
 // Exception: Preserves validation, clock, allocation and snapshot publication failures.
 esp_err_t publish(const CodyHostStudioCase &request)
@@ -196,11 +221,27 @@ esp_err_t publish(const CodyHostStudioCase &request)
         if (error != ESP_OK) return error;
         if (!ready) return ESP_ERR_INVALID_STATE;
     }
+    const bool staged_vouchers = page == Page::Credits && s_owner->staged_vouchers.expiry_count != 0 &&
+        std::strcmp(request.identity.scenario_revision, s_owner->voucher_scenario_revision) == 0;
+    if (staged_vouchers && s_owner->staged_vouchers.expiry_count > request.statistics.reset_vouchers)
+        return ESP_ERR_INVALID_ARG;
     error = publish_context(request, s_owner->context_published_at_us, now);
     if (error != ESP_OK) return error;
     s_owner->page = page;
     s_owner->account = {};
     s_owner->intervals = {};
+    s_owner->vouchers = {};
+    if (staged_vouchers) {
+        auto &vouchers = s_owner->vouchers;
+        vouchers = s_owner->staged_vouchers;
+        LUNASHELL::snapshot_detail::mark_sample_success(vouchers, now);
+        vouchers.series = 1;
+        vouchers.available = request.statistics.reset_vouchers;
+        vouchers.available_valid = vouchers.expiries_valid = true;
+        vouchers.source_age_at_receive_ms = request.statistics.source_age_ms;
+    }
+    s_owner->staged_vouchers = {};
+    s_owner->voucher_scenario_revision[0] = '\0';
     s_owner->context_published_at_us = page == Page::Context ? now : 0;
     const auto &input = request.statistics;
     if (page == Page::Today || page == Page::SevenDays || page == Page::Credits || page == Page::Account) {
@@ -283,12 +324,20 @@ esp_err_t read_intervals(LUNASHELL::CodexTokenIntervalsSnapshot &intervals)
     return ESP_OK;
 }
 
-// vouchers: Remains unchanged because expiry observations are not part of this fixture contract.
-// Exception: Returns NOT_SUPPORTED rather than inventing expiry dates.
+// vouchers: Receives the explicit synthetic expiries qualified by the canonical link lease.
+// Exception: Returns NOT_SUPPORTED without modifying output when no expiry fixture was published.
 esp_err_t read_vouchers(LUNASHELL::CodexVoucherSnapshot &vouchers)
 {
-    (void)vouchers;
-    return ESP_ERR_NOT_SUPPORTED;
+    if (!s_owner) return ESP_ERR_NO_MEM;
+    std::lock_guard<std::mutex> lock(s_owner->mutex);
+    if (s_owner->page != Page::Credits || !s_owner->vouchers.expiries_valid) return ESP_ERR_NOT_SUPPORTED;
+    const auto now = esp_timer_get_time();
+    bool ready = false;
+    const auto error = current_lease(now, ready);
+    if (error != ESP_OK) return error;
+    vouchers = s_owner->vouchers;
+    LUNASHELL::age_codex_account_sample(vouchers, vouchers.source_age_at_receive_ms, ready, now);
+    return ESP_OK;
 }
 } // namespace CODY::host_studio_statistics
 

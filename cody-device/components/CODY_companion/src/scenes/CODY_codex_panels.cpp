@@ -289,9 +289,9 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t row, uint
         error = fill(strip, row, column, {80, 153, 303, 1}, kRule);
     }
     if (error == ESP_OK && view.kind == CodexPanelKind::Events) {
-        const auto portrait = view.inbox_confirmed_empty ? kEmptyInboxPortrait :
-            menu_portrait_bounds(view.lines[0].text);
-        error = draw_menu_portrait_rows(portrait, strip, row, column);
+        if (view.inbox_confirmed_empty) {
+            error = draw_pixel_avatar_rows(empty_inbox_cody(), kEmptyInboxPortrait, strip, row, column);
+        }
         for (uint8_t index = 0; error == ESP_OK && index < view.page.count; ++index) {
             const auto y = static_cast<uint16_t>(kList.y + index * kRowHeight);
             const auto &entry = view.page.rows[index];
@@ -341,8 +341,7 @@ esp_err_t attach(const CodexPanelView &view, SceneContent &content)
 {
     ScreenHeader header{};
     header.title = view.lines[0].text;
-    header.title_bounds = view.kind == CodexPanelKind::Events && !view.inbox_confirmed_empty ?
-        menu_portrait_heading_bounds(header.title) : view.line_boxes[0];
+    header.title_bounds = view.line_boxes[0];
     return ScreenContent::attach(content, kBounds, &view, view.revision, draw_rows, header);
 }
 
@@ -605,7 +604,7 @@ CodyNowProjection project_cody_now(const LUNASHELL::CodexTechnicalObservation &o
     switch (activity.state) {
     case Phase::Running:
         if (std::strstr(activity.description, ScreenText::kCodyBuildCommand) != nullptr)
-            return {ScreenText::kBuildingCody, ScreenText::kCodyBuildCommand, CodyNowPose::Typing};
+            return {ScreenText::kBuildingCody, activity.description, CodyNowPose::Typing};
         return {"Running a command", activity.description, CodyNowPose::Typing};
     case Phase::Editing:
         return {"Editing", activity.description, CodyNowPose::Typing};
@@ -699,13 +698,15 @@ esp_err_t draw_cody_now(const void *state, CODY2D::Surface strip, uint16_t row, 
         const auto y = view.images.thumbnail_count != 0 ? kImageStatus.y : kStatus.y;
         error = CODY2D::draw_action_icon_rows(CODY2D::ActionIcon::Image, {102, y, 24, 24},
             kCyan, strip, row, column);
-    } else if (error == ESP_OK && view.pose == CodyNowPose::Typing && view.action[0] != '\0') {
+    } else if (error == ESP_OK && view.pose == CodyNowPose::Typing && view.action.line.valid) {
         error = CODY2D::draw_action_icon_rows(CODY2D::ActionIcon::Terminal, {92, kAction.y, 22, 22},
             kCyan, strip, row, column);
     }
-    for (const auto &line : view.lines) {
-        if (error == ESP_OK && line.valid) error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
-    }
+    if (error == ESP_OK && view.status_line.valid)
+        error = CODY2D::draw_text_rows(view.status_line, view.status_line.text.length, strip, row, column);
+    if (error == ESP_OK) error = draw_chat_caption(view.action.line, view.action_bounds, strip, row, column);
+    if (error == ESP_OK && view.details_line.valid)
+        error = CODY2D::draw_text_rows(view.details_line, view.details_line.text.length, strip, row, column);
     return error;
 }
 
@@ -742,7 +743,7 @@ esp_err_t prepare_cody_now(CodyNowView &view, const LUNASHELL::CodexTechnicalObs
         view.animation_frame != frame;
     const bool labels_changed = !view.valid || view.show_details != details || view.images.total != batch.total ||
         view.images.thumbnail_count != batch.thumbnail_count || std::strcmp(view.status, state.status) != 0 ||
-        std::strcmp(view.action, state.action) != 0 || view.pose != state.pose;
+        view.pose != state.pose;
     const bool images_changed = view.images.revision != batch.revision || view.images.thumbnails != batch.thumbnails;
     const char *title = live ? codex_chat_title_caption(activity, now_us) : "Activity from your PC";
     bool title_changed = false;
@@ -757,30 +758,31 @@ esp_err_t prepare_cody_now(CodyNowView &view, const LUNASHELL::CodexTechnicalObs
         if (compose_muse_frame(view.portrait, {pose, elapsed_ms, elapsed_ms, kPixelAvatarReactionMs, 0.0f,
             state.pose == CodyNowPose::Typing, style}) != PixelAvatarComposeStatus::Ok) return ESP_ERR_INVALID_STATE;
     }
+    const bool previews = batch.thumbnail_count != 0;
+    bool action_changed = false;
+    if (state.action[0] != '\0') {
+        view.action_bounds = previews ? kDetails : state.pose == CodyNowPose::Typing
+            ? CODY2D::Rect{116, kAction.y, 259, kAction.height} : kAction;
+        const bool reset = !view.valid || view.pose != state.pose || previews != (view.images.thumbnail_count != 0);
+        error = prepare_chat_caption(view.action, state.action, live ? activity.chat_id : "", Typography::secondary(),
+            view.action_bounds, kMuted, now_us, reset, action_changed);
+        if (error != ESP_OK) return error;
+    } else if (view.action.line.valid) {
+        view.action.line.valid = false;
+        action_changed = true;
+    }
     if (labels_changed) {
         std::snprintf(view.status, sizeof(view.status), "%s", state.status);
-        std::snprintf(view.action, sizeof(view.action), "%s", state.action);
-        view.lines = {};
-        const bool previews = batch.thumbnail_count != 0;
+        view.details_line = {};
         const auto tint = state.pose == CodyNowPose::Compacting ? kAmber : animating ? kMint : kWhite;
         error = UI::prepare_text(Typography::system(), view.status, previews ? kImageStatus : kStatus,
-            tint, view.lines[0], sizeof(view.status));
-        if (error == ESP_OK && view.action[0] != '\0') {
-            const auto action_box = previews ? kDetails : state.pose == CodyNowPose::Typing
-                ? CODY2D::Rect{116, kAction.y, 259, kAction.height} : kAction;
-            error = UI::prepare_text(Typography::secondary(), view.action, action_box,
-                kMuted, view.lines[1], sizeof(view.action));
-            if (error == ESP_ERR_INVALID_SIZE) {
-                error = FlatMenuRow::prepare_label(Typography::secondary(), view.action, action_box,
-                    kMuted, view.short_action, sizeof(view.short_action), view.lines[1]);
-            }
-        }
+            tint, view.status_line, sizeof(view.status));
         if (error == ESP_OK && details)
             error = UI::prepare_text(Typography::system(), ScreenText::kActivityDetails, kDetails,
-                kCyan, view.lines[2], sizeof(ScreenText::kActivityDetails));
+                kCyan, view.details_line, sizeof(ScreenText::kActivityDetails));
         if (error != ESP_OK) return error;
     }
-    if (art_changed || labels_changed || images_changed || title_changed) ++view.revision;
+    if (art_changed || labels_changed || images_changed || title_changed || action_changed) ++view.revision;
     view.valid = true;
     view.pose = state.pose;
     view.character_theme = character_theme;

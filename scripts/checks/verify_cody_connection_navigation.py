@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
 OUTPUT = ROOT / "artifacts/simulator/connection-navigation"
 BOOT_ABOUT = (151, 333)
 BOOT_CODEX = (316, 333)
+CODEX_CHOICE_CONNECT = (233, 311)
+CODEX_CHOICE_NOT_NOW = (233, 372)
 NOTICE_AUDIO_CASES = ("--notification-quiet-audio", "--notification-audio-control")
 VOICE_CASES = ("--test-voice", "--test-voice-host-output")
 AUDIO_TEST_NOON = int(datetime(2026, 11, 15, 12, tzinfo=timezone.utc).timestamp())
@@ -124,7 +126,7 @@ def exercise_event_playback(device, directory, audio_mode, navigate, capture):
             save_native_pcm(device, directory / f"{name}.wav", before, after, after.frames - frames)
         print(f"{name}: native playback completed on {audio_mode} (cue {cue_id:#x})", flush=True)
 
-    navigate((316, 311), "make-it-yours")
+    navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
     navigate((233, 407), "companion-idle")
     snapshot = device.read_snapshot()
     snapshot["network"] = {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48}
@@ -326,7 +328,7 @@ def exercise(directory, mode):
             if b"Atlas route entered:" in stream.read():
                 raise AssertionError(f"Invisible navigation accepted a touch at {point}")
 
-    accept_codex, retry, back = (150, 311), (233, 388), (40, 233)
+    retry, back = (233, 388), (40, 233)
     back_edge, next_edge = (14, 233), (452, 233)
 
     # enable_screensaver: Turn on the optional globe through the same visible Settings route.
@@ -393,7 +395,7 @@ def exercise(directory, mode):
             raise AssertionError("Guide Back did not restore the initial Buttons page")
         navigate((233, 407), "codex-choice")
         capture("08-optional-codex-connection")
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         capture("09-guide-thanks")
         navigate((233, 407), "companion-idle")
         capture("10-finished-offline")
@@ -402,9 +404,158 @@ def exercise(directory, mode):
         return
     wait_route("codex-choice")
     time.sleep(1.4)
+    # S23 has a lower title to leave room for Cody. Never compare pixels in the animated viewport.
+    def codex_choice_title(image):
+        return image.crop((100, 224, 366, 264)).tobytes()
+
+    if mode == "--codex-choice":
+        choice = capture("01-codex-choice")
+        for label, (_, y) in (("Connect", CODEX_CHOICE_CONNECT), ("Not now", CODEX_CHOICE_NOT_NOW)):
+            dark, light = choice.crop((147, y - 11, 319, y + 12)).convert("L").getextrema()
+            if light - dark < 64:
+                raise AssertionError(f"{label} is missing from its visible S23 control")
+        navigate(CODEX_CHOICE_CONNECT, "connect-codex")
+        failed = capture("02-connect-without-wifi")
+        if codex_choice_title(failed) == codex_choice_title(choice):
+            raise AssertionError("Connect did not leave S23 to show connection recovery")
+        navigate(back, "codex-choice")
+        if codex_choice_title(capture("03-back-to-codex-choice")) != codex_choice_title(choice):
+            raise AssertionError("Back from connection recovery did not restore S23")
+        navigate(back, "make-it-yours")
+        capture("04-back-to-guide")
+        navigate(next_edge, "codex-choice")
+        if codex_choice_title(capture("05-guide-next-to-codex-choice")) != codex_choice_title(choice):
+            raise AssertionError("Next from the guide did not return to S23")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
+        if codex_choice_title(capture("06-thanks-after-not-now")) == codex_choice_title(choice):
+            raise AssertionError("Not now did not advance to Thanks")
+        navigate((233, 407), "companion-idle")
+        capture("07-home-after-not-now")
+        print(f"S23 Connect, Back, Not now and first-run finish passed. Native screenshots: {directory}",
+              flush=True)
+        return
+    if mode == "--codex-choice-ready":
+        choice = capture("01-codex-choice-before-ready")
+        snapshot = device.read_snapshot()
+        snapshot["network"] = {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48}
+        device.apply_snapshot(snapshot)
+        offset = log.stat().st_size
+        device.prepare_notice_source()
+        wait_route("make-it-yours", offset)
+        time.sleep(1.4)
+        if codex_choice_title(capture("02-thanks-after-ready")) == codex_choice_title(choice):
+            raise AssertionError("A retained READY left the first-run choice on screen")
+        with log.open("rb") as stream:
+            stream.seek(offset)
+            if b"Atlas route entered: connect-codex" in stream.read():
+                raise AssertionError("A retained READY entered pairing again")
+        navigate((233, 407), "companion-idle")
+        capture("03-home-after-ready")
+        print(f"S23 continued automatically after retained READY. Native screenshots: {directory}", flush=True)
+        return
+    if mode == "--status-icons-idle":
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
+        navigate((233, 407), "companion-idle")
+        snapshot = device.read_snapshot()
+        snapshot["network"] = {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48}
+        device.apply_snapshot(snapshot)
+        device.boot()
+        time.sleep(1.5)
+        navigate((233, 138), "make-it-yours")
+
+        # Each band contains one complete production icon and excludes the perimeter.
+        icon_regions = ((171, 38, 200, 61), (221, 38, 246, 61), (267, 38, 295, 61))
+        back_region = (28, 218, 53, 248)
+        ring_region = (209, 0, 257, 6)
+
+        # frame: Retired native screenshot; bounds: one overlay or permanent control.
+        # Returns the contrast between the darkest and brightest luma in that region.
+        def contrast(frame, bounds):
+            dark, light = frame.crop(bounds).convert("L").getextrema()
+            return light - dark
+
+        tap((233, 105))  # Inert Preferences heading. The route must stay open.
+        touched_at = time.monotonic()
+        time.sleep(0.55)
+        active = capture("01-status-after-touch")
+        if min(contrast(active, region) for region in icon_regions) < 48:
+            raise AssertionError("Touch did not make the battery, Wi-Fi and Codex glyphs visible")
+        if contrast(active, back_region) < 48 or contrast(active, ring_region) < 20:
+            raise AssertionError("The Preferences Back control or perimeter was missing before the timeout")
+
+        time.sleep(max(0, touched_at + 8.2 - time.monotonic()))
+        before_expiry = capture("02-status-at-eight-seconds")
+        if min(contrast(before_expiry, region) for region in icon_regions) < 48:
+            raise AssertionError("The status strip disappeared before ten seconds")
+        reference = tuple(contrast(active, region) for region in icon_regions)
+
+        # name: Native framebuffer evidence name.
+        # timeout: Maximum wall time in which at least one intermediate opacity must retire.
+        # Raises when the strip jumps directly between its two endpoints.
+        def capture_fade(name, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                frame, revision = device.frame()
+                if revision > 0 and all(0.10 < contrast(frame, region) / full < 0.90
+                                        for region, full in zip(icon_regions, reference)):
+                    frame.save(directory / f"{name}.png")
+                    return
+                time.sleep(0.015)
+            raise AssertionError(f"No intermediate brightness in native {name} frames")
+
+        time.sleep(max(0, touched_at + 9.75 - time.monotonic()))
+        capture_fade("02b-status-fading-out", 1.2)
+        time.sleep(max(0, touched_at + 10.9 - time.monotonic()))
+        expired = capture("03-status-hidden-after-ten-seconds")
+        if max(contrast(expired, region) for region in icon_regions) > 12:
+            raise AssertionError("The whole status strip stayed visible after ten seconds")
+        if heading(expired) != heading(active):
+            raise AssertionError("Status inactivity navigated away from Preferences")
+        if contrast(expired, back_region) < 48 or contrast(expired, ring_region) < 20:
+            raise AssertionError("The status timeout hid Back or the perimeter")
+
+        from cody_native_snapshot import checked
+
+        imu = device.api.cody_host_simulated_imu_sample
+        imu.argtypes, imu.restype = [ctypes.c_int64, ctypes.c_float], ctypes.c_int
+        checked("old rotation", imu(device.monotonic_us() - 1_000_000, 7.0))
+        time.sleep(0.55)
+        if max(contrast(device.frame()[0], region) for region in icon_regions) > 12:
+            raise AssertionError("An old rotation sample woke the icons")
+        checked("stationary gyro noise", imu(device.monotonic_us(), 0.3))
+        time.sleep(0.55)
+        if max(contrast(device.frame()[0], region) for region in icon_regions) > 12:
+            raise AssertionError("Stationary IMU noise woke the icons")
+
+        rotated_at = device.monotonic_us()
+        checked("modest fresh rotation", imu(rotated_at, 7.0))
+        capture_fade("03b-status-fading-in-on-motion", 1.1)
+        time.sleep(0.55)
+        rotated = capture("03c-status-restored-on-motion")
+        if heading(rotated) != heading(active) or min(contrast(rotated, region) for region in icon_regions) < 48:
+            raise AssertionError("Modest fresh rotation did not restore icons on the same page")
+        # Republishing the same measurement cannot restart the ten-second clock.
+        time.sleep(max(0, (rotated_at + 9_500_000 - device.monotonic_us()) / 1_000_000))
+        checked("repeated rotation", imu(rotated_at, 7.0))
+        time.sleep(max(0, (rotated_at + 10_900_000 - device.monotonic_us()) / 1_000_000))
+        if max(contrast(device.frame()[0], region) for region in icon_regions) > 12:
+            raise AssertionError("A repeated motion sample extended the inactivity timeout")
+
+        device.touch(True, 233, 105)
+        try:
+            capture_fade("03d-status-fading-in-on-touch", 1.1)
+        finally:
+            device.touch(False, 0, 0)
+        time.sleep(0.55)
+        restored = capture("04-status-restored-on-touch")
+        if heading(restored) != heading(active) or min(contrast(restored, region) for region in icon_regions) < 48:
+            raise AssertionError("A new touch did not restore the status icons in Preferences")
+        print(f"Status icons faded after ten idle seconds, returned on fresh motion and touch, and ignored "
+              f"old readings and sensor noise. Native screenshots: {directory}", flush=True)
+        return
     if mode == "--live-counters":
         from cody_live_counter_flow import exercise_live_counters
-        exercise_live_counters(device, directory, navigate, capture, heading, tap, swipe)
+        exercise_live_counters(device, directory, navigate, capture, heading, tap, swipe, CODEX_CHOICE_NOT_NOW)
         return
     if event_audio:
         exercise_event_playback(device, directory, audio_mode, navigate, capture)
@@ -426,7 +577,7 @@ def exercise(directory, mode):
         if device.audio_status() != {"mode": "test-probe", "attempted": True, "backend_result": 0}:
             raise AssertionError("The native PCM sink did not initialize")
 
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         sample = device.read_snapshot()
         sample["network"] = {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48}
@@ -533,7 +684,7 @@ def exercise(directory, mode):
             raise AssertionError(f"The native audio backend did not initialize: {device.audio_status()}")
         if speech()[1] != 1:  # SpeechState::Idle
             raise AssertionError("The firmware synthesis worker did not initialize")
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         device.boot()
         time.sleep(1.3)
@@ -623,7 +774,7 @@ def exercise(directory, mode):
               f"Native screenshots: {directory}", flush=True)
         return
     if mode == "--counter-pin":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
 
         def double_tap_counter():
@@ -689,7 +840,7 @@ def exercise(directory, mode):
               flush=True)
         return
     if mode == "--battery-events":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         power = device.api.cody_host_simulated_battery_set_charging
         power.argtypes, power.restype = [ctypes.c_int], ctypes.c_int
@@ -752,7 +903,7 @@ def exercise(directory, mode):
               flush=True)
         return
     if mode == "--battery-home":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         open_mascot_home()
         mascot_home = capture("01-mascot-home")
@@ -767,7 +918,7 @@ def exercise(directory, mode):
         print(f"Low battery shows a caption with the full-size Cody on Home. Native screenshots: {directory}", flush=True)
         return
     if mode == "--screensaver-loss":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         open_mascot_home(enable_screensaver=True)
         online = {"network": {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48},
@@ -806,7 +957,7 @@ def exercise(directory, mode):
               f"Native screenshots: {directory}", flush=True)
         return
     if mode in ("--codex-loss", "--codex-loss-back", "--wifi-loss"):
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         open_mascot_home()
         device.apply_snapshot({"network": {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48},
@@ -873,7 +1024,7 @@ def exercise(directory, mode):
         print(f"Expired READY and {mode} passed. Native screenshots: {directory}", flush=True)
         return
     if mode == "--wifi-password":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         device.boot()
         time.sleep(1.5)
@@ -1030,15 +1181,15 @@ def exercise(directory, mode):
               f"and return to Home passed. Native screenshots: {directory}", flush=True)
         return
     if mode == "--notifications":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         device.apply_snapshot({"network": {"connected": True, "ssid": "CODY-STUDIO", "rssi": -48},
                                "battery": {"level_percent": 75}, "clock": {"epoch_seconds": None,
                                                                            "utc_offset_minutes": None}})
-        device.prepare_notice_source()
         device.boot()
         time.sleep(1.5)
         menu = capture("01-boot-menu")
+        device.prepare_notice_source()
         tap((151, 236))
         time.sleep(1.3)
         empty = capture("02-notifications-empty")
@@ -1048,21 +1199,34 @@ def exercise(directory, mode):
         notice_id = device.publish_notice()
         if device.notice_state() != {"request_id": notice_id, "unread": True, "selected": False}:
             raise AssertionError("The seeded PC did not publish one unread notice")
+        matching_id = device.publish_notice(matching_title=True)
+        if not matching_id or matching_id == notice_id:
+            raise AssertionError("The same-title fixture did not assign a distinct request ID")
         time.sleep(1.2)
-        listed = capture("03-notifications-with-notice")
-        if empty.crop((96, 155, 373, 211)).tobytes() == listed.crop((96, 155, 373, 211)).tobytes():
-            raise AssertionError("The native list did not show the new notice")
-        tap((233, 183))
-        time.sleep(1.4)
-        detail = capture("04-notice-detail")
-        if heading(detail) == heading(listed) or device.notice_state() != {
-                "request_id": notice_id, "unread": True, "selected": True}:
-            raise AssertionError("Tapping the notice did not open its unread detail")
-        tap(back_edge)
-        time.sleep(1.3)
-        listed_again = capture("05-notice-back-to-list")
-        if heading(listed_again) != heading(listed) or not device.notice_state()["unread"]:
-            raise AssertionError("Detail Back failed to restore the list and preserve the notice's unread state")
+        listed = capture("03-same-title-notices")
+        caption_masks = []
+        for y in (163, 241):  # Bold text lanes in the first and second 78-pixel rows.
+            caption = listed.crop((121, y, 376, y + 25)).convert("L")
+            caption_masks.append(caption.point(lambda luma: 255 if luma >= 120 else 0).tobytes())
+        if not all(any(mask) for mask in caption_masks) or caption_masks[0] == caption_masks[1]:
+            raise AssertionError("The two same-title notices do not show distinct readable captions")
+
+        detail_bodies = []
+        for row, expected_id in enumerate((notice_id, matching_id)):
+            tap((233, 183 + row * 78))
+            time.sleep(1.4)
+            detail = capture(f"04-notice-{row + 1}-detail")
+            expected_state = {"request_id": expected_id, "unread": True, "selected": True}
+            if heading(detail) == heading(listed) or device.notice_state() != expected_state:
+                raise AssertionError(f"Row {row + 1} did not open its exact unread detail")
+            detail_bodies.append(detail.crop((102, 195, 364, 337)).tobytes())
+            tap(back_edge)
+            time.sleep(1.2)
+            listed_again = capture(f"05-notice-{row + 1}-back-to-list")
+            if heading(listed_again) != heading(listed) or device.notice_state() != expected_state:
+                raise AssertionError(f"Back from row {row + 1} failed to return with the same notice unread")
+        if detail_bodies[0] == detail_bodies[1]:
+            raise AssertionError("The two exact notice IDs did not show different detail bodies")
         swipe((184, 260), (298, 260))
         time.sleep(1.3)
         returned_menu = capture("06-notifications-swipe-back-to-menu")
@@ -1094,11 +1258,11 @@ def exercise(directory, mode):
         returned_menu = capture("11-about-back-to-menu")
         if menu_labels(returned_menu) != menu_labels(menu):
             raise AssertionError("About Back did not restore the BOOT menu")
-        print(f"Notification selection, unread detail Back, BOOT return and About swipe isolation passed. "
+        print(f"Both same-title notices opened their exact unread details; Back, BOOT return and About checks passed. "
               f"Native screenshots: {directory}", flush=True)
         return
     if mode == "--boot-menu":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")  # The Thanks page finishes through its footer.
         device.boot()
         time.sleep(1.5)
@@ -1184,7 +1348,7 @@ def exercise(directory, mode):
     if mode == "--settings-extras":
         from cody_native_snapshot import checked
 
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         device.boot()
         time.sleep(1.5)
@@ -1253,7 +1417,7 @@ def exercise(directory, mode):
               f"Native screenshots: {directory}", flush=True)
         return
     if mode == "--settings-maintenance":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
         device.boot()
         time.sleep(1.5)
@@ -1329,7 +1493,7 @@ def exercise(directory, mode):
               f"Native screenshots: {directory}", flush=True)
         return
     if mode == "--codex-about":
-        navigate((316, 311), "make-it-yours")
+        navigate(CODEX_CHOICE_NOT_NOW, "make-it-yours")
         navigate((233, 407), "companion-idle")
 
         # The clean fixture defaults to Counter mode. Choose a later page to catch a reset to page one.
@@ -1355,6 +1519,8 @@ def exercise(directory, mode):
         time.sleep(1.4)
         hub = capture("03-offline-codex-hub")
         hub_heading = heading(hub)
+        if hub.crop((161, 85, 184, 116)).getbbox():
+            raise AssertionError("The Codex menu painted artwork beside the centered heading")
         if menu_labels(hub) == labels or hub_heading in (heading(menu), counter_page):
             raise AssertionError("Codex did not open its hub in Counter mode")
 
@@ -1388,6 +1554,13 @@ def exercise(directory, mode):
         tap((233, 179))
         time.sleep(1.4)
         now = capture("codex-cody-now-running-build")
+        time.sleep(1.0)
+        scrolling = capture("codex-cody-now-build-arguments")
+        action_box = (116, 356, 375, 378)
+        first_window = now.crop(action_box)
+        next_window = scrolling.crop(action_box)
+        if not first_window.getbbox() or not next_window.getbbox() or first_window.tobytes() == next_window.tobytes():
+            raise AssertionError("The long build command did not scroll beneath Cody")
         tap((233, 396))
         time.sleep(1.4)
         detail = capture("codex-cody-now-command-details")
@@ -1475,7 +1648,7 @@ def exercise(directory, mode):
             capture(f"{name}-missing")
             raise AssertionError(f"No native QR retired in the pairing tile for {name}")
 
-        navigate(accept_codex, "connect-codex")
+        navigate(CODEX_CHOICE_CONNECT, "connect-codex")
         navigate(retry, "pair-invitation")
         capture("01-wifi-options")
         navigate((233, 304), "pair-invitation")
@@ -1497,7 +1670,7 @@ def exercise(directory, mode):
               flush=True)
         return
     capture("01-codex-choice")
-    navigate(accept_codex, "connect-codex")
+    navigate(CODEX_CHOICE_CONNECT, "connect-codex")
     capture("02-connection-failed")
     time.sleep(12)
     idle = capture("03-connection-failed-after-inactivity")
@@ -1507,7 +1680,7 @@ def exercise(directory, mode):
         raise AssertionError("Back disappeared while the connection error was waiting")
     navigate(back, "codex-choice")
     capture("04-back-to-choice")
-    navigate(accept_codex, "connect-codex")
+    navigate(CODEX_CHOICE_CONNECT, "connect-codex")
     navigate(retry, "pair-invitation")
     capture("05-wifi-setup")
     navigate((233, 304), "pair-invitation")  # Bluetooth instructions share the Wi-Fi menu's outer route.
@@ -1574,17 +1747,19 @@ def main():
     if arguments not in ([], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
-                         ["--live-counters"],
+                         ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
         raise ValueError("Run without arguments for recovery, or choose --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
                          "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
-                         "--test-voice, --test-voice-host-output, --event-playback, "
+                         "--codex-choice, --status-icons-idle, --test-voice, --test-voice-host-output, --event-playback, "
                          "--event-playback-host-output, or --notification-quiet-audio")
     # Repeat in isolated native workers when two paths need independent owner state.
     cases = (arguments,)
     if arguments == ["--codex-loss"]:
         cases += (["--codex-loss-back"],)
+    elif arguments == ["--codex-choice"]:
+        cases += (["--codex-choice-ready"],)
     elif arguments == ["--battery-events"]:
         cases += (["--battery-home"],)
     elif arguments == [NOTICE_AUDIO_CASES[0]]:

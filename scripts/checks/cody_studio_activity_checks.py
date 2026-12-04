@@ -67,8 +67,8 @@ def run_worker(directory):
         images = []
         for _ in range(2):
             runner.prepare(scenario)
-            if identity == "N01" and runner.image.crop((82, 74, 138, 126)).getcolors(4) is not None:
-                raise AssertionError("The native Notifications heading is missing Cody's portrait")
+            if identity == "N01" and runner.image.crop((91, 85, 110, 116)).getbbox():
+                raise AssertionError("Notifications painted artwork beside the centered heading")
             metadata = runner.capture().metadata
             receipt = metadata["frame_identity"]
             if (metadata["id"] != entry_for(identity)["id"] or metadata["inventory_id"] != identity or

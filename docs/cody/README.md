@@ -8,19 +8,21 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-03 · **Revision:** 1.1
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-04 · **Revision:** 1.2
 
 Cody is a little companion for your desk and your work with Codex. It brings a playful face, useful updates and a touch of VibeWare to a round screen.
 
 ## Use Cody
 
 - [Set up Cody, open the menu or answer a question](navigation.md)
+- [Link Cody to Codex](../../cody-desktop/plugins/cody-codex-plugin/README.md#get-started)
+- [Try Cody in the simulator](../../cody-device/simulator/windows/README.md)
 - [Meet Cody and learn its reactions](behavior.md)
 - [Recognize expressions and symbols](personality-icons.md)
 
 ## Develop for Cody
 
-- [Open the desktop simulator and see the firmware UI](../../cody-device/simulator/windows/README.md)
+- [Capture and compare native screens in Studio](../../cody-device/simulator/windows/studio.md)
 - [Design system](design-system.md) and [round-screen layout](layout.md)
 - [Screen catalog and stable IDs](screen-catalog.md)
 - [Native atlas standard](native-atlas-standard.md) and [printable annotation films](annotation-overlays.md)

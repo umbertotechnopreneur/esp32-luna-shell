@@ -130,6 +130,8 @@ class StatisticsNativeTests(unittest.TestCase):
         summary = json.loads(lines[-1])
         self.assertEqual(summary["edited_cases"], 6)
         self.assertEqual(summary["retirement_controls"], 6)
+        self.assertEqual(set(summary["credit_balance_captures"]), {"measured_zero", "missing_balance"})
+        self.assertEqual(set(summary["voucher_expiry_captures"]), {"same_date", "different_dates"})
         self.assertGreaterEqual(summary["rejected_native_requests"], 10)
         print(lines[-1], flush=True)
 
@@ -153,6 +155,67 @@ def edit_visible_value(name, value):
         statistics["context_used_tokens"] += 16000
     else:
         raise ValueError(f"Unknown statistics semantic edit: {name}")
+
+
+# runner: Summons the shared Credits renderer for two otherwise identical native observations.
+# Raises AssertionError if the measured zero disappears or the independent voucher count changes.
+def capture_credit_balance_states(runner):
+    measured_zero = statistics_scenario("credits")
+    measured_zero["services"]["statistics"].update(credit_milliunits=0, credit_reference_milliunits=0)
+    missing_balance = deepcopy(measured_zero)
+    missing_balance["services"]["statistics"]["credits_kind"] = "unavailable"
+
+    runner.prepare(measured_zero)
+    zero_capture = runner.capture()
+    # The first part of the centered tile is above the voucher heading in both layouts.
+    tile_bounds = (212, 153, 254, 172)
+    zero_tile = runner.image.crop(tile_bounds).tobytes()
+    zero_vouchers = runner.image.crop((261, 247, 329, 279)).tobytes()
+
+    runner.prepare(missing_balance)
+    missing_capture = runner.capture()
+    if runner.image.crop(tile_bounds).tobytes() == zero_tile:
+        raise AssertionError("Credits rendered a reported zero and an unavailable balance identically")
+    # With no balance the voucher heading moves up, retaining the same independent count.
+    if runner.image.crop((261, 172, 329, 204)).tobytes() != zero_vouchers:
+        raise AssertionError("A missing credit balance changed the confirmed voucher count")
+    return {"measured_zero": str(zero_capture.metadata_path.relative_to(ROOT)),
+            "missing_balance": str(missing_capture.metadata_path.relative_to(ROOT))}
+
+
+# runner: Existing deterministic native Studio worker.
+# directory: Output directory dedicated to this worker.
+# Raises native errors or AssertionError if changing the second expiry fails to change only its row.
+def capture_voucher_expiry_states(runner, directory):
+    from cody_native_snapshot import checked
+
+    stage = runner.device.api.cody_host_studio_test_stage_voucher_expiries
+    stage.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t, ctypes.c_char_p]
+    stage.restype = ctypes.c_int
+    scenario = statistics_scenario("credits")
+    now = scenario["common"]["observations"]["clock"]["epoch_seconds"]
+    first_expiry = now + 7 * 86400
+    second_expiry = now + 16 * 86400
+    rows = {}
+    captures = {}
+    for name, end in (("same_date", first_expiry), ("different_dates", second_expiry)):
+        scenario["id"] = "w08-voucher-expiry-" + name.replace("_", "-")
+        dates = (ctypes.c_uint32 * 2)(first_expiry, end)
+        revision = scenario_revision(scenario).encode("ascii")
+        checked("stage synthetic voucher expiries", stage(dates, len(dates), revision))
+        runner.prepare(scenario)
+        rows[name] = tuple(runner.image.crop((128, top, 372, top + 25)) for top in (287, 316))
+        image_path = directory / (scenario["id"] + ".png")
+        runner.image.save(image_path, format="PNG")
+        captures[name] = {"frame": str(image_path.relative_to(ROOT)), "expiry_utc": list(dates)}
+
+    first, second = rows["same_date"]
+    different_first, different_second = rows["different_dates"]
+    if not first.getbbox() or not different_second.getbbox() or first.tobytes() != second.tobytes():
+        raise AssertionError("The two vouchers with the same expiry did not show the same date")
+    if first.tobytes() != different_first.tobytes() or second.tobytes() == different_second.tobytes():
+        raise AssertionError("Changing one voucher expiry did not change only its date row")
+    return captures
 
 
 # target: Stable textual native destination, never a firmware enum ordinal.
@@ -298,12 +361,16 @@ def run_worker(directory):
         evidence.append({"id": identity, "before": str(before.metadata_path.relative_to(ROOT)),
                          "edited": str(after.metadata_path.relative_to(ROOT)),
                          "restored": str(replay.metadata_path.relative_to(ROOT)), "control": control})
+    credit_balance_captures = capture_credit_balance_states(runner)
+    voucher_expiry_captures = capture_voucher_expiry_states(runner, directory)
     # A connected control lets invalid statistics groups reach their validator;
     # a disconnected base would reject earlier at the canonical Wi-Fi prerequisite.
     runner.prepare(default_scenario("widget-v1:Limits=2"))
     rejected = rejected_requests(device)
     summary = {"edited_cases": len(evidence), "retirement_controls": len(evidence),
-               "rejected_native_requests": rejected, "captures": evidence}
+               "rejected_native_requests": rejected, "captures": evidence,
+               "credit_balance_captures": credit_balance_captures,
+               "voucher_expiry_captures": voucher_expiry_captures}
     (directory / "result.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary), flush=True)
     return 0

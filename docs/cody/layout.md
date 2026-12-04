@@ -220,9 +220,8 @@ or the currently followed chat. Stale retained rows are muted and identified as
 saved; source errors remain visible, and unavailable rows cannot be opened.
 Back from a list detail restores the retained list position. Back from the
 inbox restores its opening screen and page.
-Cody appears beside the Notifications title when the list contains rows or a
-source is unavailable. When both sources confirm an empty inbox, a larger Cody
-sits in the center above **You're all caught up**. Incomplete data and action
+The Notifications title stays centered above the list and its status. When both
+sources confirm an empty inbox, Cody appears in full above **You're all caught up**. Incomplete data and action
 failures keep their status visible. There is no divider above an empty list.
 
 List selection and incoming events use one shared detail projection. It shows

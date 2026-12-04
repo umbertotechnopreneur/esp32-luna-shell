@@ -16,6 +16,7 @@ extern "C" esp_err_t cody_host_audio_test_playback(CodyHostAudioPlaybackProbe *,
 #endif
 
 #include <array>
+#include <cmath>
 #include <mutex>
 #include <cstring>
 
@@ -259,6 +260,87 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_live_counters(
 #endif
 
 namespace CODY::host_onboarding {
+namespace {
+
+struct StudioNotice {
+    const char *request_id;
+    const char *body;
+};
+
+constexpr std::array<StudioNotice, 2> kStudioNotices{{
+    {kStudioNoticeId, "Your new sketch is ready to review."},
+    {"00000000000000000000000000000013", "Layout B is ready to review."},
+}};
+static_assert(kStudioNotices.size() <= LUNASHELL::kCodexInboxRows);
+
+// request_id: Stable notice identity in the current Studio inbox; caller holds s_mutex.
+// Returns the exact retained row index, or count if the inbox has no matching row.
+size_t find_studio_notice(const char *request_id)
+{
+    for (size_t index = 0; index < s_studio_inbox.count; ++index) {
+        if (std::strcmp(s_studio_inbox.rows[index].request_id, request_id) == 0) return index;
+    }
+    return s_studio_inbox.count;
+}
+
+// index: Valid index of the exact retained notice to focus; caller holds s_mutex.
+// now: Monotonic observation time of the original arrival or explicit selection.
+void focus_studio_notice(size_t index, int64_t now)
+{
+    const auto &row = s_studio_inbox.rows[index];
+    auto &event = s_snapshot.codex_event;
+    LUNASHELL::snapshot_detail::mark_sample_success(event, now);
+    event.kind = row.kind;
+    event.state = LUNASHELL::CodexEventState::Pending;
+    event.severity = LUNASHELL::CodexEventSeverity::Information;
+    ++event.revision;
+    std::strcpy(event.request_id, row.request_id);
+    std::strcpy(event.title, row.label);
+    std::strcpy(event.origin_title, row.title);
+    std::strcpy(event.body, kStudioNotices[index].body);
+}
+
+// index: Fixed fixture position. Index 1 simulates a second chat with the same visible labels.
+// Exception: Rejects an unprepared or expired source and any out-of-order or duplicate arrival.
+esp_err_t publish_studio_notice(size_t index)
+{
+    if (index >= kStudioNotices.size()) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto now = esp_timer_get_time();
+    const auto &link = s_snapshot.radios.codex_link;
+    if (!s_notice_source_active || s_studio_inbox.count != index ||
+        (index == 0 && s_snapshot.codex_event.kind != LUNASHELL::CodexEventKind::None) ||
+        !LUNASHELL::codex_presence::ready_current(link, now) ||
+        !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
+    const auto &notice = kStudioNotices[index];
+    auto &row = s_studio_inbox.rows[index];
+    row.kind = LUNASHELL::CodexEventKind::Notice;
+    std::strcpy(row.request_id, notice.request_id);
+    std::strcpy(row.label, "Sketch is ready");
+    std::strcpy(row.title, "Design notes");
+    // CCP1 inbox summaries omit the body of informational events.
+    ++s_studio_inbox.count;
+    ++s_studio_inbox.total;
+    LUNASHELL::snapshot_detail::mark_sample_success(s_studio_inbox, now);
+    if (index == 0) focus_studio_notice(index, now);
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// index: The original or second same-title Studio notice.
+// request_id: Writable ASCII receipt of the fixture's published identity.
+// capacity: Allocated size including its terminator.
+// Exception: Validates the receipt before publishing and preserves admission errors.
+esp_err_t publish_studio_notice_receipt(size_t index, char *request_id, size_t capacity)
+{
+    if (!request_id || capacity < sizeof(kStudioNoticeId)) return ESP_ERR_INVALID_ARG;
+    const auto error = publish_studio_notice(index);
+    if (error == ESP_OK) std::strcpy(request_id, kStudioNotices[index].request_id);
+    return error;
+}
+
+} // namespace
+
 // No parameters. Prime an empty, connected PC inbox before a separate publication.
 // Exception: Rejects a missing host or network and refuses to replace an active fixture.
 esp_err_t prepare_notice_source()
@@ -279,36 +361,11 @@ esp_err_t prepare_notice_source()
     return ESP_OK;
 }
 
-// No parameters. Publish the PC event and its unread summary under the same snapshot lock.
-// Exception: Rejects an unprepared source, lost peer lease or duplicate without changing either record.
+// No parameters. Publish the original PC event and its unread summary.
+// Exception: Rejects an unprepared source, lost peer lease or duplicate.
 esp_err_t publish_notice()
 {
-    std::lock_guard<std::mutex> lock(s_mutex);
-    const auto now = esp_timer_get_time();
-    auto &event = s_snapshot.codex_event;
-    const auto &link = s_snapshot.radios.codex_link;
-    if (!s_notice_source_active || event.kind != LUNASHELL::CodexEventKind::None ||
-        !LUNASHELL::codex_presence::ready_current(link, now) ||
-        !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
-    LUNASHELL::snapshot_detail::mark_sample_success(event, now);
-    event.kind = LUNASHELL::CodexEventKind::Notice;
-    event.state = LUNASHELL::CodexEventState::Pending;
-    event.severity = LUNASHELL::CodexEventSeverity::Information;
-    ++event.revision;
-    std::strcpy(event.request_id, kStudioNoticeId);
-    std::strcpy(event.title, "Sketch is ready");
-    std::strcpy(event.origin_title, "Design notes");
-    std::strcpy(event.body, "Your new sketch is ready to review.");
-    auto &row = s_studio_inbox.rows[0];
-    row.kind = event.kind;
-    std::strcpy(row.request_id, event.request_id);
-    std::strcpy(row.label, event.title);
-    std::strcpy(row.title, event.origin_title);
-    std::strcpy(row.preview, event.body);
-    s_studio_inbox.count = s_studio_inbox.total = 1;
-    LUNASHELL::snapshot_detail::mark_sample_success(s_studio_inbox, now);
-    ++s_snapshot.sequence;
-    return ESP_OK;
+    return publish_studio_notice(0);
 }
 
 // request_id: Requested stable identity provided by the original notification-selection path.
@@ -318,15 +375,13 @@ esp_err_t select_studio_notice(const char *request_id)
     if (!request_id || !request_id[0]) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_mutex);
     if (!s_notice_source_active) return ESP_ERR_NOT_SUPPORTED;
-    auto &event = s_snapshot.codex_event;
+    const auto index = find_studio_notice(request_id);
+    if (index == s_studio_inbox.count) return ESP_ERR_NOT_FOUND;
     const auto now = esp_timer_get_time();
     const auto &link = s_snapshot.radios.codex_link;
-    if (event.state != LUNASHELL::CodexEventState::Pending || !s_studio_inbox.count ||
-        std::strcmp(event.request_id, request_id) != 0 ||
-        std::strcmp(s_studio_inbox.rows[0].request_id, request_id) != 0) return ESP_ERR_NOT_FOUND;
     if (!LUNASHELL::codex_presence::ready_current(link, now) ||
         !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
-    ++event.revision;
+    focus_studio_notice(index, now);
     ++s_snapshot.sequence;
     s_notice_selected = true;
     return ESP_OK;
@@ -760,11 +815,15 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_running_build()
 // Exception: Validates the output before publishing and preserves source-owner errors.
 CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_notice(char *request_id, size_t capacity)
 {
-    if (!request_id || capacity < sizeof(CODY::host_onboarding::kStudioNoticeId)) return ESP_ERR_INVALID_ARG;
-    const auto error = CODY::host_onboarding::publish_notice();
-    if (error == ESP_OK) std::memcpy(request_id, CODY::host_onboarding::kStudioNoticeId,
-        sizeof(CODY::host_onboarding::kStudioNoticeId));
-    return error;
+    return CODY::host_onboarding::publish_studio_notice_receipt(0, request_id, capacity);
+}
+
+// request_id: Writable receipt for the second notice, whose chat and event titles match the first.
+// capacity: Allocated ASCII buffer size including the terminator.
+// Exception: Rejects a missing first arrival, expired peer lease, duplicate or invalid receipt.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_matching_notice(char *request_id, size_t capacity)
+{
+    return CODY::host_onboarding::publish_studio_notice_receipt(1, request_id, capacity);
 }
 
 // request_id: Receives the retained event ID or an empty string before arrival.
@@ -781,9 +840,8 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_read_notice(char *request_id, si
     if (!s_notice_source_active) return ESP_ERR_INVALID_STATE;
     const auto &event = s_snapshot.codex_event;
     std::memcpy(request_id, event.request_id, sizeof(event.request_id));
-    *unread = s_studio_inbox.count == 1 && s_studio_inbox.total == 1 &&
-        event.state == LUNASHELL::CodexEventState::Pending &&
-        std::strcmp(s_studio_inbox.rows[0].request_id, request_id) == 0;
+    *unread = event.state == LUNASHELL::CodexEventState::Pending &&
+        CODY::host_onboarding::find_studio_notice(request_id) < s_studio_inbox.count;
     *selected = s_notice_selected;
     return ESP_OK;
 }
@@ -901,6 +959,24 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_test_microphone_read(
     return ESP_OK;
 }
 #endif
+
+// sampled_at_us: Original simulator monotonic time; old and duplicate samples keep their timestamp.
+// angular_z_dps: Simulated rotation around Z in degrees per second with gravity stationary on Z.
+// Exception: Rejects invalid inputs or an unseeded snapshot before changing the IMU observation.
+CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_imu_sample(int64_t sampled_at_us, float angular_z_dps)
+{
+    if (sampled_at_us <= 0 || sampled_at_us > esp_timer_get_time() || !std::isfinite(angular_z_dps))
+        return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_seeded) return ESP_ERR_NOT_FOUND;
+    auto &imu = s_snapshot.imu;
+    imu = {};
+    LUNASHELL::snapshot_detail::mark_sample_success(imu, sampled_at_us);
+    imu.acceleration_mps2[2] = 9.80665f;
+    imu.angular_velocity_dps[2] = angular_z_dps;
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
 
 // percent: Explicit scenario battery level; this is not a PC or physical Cody reading.
 CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_battery_refresh(int percent)

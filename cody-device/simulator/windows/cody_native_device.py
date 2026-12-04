@@ -545,11 +545,12 @@ class NativeDevice:
         function.argtypes, function.restype = [], ctypes.c_int
         checked("prepare simulated notice source", function())
 
-    # No parameters. Publish one informational update and return its source-assigned request ID.
-    # Raises the original host error on duplicate publication or invalid source state.
-    def publish_notice(self):
+    # matching_title: Publish the second notice whose chat name and event title match the first.
+    # Returns the source-assigned request ID or raises the original host admission error.
+    def publish_notice(self, matching_title=False):
         request_id = ctypes.create_string_buffer(33)
-        function = self.api.cody_host_studio_publish_notice
+        function = (self.api.cody_host_studio_publish_matching_notice if matching_title
+                    else self.api.cody_host_studio_publish_notice)
         function.argtypes, function.restype = [ctypes.POINTER(ctypes.c_char), ctypes.c_size_t], ctypes.c_int
         checked("publish simulated notice", function(request_id, len(request_id)))
         return request_id.value.decode("ascii")

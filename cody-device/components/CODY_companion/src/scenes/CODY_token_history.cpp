@@ -497,9 +497,7 @@ esp_err_t prepare_token_history(TokenHistoryInterval interval,
     control = {};
     control.bounds = kControlBounds;
     control.caption = presentation.interval_label.line;
-    control.top_color = Theme::controls_secondary_top;
-    control.bottom_color = Theme::controls_secondary_bottom;
-    control.border_color = Theme::controls_secondary_border;
+    UI::style_raised_button(control, UI::ButtonTone::Secondary);
     ++presentation.revision;
     presentation.valid = true;
     return attach_content(presentation, content);

@@ -23,8 +23,8 @@ esp_err_t read_account(LUNASHELL::CodexAccountSnapshot &account);
 // Exception: Returns NOT_SUPPORTED without modifying output outside the history fixture.
 esp_err_t read_intervals(LUNASHELL::CodexTokenIntervalsSnapshot &intervals);
 
-// vouchers: Remains unchanged because expiry observations are not part of this fixture contract.
-// Exception: Returns NOT_SUPPORTED rather than inventing expiry dates.
+// vouchers: Receives the explicit synthetic expiries qualified by the canonical link lease.
+// Exception: Returns NOT_SUPPORTED without modifying output when no expiry fixture was published.
 esp_err_t read_vouchers(LUNASHELL::CodexVoucherSnapshot &vouchers);
 
 } // namespace CODY::host_studio_statistics

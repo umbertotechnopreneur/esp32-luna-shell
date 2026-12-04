@@ -186,9 +186,13 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     }
     for (size_t index = 0; index < kAdjustments.size(); ++index) {
         const auto &bounds = kAdjustments[index];
-        const bool enabled = (view->enabled_controls & (1U << index)) != 0;
-        const uint16_t color = enabled ? (index < 2 ? kCyan : kMint) : kMuted;
-        auto error = fill_rows(strip, first_row, first_column,
+        CODY2D::CapsuleControl button{bounds};
+        button.enabled = (view->enabled_controls & (1U << index)) != 0;
+        constexpr auto tone = UI::ButtonTone::Secondary;
+        UI::style_raised_button(button, tone);
+        auto error = CODY2D::draw_capsule_rows(button, strip, first_row, first_column);
+        const uint16_t color = UI::raised_button_ink(tone);
+        if (error == ESP_OK) error = fill_rows(strip, first_row, first_column,
             {static_cast<uint16_t>(bounds.x + 12), static_cast<uint16_t>(bounds.y + 18), 16, 3}, color);
         if (error == ESP_OK && (index & 1U) != 0) error = fill_rows(strip, first_row, first_column,
             {static_cast<uint16_t>(bounds.x + 18), static_cast<uint16_t>(bounds.y + 12), 3, 16}, color);
@@ -321,11 +325,13 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
     }
     view.close = {kClose, {}, 0, 0, true};
     view.close.icon = CODY2D::ActionIcon::Close;
-    view.close.icon_color = kCyan;
+    constexpr auto close_tone = UI::ButtonTone::Secondary;
+    UI::style_raised_button(view.close, close_tone);
     // Center the icon and caption as one group while keeping the original touch rectangle.
     const CODY2D::Rect close_text{static_cast<uint16_t>(kClose.x + 28U), kClose.y,
         static_cast<uint16_t>(kClose.width - 28U), kClose.height};
-    if (error == ESP_OK) error = UI::prepare_text(body_font, "Close", close_text, kWhite, view.close.caption, 28);
+    if (error == ESP_OK) error = UI::prepare_text(body_font, "Close", close_text,
+        UI::raised_button_ink(close_tone), view.close.caption, 28);
     if (error == ESP_OK) view.close.icon_center = {
         static_cast<int16_t>(view.close.caption.origin.x - 16),
         static_cast<int16_t>(kClose.y + kClose.height / 2U)};

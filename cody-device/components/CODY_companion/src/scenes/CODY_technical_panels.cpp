@@ -461,11 +461,11 @@ esp_err_t prepare_companion_panel(CompanionPanel panel, const PanelInputs &input
             presentation.cost_band = inputs.cost_band;
         }
         if (presentation.cost_band == LUNASHELL::CodexCostBand::Unknown) {
-            std::strcpy(presentation.cost_caption, "Price unavailable");
+            std::strcpy(presentation.cost_caption, "Credit rate unavailable");
         } else if (presentation.cost_band == LUNASHELL::CodexCostBand::Balanced) {
             std::strcpy(presentation.cost_caption, cost_band_text(presentation.cost_band));
         } else {
-            std::snprintf(presentation.cost_caption, sizeof(presentation.cost_caption), "Std price: %s",
+            std::snprintf(presentation.cost_caption, sizeof(presentation.cost_caption), "Credit rate: %s",
                 cost_band_text(presentation.cost_band));
         }
         if (inputs.model_state == PanelValueState::Current && has_detail_value(inputs.model)) {

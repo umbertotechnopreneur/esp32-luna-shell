@@ -23,6 +23,7 @@ import json
 import math
 import sys
 import wave
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -185,6 +186,36 @@ def check_assets(settings):
     assert len(palette["entries"]) == 256
 
 
+# compiler: Existing host C++ compiler selected by the public check.
+# Raises the first native compile, persistence or observation error.
+def check_saved_codex(compiler: str) -> None:
+    output = ROOT / "artifacts/simulator/saved-codex" / uuid4().hex
+    output.mkdir(parents=True, exist_ok=False)
+    executable = output / "codex-saved-contract.exe"
+    includes = (
+        "cody-device/simulator/native/platform",
+        "cody-device/components/LUNASHELL_platform/include",
+        "cody-device/components/LUNASHELL_platform/src/network",
+    )
+    sources = (
+        "scripts/tests/codex_saved_contract.cpp",
+        "cody-device/components/LUNASHELL_platform/src/network/LUNASHELL_codex_saved.cpp",
+        "cody-device/components/LUNASHELL_platform/src/runtime/LUNASHELL_settings.cpp",
+        "cody-device/simulator/native/CODY_host_nvs.cpp",
+        "cody-device/simulator/native/CODY_host_liveness.cpp",
+    )
+    command = compile_command(compiler, includes, sources, executable, cxx_standard=20)
+    if Path(compiler).stem.lower() != "cl":
+        command += ["-pthread"]
+    run_stage(command, output, "compile")
+    # Every stage launches a cold process using the same isolated host NVS.
+    nvs = output / "session.nvs"
+    for phase in ("save", "reopen-and-update", "reopen-updated"):
+        run_stage([str(executable), str(ROOT), str(nvs), phase], output, phase)
+    print(f"Native Codex cache passed: dated zero, peer isolation and fresh replacement. Logs: {output}",
+          flush=True)
+
+
 # argv: CLI arguments forwarded through device.ps1 check -Check cody-runtime.
 # Raises original compiler, model, asset or filesystem failures; report never infers hardware behavior.
 def main(argv=None):
@@ -197,7 +228,13 @@ def main(argv=None):
                            help="Run only the native event presentation and input contract")
     selection.add_argument("--voice-admission", action="store_true",
                            help="Run the native Test voice controls and speech admission contract")
+    selection.add_argument("--saved-codex", action="store_true",
+                           help="Verify the native dated Codex cache across three processes and host NVS")
     args = parser.parse_args(argv)
+    if args.saved_codex:
+        compiler = resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler()
+        check_saved_codex(compiler)
+        return
     if args.storage:
         from scripts.checks.cody_storage_contract import check_storage_observation
         check_storage_observation(args.compiler)

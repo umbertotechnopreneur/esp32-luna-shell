@@ -8,61 +8,67 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-04 · **Revision:** 1.5
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-04 · **Revision:** 1.6
+
+Press **BOOT** once to open the menu. From there you can [connect Cody to Wi-Fi
+and Codex](#connect-wi-fi-and-your-pc), [read your notifications](#read-a-notification-or-answer-a-question)
+or [check usage and credits](#codex-and-counters).
 
 ## Open the menu and move around
 
 | To… | Do this |
 | --- | --- |
 | Open Settings, Notifications, Counters, About or Codex | Press **BOOT** once, then tap the item. |
-| Go to the previous page | Tap the blue and lavender arrow on the left edge. It stays visible while you can go back. |
-| See another page in a group | Tap the right arrow when it appears, or swipe sideways. Dots show your position in groups that have them. |
+| Go back | Tap the left arrow when it is visible. |
+| Browse pages | Tap the right arrow or swipe sideways. When shown, the dots mark your current page. |
 | Return Home | Swipe down from the top edge. Finish or cancel any active pairing first. |
-| See the controls again | Tap the screen once after they fade. |
+| See the status icons again | Touch the screen or gently move Cody. The battery, Wi-Fi and Codex icons fade back in. After ten seconds without either interaction, they fade out. |
 | Sleep or wake Cody | Press **PWR** once. Hold it for three seconds to request power off. |
 
 The standard build also opens Settings when you hold **BOOT** for two seconds. Builds with voice input use that hold for voice instead.
 
 ## Connect Wi-Fi and your PC
 
-1. On a new Cody, follow **Welcome** to set up Wi-Fi, or choose **Later** to use Cody offline. To connect later, press **BOOT** and choose **Settings** → **Connections**.
-2. Choose **Wi-Fi**. On **Set up Wi-Fi**, tap **Choose a network** and select the network name. For a protected network, tap **Enter password**, type the password and tap **Connect**. For an open network, tap **Connect** to open the confirmation. **Scan for networks** refreshes the list. To use your phone, tap **Use Bluetooth**, choose your phone type and follow the prompts. Scan the pairing QR inside the Espressif app.
-3. To receive updates from Codex, connect the PC and Cody to the same local network. Under **Connections**, choose **Codex** and use the code shown on Cody to pair with the PC plugin. Wait for confirmation before leaving the pairing flow. [PC pairing instructions](../../cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody)
+### Join a Wi-Fi network
 
-If **Connection failed** says **Connect Wi-Fi first**, tap **Try again** to open Wi-Fi setup. You can also tap the left arrow to return to the choice you came from.
+1. Follow **Welcome** on a new Cody, or open **BOOT → Settings → Connections**.
+   Choose **Later** during Welcome to continue offline.
+2. Open **Wi-Fi**, choose **Choose a network** and select yours. Use **Scan for networks**
+   if the one you need is missing.
+3. For a protected network, choose **Enter password** and type it. Tap **Connect**.
+   For an open network, **Connect** opens the confirmation.
 
-When Wi-Fi drops during an established connection on the mascot Home,
-**Wi-Fi disconnected** offers **Choose a network** to scan right away. Back
-from the network list returns to the message. Back again returns to Home.
-If Wi-Fi stays available and the PC stops responding, Cody shows
-**Connection lost**. Open Codex on the PC and tap **Try again** to reuse the
-saved pairing. The left arrow returns to Home while offline.
+The password field shows what you type and scrolls as needed. Use the arrow to
+switch between **a–m** and **n–z**. The keypad also has capitals, numbers,
+punctuation, spaces and a delete key. **Back** discards the password draft.
 
-On the password keypad, tap a letter once to enter it. The field shows each
-character as you type and scrolls to keep the newest characters visible.
-The alphabet has two pages, **a–m** and **n–z**. Use the page arrow to switch
-between them. You can also switch case, enter numbers, or open the symbols
-pages for punctuation and spaces. Use the delete key to correct the last
-character. **Connect** uses the password. **Back** discards the draft and
-returns to the network list.
+### Link your PC
 
-```mermaid
-flowchart LR
-    Origin["Tour or Connections"] -->|Link the PC while offline| Error["Connection failed"]
-    Error -->|Left arrow| Origin
-    Error -->|Try again while offline| WiFi["Set up Wi-Fi"]
-    WiFi -->|Left arrow| Error
-    WiFi -->|Network connected| PC["Continue connecting to Codex"]
-    Error -->|Try again after Wi-Fi returns| PC
-```
+1. Connect Cody and your PC to the same local network and open Codex.
+2. On Cody, open **Settings → Connections → Codex**.
+3. Use the on-screen code to [pair with the Codex plugin](../../cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody).
+   Wait for pairing confirmation before leaving the screen.
 
-On an app-download or Bluetooth setup QR, tap the left arrow or swipe right to go back. Leaving the Bluetooth pairing QR closes that pairing attempt. Tapping the code briefly shows status. In the tour, tap the project QR to reveal the forward arrow. In **About**, the project QR opens Cody’s GitHub repository on your phone.
+During first-time setup, **Connect Codex** starts pairing and **Not now** finishes the tour without pairing.
+If Cody is already connected, it goes straight to the last page. Tap **Continue** to open Home.
 
-Cody remembers the tour page once setup has been chosen. To see the tour again, open **Settings**, swipe to **Device & help** and choose **Replay tutorial**. **Back to settings** on the last page returns to **Device & help**.
+### Set up with your phone or replay the tour
+
+For phone setup, choose **Use Bluetooth**, select your phone type and scan the
+pairing code in the Espressif app. On setup QR pages, use the left arrow or swipe
+right to go back. Leaving the Bluetooth QR ends that attempt. Tapping the QR
+briefly shows status. In the tour, tap the project QR to reveal the forward arrow.
+In **About**, the project QR opens Cody’s GitHub repository on your phone.
+
+Cody remembers its place in the tour. To replay it, choose **Settings → Device
+& help → Replay tutorial**. **Back to settings** on the last page returns to
+**Device & help**.
 
 ## Read a notification or answer a question
 
-Press **BOOT** and open **Notifications**. Tap a row to read the message. Its title identifies the event and the line below identifies the chat or source when available. Swipe vertically or tap the text to read further.
+Press **BOOT**, open **Notifications** and tap a message. Its title names the event.
+The chat or source appears below when available. Swipe up or tap the text to
+read more.
 
 Back from a detail opened in the list returns to that list position. Back from
 **Notifications** returns to the screen that opened it, including the same
@@ -71,19 +77,33 @@ statistics page when you arrived from the dashboard.
 - **Informational messages.** Choose **Mark as read** when you are finished. Going back leaves the message unread. Take any requested PC approval on the computer.
 - **Questions.** Open the question, choose a reply and review the full answer. Tap **Send reply**, then wait for delivery confirmation. Going back before sending lets you choose a different answer.
 
-Cody can show local messages while your PC is offline. Press **BOOT** → **Codex** to open the hub, including when **Counter mode** is on. **Cody now** shows the followed chat and the current Codex activity. **View details** opens the turn, including the available command. Back returns to Cody now and then to the hub. Choose **Chats** to browse chats, **Active tools** for simultaneous calls, or **Notifications** for questions and updates. Saving a chat bookmarks it on Cody. Closing BOOT returns to the page you were viewing.
+Cody can show local messages while your PC is offline.
 
-In **Counters**, tap the right arrow or swipe to advance through the available pages. **Weekly limit reset** shows when your weekly allowance renews.
+## Codex and Counters
 
-Double-tap the center of a Counter page to pin it. The confirmation tells you
-how to unpin it with another double tap. Swipe stays on the pinned page.
-The arrows and the BOOT menu still let you open other pages. Opening
-**Counters** again brings you back to your pin.
+| To… | Open… |
+| --- | --- |
+| See the followed chat or what Codex is doing | **BOOT → Codex → Cody now**. Tap **View details** to read the command on several lines. Long commands also scroll below Cody. |
+| Browse or bookmark a chat | **Codex → Chats**. Save a chat to bookmark it on Cody. |
+| See tools running together | **Codex → Active tools**. |
+| Find questions or updates from Codex | **Codex → Notifications**. |
+| See the weekly reset, context or model | **BOOT → Counters**. Swipe or use the right arrow to browse. |
+| Check remaining credits and vouchers | **Codex → Statistics → Credits**, when available. |
 
-Under **Codex** → **Statistics**, **Credits** presents the remaining balance
-and any reported reset vouchers. The percentage and its light strip need an
-explicit reference total for that balance. Studio can supply a reference in
-a labeled synthetic case.
+**Codex** is available from BOOT in Counter mode. Back from turn details
+returns to **Cody now**, then to the Codex menu. Closing BOOT restores the page
+you were viewing.
+
+Double-tap the center of a Counter page to pin or unpin it. A pin holds the
+page during a swipe. Arrows and BOOT still open other pages. Choose
+**Counters** again to return to your pin.
+
+**Context** counts tokens in the followed chat. **Weekly limit** shows the
+allowance for your account. On **Model**, the Standard credit rate comes
+from the Codex pricing catalog.
+
+The percentage and light strip on **Credits** appear when a reference total
+is available. Studio can supply a reference in a labeled synthetic case.
 
 ## Dashboard and Options
 
@@ -115,7 +135,23 @@ current Home or Counter page stays in place.
 
 ## Recover a connection or restart
 
-When Cody shows Wi-Fi connected but the PC is missing, check that the paired PC is on the same network and its plugin is running. A saved PC can reconnect when it becomes available. Re-pair when you want to replace the association.
+| What Cody says | What to do |
+| --- | --- |
+| **Connection failed → Connect Wi-Fi first** | Tap **Try again** to open Wi-Fi setup. The left arrow returns to the previous choice. |
+| **Wi-Fi disconnected** on Home | Tap **Choose a network** to scan. Back from the list returns to the message. Back again returns to Home. |
+| **Connection lost** while Wi-Fi is still connected | Open Codex with the plugin running on the same network. Tap **Try again** to use the saved pairing. Back returns to Home while offline. |
+
+A saved PC can reconnect when it becomes available. Pair again to replace it.
+
+```mermaid
+flowchart LR
+    Origin["Tour or Connections"] -->|Link the PC while offline| Error["Connection failed"]
+    Error -->|Left arrow| Origin
+    Error -->|Try again while offline| WiFi["Set up Wi-Fi"]
+    WiFi -->|Left arrow| Error
+    WiFi -->|Network connected| PC["Continue connecting to Codex"]
+    Error -->|Try again after Wi-Fi returns| PC
+```
 
 **Restart device** keeps saved settings. **Factory reset** asks you to confirm before clearing Cody's saved setup and preferences. Forgetting a PC on Cody leaves the PC's own record in place.
 

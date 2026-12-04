@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -72,6 +73,65 @@ inline esp_err_t prepare_text(const CODY2D::MonoFont &font, const char *text, CO
     return prepare_text_with_fallback(font, text, bounds, color, line, maximum, nullptr, alignment);
 }
 
+enum class ButtonTone : uint8_t { Primary, Secondary, Positive, Attention, Destructive };
+
+struct ButtonMaterial {
+    uint16_t top;
+    uint16_t bottom;
+    uint16_t lip;
+    uint16_t border;
+};
+
+inline constexpr uint8_t kRaisedButtonLipHeight = 4;
+inline constexpr uint16_t kRaisedButtonCornerRadius = 12;
+
+// tone: Semantic action role. The keyboard and other action views use the same faces.
+constexpr ButtonMaterial raised_button_material(ButtonTone tone)
+{
+    switch (tone) {
+    case ButtonTone::Secondary:
+        return {Theme::keyboard_nav_top, Theme::keyboard_nav_bottom,
+            Theme::keyboard_nav_lip, Theme::keyboard_nav_border};
+    case ButtonTone::Positive:
+        return {Theme::keyboard_connect_top, Theme::keyboard_connect_bottom,
+            Theme::keyboard_connect_lip, Theme::keyboard_connect_border};
+    case ButtonTone::Attention:
+        return {Theme::keyboard_peach_top, Theme::keyboard_peach_bottom,
+            Theme::keyboard_peach_lip, Theme::keyboard_peach_border};
+    case ButtonTone::Destructive:
+        return {Theme::chrome_status_missing, Theme::chrome_status_fault,
+            Theme::controls_destructive_border, Theme::accent_error_icon};
+    case ButtonTone::Primary:
+        break;
+    }
+    return {Theme::keyboard_key_top, Theme::keyboard_key_bottom,
+        Theme::keyboard_key_lip, Theme::keyboard_key_border};
+}
+
+// Every raised face is light, with the same high-contrast dark ink.
+constexpr uint16_t raised_button_ink(ButtonTone)
+{
+    return Theme::keyboard_ink;
+}
+
+// control: Caller-owned action with bounds, caption and icon placement already prepared.
+// tone: Independent of the action identifier, rendering size and touch bounds.
+inline void style_raised_button(CODY2D::CapsuleControl &control, ButtonTone tone)
+{
+    const auto colors = raised_button_material(tone);
+    control.top_color = colors.top;
+    control.bottom_color = colors.bottom;
+    control.border_color = colors.border;
+    control.lip_color = colors.lip;
+    control.lip_height = control.bounds.height > 2U ?
+        static_cast<uint8_t>(std::min<uint16_t>(kRaisedButtonLipHeight, control.bounds.height - 2U)) : 0;
+    if (control.corner_radius == 0) {
+        control.corner_radius = std::min<uint16_t>(kRaisedButtonCornerRadius, control.bounds.height / 2U);
+    }
+    control.caption.color = raised_button_ink(tone);
+    control.icon_color = raised_button_ink(tone);
+}
+
 // Existing content-view gradients; these are distinct from the setup palette roles.
 struct ControlColors { uint16_t top; uint16_t bottom; uint16_t border; };
 inline constexpr ControlColors kContentPrimary{Theme::controls_content_primary_top,
@@ -125,7 +185,7 @@ inline esp_err_t draw_action_icon(const CODY2D::CapsuleControl &control, CODY2D:
         control.enabled ? control.icon_color : Palette::muted, strip, first_row, first_column);
 }
 
-// control: Prepared caption, optional existing icon and unchanged interaction geometry.
+// control: Prepared face, optional existing icon and unchanged interaction geometry.
 // strip: Borrowed RGB565 tile.
 // first_row: Logical tile y origin.
 // first_column: Logical tile x origin.
@@ -134,6 +194,12 @@ inline esp_err_t draw_action_icon(const CODY2D::CapsuleControl &control, CODY2D:
 inline esp_err_t draw_text_action(const CODY2D::CapsuleControl &control, CODY2D::Surface strip,
     uint16_t first_row, uint16_t first_column, uint16_t icon_size = 24)
 {
+    if (control.lip_height != 0) {
+        auto face = control;
+        face.icon = CODY2D::ActionIcon::None;
+        const auto error = CODY2D::draw_capsule_rows(face, strip, first_row, first_column);
+        return error == ESP_OK ? draw_action_icon(control, strip, first_row, first_column, icon_size) : error;
+    }
     const auto error = draw_action_icon(control, strip, first_row, first_column, icon_size);
     if (error != ESP_OK || !control.caption.valid) return error;
     return CODY2D::draw_text_rows(control.caption, control.caption.text.length, strip, first_row, first_column);

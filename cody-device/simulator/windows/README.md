@@ -4,27 +4,38 @@
 
 # Cody desktop simulator
 
-The simulator shows completed frames from the C++ code that draws Cody's circular display. Python handles the desktop window, input and capture. A simulated Wi-Fi network, battery or clock lets you try the interface without a device.
+The simulator runs Cody's native C++ display code. Use the mouse as a finger.
+The window can provide simulated Wi-Fi, battery and clock readings for practice.
 
 ## Use the simulator
 
-From the repository root, run the following in PowerShell 7.
+Open the simulator from the repository root in PowerShell 7.
 
-| Task | Command |
-| --- | --- |
-| Open the firmware UI and use the mouse as a finger | `./scripts/device.ps1 simulator` |
-| Save the visible native frame in the live window | Press **F12** |
-| Inspect the Display settings screen | `./scripts/device.ps1 simulator -StudioCase P04` |
-| Save that frame without opening a window | `./scripts/device.ps1 simulator -StudioCase P04 -StudioCapture` |
+```powershell
+./scripts/device.ps1 simulator
+```
 
-The live command prepares the runtime before opening. Studio checks that its runtime matches the source. Prepare it before using Studio for the first time or after a source change, then capture a screen.
+The command prepares the runtime before opening. Press **b** for BOOT or
+**F12** to save the visible screen. For other inputs and controls, see the
+[live simulator guide](native.md).
+
+## Open a particular screen in Studio
+
+Prepare the native runtime the first time you use Studio and after changing
+the source. The second command saves the Display settings screen.
 
 ```powershell
 ./scripts/device.ps1 generate -Generator cody-simulator-graphics -ToolArguments '--device-runtime'
 ./scripts/device.ps1 simulator -StudioCase P04 -StudioCapture
 ```
 
-In the live window, press **b** for a short BOOT press. Use `-DeviceScenario` with the live command for a different set of inputs. Studio accepts its own `-StudioScenario` files and saves its native pixels and capture identity under `artifacts/simulator/studio/`. A direct capture of a destination and reaching it by touch are separate checks. [Live controls](native.md) · [Studio cases and captures](studio.md) · [Scenario formats](architecture.md#scenario-formats)
+Omit `-StudioCapture` to open the Studio window. Catalog captures go under
+`artifacts/simulator/studio/`. Use `-DeviceScenario` for a live device scenario
+and `-StudioScenario` for a Studio case.
+
+For real account and chat data, use [Live Codex in Studio](studio.md#live-codex-on-windows).
+To verify how you reach a screen, follow its controls in the live simulator or
+use a [route replay](studio.md#replay-and-time-contracts).
 
 ## Host requirements
 

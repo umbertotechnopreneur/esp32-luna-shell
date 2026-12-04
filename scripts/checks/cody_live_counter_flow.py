@@ -27,8 +27,9 @@ class LiveCounters(ctypes.Structure):
 # heading: Read the fixed title region of a captured frame.
 # tap: Dispatch one native touch.
 # swipe: Dispatch one native swipe between logical coordinates.
+# not_now: Current logical coordinates of the first-run Codex choice's Not now action.
 # Raises if the selected real chat, native route or return state cannot be verified.
-def exercise_live_counters(device, directory, navigate, capture, heading, tap, swipe):
+def exercise_live_counters(device, directory, navigate, capture, heading, tap, swipe, not_now):
     thread = os.environ.get("CODEX_THREAD_ID")
     if not thread:
         raise RuntimeError("Run from the Codex chat whose real observations should be tested")
@@ -92,7 +93,7 @@ def exercise_live_counters(device, directory, navigate, capture, heading, tap, s
         time.sleep(0.55)
 
     try:
-        navigate((316, 311), "make-it-yours")
+        navigate(not_now, "make-it-yours")
         navigate((233, 407), "companion-idle")
         online = read_live()
         credit = read_credits()

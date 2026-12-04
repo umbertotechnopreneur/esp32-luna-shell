@@ -12,21 +12,16 @@ or bedside table to see when a turn is ready, answer a question sent to Cody,
 and check usage without picking up a phone. The device talks to the Codex plugin
 on the same local Wi-Fi network.
 
-The VibeWare floppy animation hands off to the Muse character. Tap the
-character for a playful reaction. Press **BOOT** once to open the quick menu.
-Choose **Settings**, then **Connections**, to set up Wi-Fi or link your PC.
+## Start here
 
-- **Codex at a glance.** The dashboard distinguishes a connected app, a linked
-  PC and a search for a saved PC. Questions and ready replies from your PC can
-  wake the display from connected standby and play a cue when sounds are enabled.
-- **Account and device screens.** Browse reset, limits, usage, credits, context
-  and About. A five-pixel perimeter shows the current weekly allowance on the statistics
-  screens when a valid sample is available. Choose **About** in the quick menu to
-  see CPU and memory, build details, VibeWare and a QR for this GitHub repository.
-- **Physical controls.** Press **PWR** to put Cody to sleep or wake it. Swipe down
-  from the top of an ordinary page to return Home. Hold **BOOT** for two seconds
-  to open Settings on the standard build or to request voice input on builds
-  that include it.
+- [Use Cody](docs/cody/navigation.md) to find controls, read notifications and check usage.
+- [Connect Cody to Codex](cody-desktop/plugins/cody-codex-plugin/README.md#get-started) to set up the PC plugin and pair Cody.
+- [Try the simulator](cody-device/simulator/windows/README.md) to explore Cody's screens on your computer.
+- [Build or contribute](docs/README.md#develop-cody-or-luna-shell) to find the source and build guides.
+
+Press **BOOT** once to open the menu. Choose **Settings → Connections** for
+Wi-Fi or PC pairing. Press **PWR** to sleep or wake Cody. Tap Muse for a
+reaction when it appears.
 
 **Luna Shell** is the other interface in this repository. It uses Espressif's
 ESP-Brookesia and shares the same hardware layer.
@@ -67,30 +62,20 @@ differ. The **1.43C** has a hardware reference only. [Board comparison](docs/bsp
 Standby, wake and battery behavior are described in the
 [power guide](docs/bsp/services/power-management.md).
 
-## Pick a door
-
-- [Use Cody](docs/cody/navigation.md) for setup, everyday controls and replies.
-- [Connect the PC plugin](cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody) or
-  [install the plugin on Linux](cody-desktop/plugins/cody-codex-plugin/README.md#install-on-linux).
-- **Build something:** [Cody's native 2D interface](docs/cody/README.md),
-  [Luna's Brookesia interface](docs/luna-shell/README.md), or the [shared hardware layer](docs/bsp/README.md).
-- **Find the details:** [documentation](docs/README.md),
-  [device console](scripts/README.md), and [open work](TODO.md).
-
-Development uses **ESP-IDF 6.0.2** and, for Luna, **ESP-Brookesia 0.8** with LVGL.
-Cody uses its own native 2D renderer. `scripts/device.ps1` is the command-line
-entry point; [AGENTS.md](AGENTS.md) has the working agreements.
-
 ## Checkout layout
 
 - [cody-device/](cody-device/) contains the ESP32 firmware, hardware references, assets and host simulator.
 - [cody-desktop/](cody-desktop/) contains the Cody Codex plugin.
 - [docs/](docs/README.md) contains user guides, engineering references and the screen catalog.
-- [scripts/](scripts/README.md) contains the device console and development tools; run device operations through `scripts/device.ps1` from the repository root.
+- [scripts/](scripts/README.md) contains the device console. Run `scripts/device.ps1` from the repository root.
 - `artifacts/` holds generated local output.
 - `.agents/` contains repository agent plugin configuration, and `.github/` contains GitHub rulesets.
 
 Cody Cloud is a separate private Git checkout, kept beside this repository as `cody-cloud`.
+
+Development uses **ESP-IDF 6.0.2**. Cody uses a native 2D renderer. Luna uses
+**ESP-Brookesia 0.8** with LVGL. See the [working agreements](AGENTS.md) for
+development and device access.
 
 ## The small print, kept small
 

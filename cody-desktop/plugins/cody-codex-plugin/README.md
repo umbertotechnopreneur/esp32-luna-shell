@@ -6,10 +6,23 @@
 
 # CCP - Cody's Codex Plugin
 
-**CCP** connects Cody to Codex over the local LAN. The Windows/Linux Python service
-uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
-for authenticated vNext state synchronization. Pairing requires local Wi-Fi
-and IP connectivity.
+**CCP** connects Cody and Codex on the same local network. It gives Cody access
+to Codex activity, questions and account information when available.
+
+## Get started
+
+1. [Install the plugin and review its hooks](#install-and-review-hooks).
+   For Linux prerequisites and setup, see [Install on Linux](#install-on-linux).
+2. [Pair Cody](#pair-or-retain-cody) using the code on its screen.
+3. Send a message in the Codex chat you want Cody to follow. If activity stays
+   unavailable, see [Follow authentic activity](#follow-authentic-activity).
+
+To view the plugin's data on your PC, open [Live Codex in Studio](../../../cody-device/simulator/windows/studio.md#live-codex-on-windows).
+
+## How the connection works
+
+The Windows and Linux service uses local MCP for Codex, CCP1 for pairing and
+companion services, and CCP2 for authenticated state synchronization.
 
 CCP **0.7.2** includes the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
@@ -81,7 +94,10 @@ Without Codex, the device keeps its local companion mode. Name and clock
 operations use the authenticated acknowledgement flow. An applied ACK confirms
 that the device handled the setting.
 
-Cody Studio can observe the current plugin with the authenticated, read-only `studio/telemetry` operation. It reuses the per-user control service at `127.0.0.1:42119`. Run `.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase W04` from the repository root. For a specific chat on this PC, Studio also offers the explicit Session source. See the [native simulator guide](../../../cody-device/simulator/windows/studio.md#live-codex-on-windows).
+Cody Studio observes the plugin through the authenticated, read-only
+`studio/telemetry` operation on the per-user control service at
+`127.0.0.1:42119`. The [simulator guide](../../../cody-device/simulator/windows/studio.md#live-codex-on-windows)
+explains how to choose the source and capture live screens.
 
 Windows retains per-user DPAPI. Linux uses `secret-tool` and an unlocked Secret
 Service, with private state under `$XDG_STATE_HOME/cody-companion` or
@@ -393,8 +409,8 @@ For physical LAN use, allow Python private UDP traffic on ports 42117 and 42118.
 
 ## Pair or retain Cody
 
-On Cody, open **Settings > Connections > Codex**. For a first association, give Codex the
-code visible on screen 12. Discovery requires exactly one cryptographically
+On Cody, open **Settings → Connections → Codex**. To pair for the first time,
+give Codex the six-character code shown on Cody. Discovery requires exactly one cryptographically
 matching offer. Saved state alone is not completed pairing or current presence.
 
 For an existing association, **Keep pairing** resumes the link without a new

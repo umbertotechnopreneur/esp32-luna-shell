@@ -6,55 +6,27 @@
 
 # Controlled Cody Studio
 
-The controlled Studio runner opens catalog destinations directly with isolated
-synthetic inputs. The phase C pilot contains S01 Branding, S02 Birth, S17 Guide:
-Buttons, P01 Settings, P04 Display, P12 Quiet hours editor, W02 Weekly limit reset,
-W04 Codex limits, S15 Provisioning error and C04 Tool activity. Nine cases use the
-full native runtime; C04 uses the production C++ browser presenter with a typed,
-synthetic query owner. It does not establish domain transport/reducer acceptance.
-Current validation evidence belongs in [done.md](../../../done.md);
-remaining acceptance gates belong in [TODO.md](../../../TODO.md).
-The approved Studio mockup defines
-the host hierarchy and expanders; it does not replace device captions, icons,
-settings or renderer geometry.
+Studio opens a catalog screen with repeatable simulated inputs. Use it to
+inspect a screen, save a capture or compare a change with a baseline. Use
+[Live Codex](#live-codex-on-windows) for real Codex data.
 
-Use the public console for runtime preparation, captures and checks. [Repository working agreements](../../../AGENTS.md)
+## Open or capture a screen
+
+From PowerShell 7 at the repository root, prepare the native runtime after a
+source change, then open a case. `P04` opens Display settings. `S15` opens the
+provisioning error case. Use `-StudioCapture` for a file instead of a window.
 
 ```powershell
-pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio
-pwsh -NoProfile -File ./scripts/device.ps1 generate -Generator cody-simulator-graphics -ToolArguments '--device-runtime'
-pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio -ToolArguments '--native'
-pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio -ToolArguments '--pilot'
-pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio -ToolArguments '--phase-e'
-pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio -ToolArguments '--host-audio'
-pwsh -NoProfile -Command '& ./scripts/device.ps1 check -Check cody-studio -ToolArguments @("--coverage","--statistics","--audio-cues")'
-pwsh -NoProfile -File ./scripts/device.ps1 simulator -StudioCase P04
-pwsh -NoProfile -File ./scripts/device.ps1 simulator -StudioCase S15
+./scripts/device.ps1 generate -Generator cody-simulator-graphics -ToolArguments '--device-runtime'
+./scripts/device.ps1 simulator -StudioCase P04
+./scripts/device.ps1 simulator -StudioCase P04 -StudioCapture
 ```
 
-On a headless Linux host, exercise the real Tk/native window with retained
-screenshots and isolated settings/preferences:
-
-```bash
-xvfb-run -a -s '-screen 0 1920x1200x24' pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio -ToolArguments '--ui'
-xvfb-run -a -s '-screen 0 1920x1200x24' pwsh -NoProfile -Command '& ./scripts/device.ps1 check -Check cody-studio -ToolArguments @("--ui","--atlas-ui","--audio-cues-ui","--statistics-ui")'
-```
-
-This suite checks direct preparation of all ten cases, editing at input bounds
-and replay back to the same pixels, scenario save/load, baseline preservation,
-capture history synchronization, notes, keyboard focus, expander
-restoration, visible status/Atlas controls and proportional layout at 1440x960
-and 720x540. It checks evidence filters, saved baseline restoration and missing
-baseline recovery, plus explicit compatibility and per-capture reviews.
-Collapsed lower sections share a compact row on small windows.
-Screenshots are host UI evidence and never substitute for device photographs.
-
-`-StudioCase`, `-StudioScenario` and `-StudioCapture` explicitly select the
-native controlled runner and reject legacy preview flags, including `-Screen`,
-`-AtMs` and `-OutputPath`. This route does not implicitly rebuild a stale
-runtime. Rebuilt libraries require a new process; provenance is checked again
-before preparation and capture. The ordinary live window's Simulator menu also
-opens a separate controlled Studio session using the same internal entry point.
+`-StudioCase`, `-StudioScenario` and `-StudioCapture` select the native
+runner. Legacy options such as `-Screen`, `-AtMs` and `-OutputPath` belong to
+the [preview tool](preview.md). After a rebuild, reopen Studio to load the new
+library. You can also open a separate Studio session from the live window's
+**Simulator** menu.
 
 The window provides catalog search/availability filters, synthetic battery,
 network, civil clock, settings and case-specific page/service inputs, scenario
@@ -93,40 +65,57 @@ other declared paths remain source analysis.
 
 ## Live Codex on Windows
 
-Studio keeps account observations and selected-chat observations separate.
-Account totals describe the signed-in account. Context usage and the current
-action describe the selected chat.
-
-Open the live window from the repository root. Its page picker covers weekly reset (W02), account limits (W04), the selected chat's context (W03), daily account tokens (W05), current action (C07), active tools (C05) and Cody now (C08).
-
-Run `./scripts/device.ps1 check -Check cody-quota-expiry` for native captures of
-the final weekly flip, independent short and weekly expiry, and explicit
-renewed limits with controlled account samples.
+The live picker shows account limits, the weekly reset and today's tokens,
+alongside the selected chat's Context, command, active tools and Cody now.
+Open the **Combined** view from the Codex chat you want to inspect.
 
 ```powershell
-.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Combined -StudioCase W04
-.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Combined -StudioCase All -StudioCapture
-.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase C07
-.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase C08
-.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Session -LiveCodexThread $threadId -StudioCase W03
-.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Session -StudioCase All -StudioCapture
+./scripts/device.ps1 simulator -LiveCodex -LiveCodexSource Combined -StudioCase W03
 ```
 
-**Plugin** reads the running Cody plugin's authenticated local `studio/telemetry` service. Use C07 and C05 in this mode to verify activity from real installed hooks. Open a local chat that loads the plugin. If Codex marks a hook **modified**, review its definition in the native `/hooks` menu and authorize it there. Send a prompt in the chat so the plugin has activity to follow. The window reports when the plugin connection is unavailable. [Install and review hooks](../../../cody-desktop/plugins/cody-codex-plugin/README.md#install-and-review-hooks)
+| Source | What you see |
+| --- | --- |
+| **Combined** | Plugin connection, Context and activity from your selected chat, and current account limits and daily tokens. Studio asks the signed-in Codex account for missing account figures at most once a minute. |
+| **Plugin** | What the running plugin reports. Choose **C07** for the command, **C05** for active tools or **C08** for Cody now. |
+| **Session** | Measurements from the selected chat's local journal. Use `-LiveCodexThread $threadId` with Session or Combined to choose a chat explicitly. |
 
-**Cody now** reacts to current hook activity and compaction. After compaction,
-the context counters wait for the next measurement. The synthetic
-`cody-codex-replay` check passes an explicit image count and small preview
-frames to the native presenter. Live Studio does not receive the desktop
-client's grouped image results or previews.
+For Plugin mode, [review the CCP hooks](../../../cody-desktop/plugins/cody-codex-plugin/README.md#install-and-review-hooks)
+in Codex and send a message in the chat you want Cody to follow. Review any
+hook Codex marks **modified** in its `/hooks` menu.
 
-**Session** reads the selected chat's local journal. Set `$threadId` to the chat UUID or launch from a Codex chat to use its inherited `CODEX_THREAD_ID`. The journal can provide context, activity, active tools and reported limit windows. Remaining context needs fresh usage and a known chat limit. Activity can show the executable and recognized verb for an active shell call, including the relative `device.ps1 build` command with public build options. Desktop tool scripts with dynamic or multiple calls show their tool name.
+Context needs a fresh measurement and a known context limit. After compaction,
+Combined waits for a new measurement from the matching chat and turn. Chat
+activity and Context expire after 120 seconds. Limits expire after 90 seconds
+or at reset, whichever comes first. Today's tokens expire after 90 seconds
+or at midnight UTC. A reported zero stays visible while current.
 
-**Combined** shows the plugin connection and reads context, title, action and tools from the selected chat's local journal. After a plugin completion event for compaction in the same chat and turn, it waits for a newer context measurement from that journal. For weekly limits, short limits and today's UTC token total, it uses the open plugin's current data where available. For each missing group it reads the signed-in Codex account through the official app-server, with plugins and MCP disabled, at most once per minute. The window and manifest identify each account group's source and age, including when the plugin disconnects.
+The window and capture manifest show the source and age of account figures.
+Recognized shell actions can show their command and public arguments. Dynamic
+or multi-command scripts show the tool name. Desktop image previews are
+available in the labeled `cody-codex-replay` fixture.
 
-Studio advances the age of each observation while a source refresh is pending. Action, active tools and context usage each need an observed age under 120 seconds. Weekly and short limits expire after 90 seconds or at their own reset time, whichever comes first. Today's total expires after 90 seconds or at midnight UTC. Missing or expired figures show as unavailable, and a current zero remains visible.
+Press **F12** to save the visible frame. To save all seven live picker pages
+from one observation, use `-StudioCase All -StudioCapture`. The PNGs and
+their freshness manifest go under `artifacts/simulator/studio/live-codex/`.
+The capture succeeds when at least one selected page has current data.
 
-Press **F12** to save the current native frame after its freshness check. Each capture writes 466 × 466 PNGs and a manifest beneath `artifacts/simulator/studio/live-codex/`. The manifest records whether each requested page has current data. **All** captures the seven pages from one observation and the command succeeds when at least one requested page has current data. The normal Studio catalog uses labeled, repeatable synthetic scenarios.
+### Check Credits and pinned Context
+
+Run the live Counter check from a Codex chat with the plugin connected.
+
+```powershell
+./scripts/device.ps1 check -Check cody-connection-navigation -ToolArguments '--live-counters'
+```
+
+This check uses the native controls to browse Weekly limit reset, Context and
+Model. It opens Credits from **Codex → Statistics** when Codex reports a balance
+or vouchers. The simulator disconnects and reconnects its own feed while Context
+stays pinned. The plugin stays running. The evidence folder includes frames
+before, during and after the interruption, plus a receipt identifying the
+plugin link and the selected chat's journal as separate sources.
+
+For a repeatable countdown and quota expiry without a live account, use
+`./scripts/device.ps1 check -Check cody-quota-expiry`.
 
 ## Animation and audio
 
@@ -201,7 +190,7 @@ viewport and any source layout limitations; acquisition alone is not approval.
 To watch Cody greet a paired PC, use `./scripts/device.ps1 generate -Generator cody-pc-connection-replay` with a current native build. The replay starts on **Waiting for PC** with Wi-Fi connected. It supplies a simulated PC confirmation to the same running session and saves the frames through the return to the normal screen. The PNG files and their capture times are under `artifacts/simulator/pc-connection-replay/`.
 
 Open **Preferences** (P01), **Device & help** (P02) and **Extras** (P03) to inspect
-their centered headings and settings rows. **Notifications** (N01) keeps Cody's portrait.
+their centered headings and settings rows. **Notifications** (N01) also has a centered heading.
 Its `populated` scenario supplies PC notices to the native list.
 The `empty` scenario confirms both sources are empty and puts Cody in the
 center. The default scenario shows what happens when inbox data is unavailable.
@@ -340,6 +329,30 @@ is claimed.
 
 ## Verification scope
 
+Run checks from the repository root. The [working agreements](../../../AGENTS.md)
+cover authorization. See [done.md](../../../done.md) for recorded evidence and
+[TODO.md](../../../TODO.md) for open checks.
+
+```powershell
+./scripts/device.ps1 check -Check cody-studio
+./scripts/device.ps1 check -Check cody-studio -ToolArguments '--native'
+./scripts/device.ps1 check -Check cody-studio -ToolArguments '--pilot'
+./scripts/device.ps1 check -Check cody-studio -ToolArguments '--phase-e'
+./scripts/device.ps1 check -Check cody-studio -ToolArguments '--host-audio'
+./scripts/device.ps1 check -Check cody-studio -ToolArguments @('--coverage','--statistics','--audio-cues')
+```
+
+Xvfb provides a display for the Tk window on a headless Linux host.
+
+```bash
+xvfb-run -a -s '-screen 0 1920x1200x24' pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio -ToolArguments '--ui'
+xvfb-run -a -s '-screen 0 1920x1200x24' pwsh -NoProfile -Command '& ./scripts/device.ps1 check -Check cody-studio -ToolArguments @("--ui","--atlas-ui","--audio-cues-ui","--statistics-ui")'
+```
+
+The window checks cover input bounds, scenario save and load, baseline
+preservation and recovery, capture history, notes, focus, filters and resizing.
+They verify Studio on the host. Use the device to assess physical behavior.
+
 The default suite checks contracts without loading the native library. Its
 `--native` extension runs two fresh processes/settings stores and compares
 exact RGB pixels plus same-frame identity; it does not establish device parity.
@@ -347,9 +360,10 @@ The `--pilot` extension captures every pilot case twice in fresh processes,
 compares exact pixels/receipts, and exercises forward/reverse case order plus
 error/recovery and changed C04 scopes in a shared native session. It rejects
 invalid inputs and stale build provenance, preserves baseline bytes and writes
-a labelled contact sheet only when every case succeeds. Declared routes are
-not thereby reproduced. C04's ordinary user-facing entry remains unconfirmed;
-S15 scripts a transient provisioning failure without sending a real request.
+a labelled contact sheet only when every case succeeds. The pilot covers S01,
+S02, S17, P01, P04, P12, W02, W04, S15 and C04. Nine use the full runtime.
+C04 uses a native presenter with a synthetic query, and S15 uses a simulated
+provisioning error. Use route replay to check navigation separately.
 The `--audio-cues` extension checks all 41 authored cues through native PCM,
 including Sounds, quiet hours, volume and cancellation. `--audio-cues-ui`
 exercises the real Tk audition controls in a fresh native process and verifies

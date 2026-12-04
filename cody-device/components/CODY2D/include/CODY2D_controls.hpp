@@ -39,6 +39,8 @@ struct CapsuleControl {
     ActionIcon icon = ActionIcon::None;
     Point icon_center{};
     uint16_t icon_color = 0xFFFF;
+    uint16_t lip_color = 0;
+    uint8_t lip_height = 0; // Zero keeps a flat face. The lip stays in the full touch bounds.
 };
 
 // control: Immutable logical bounds, palette role and optional prepared caption.
