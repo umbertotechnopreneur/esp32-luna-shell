@@ -1,6 +1,6 @@
 {
   "name": "cody-codex-plugin",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "Connect Cody over the local network and inspect work across Codex chats. Cody Studio is always SIMULATED.",
   "author": {
     "name": "Umberto Giacobbi"

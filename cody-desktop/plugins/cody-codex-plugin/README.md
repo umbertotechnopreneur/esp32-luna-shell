@@ -11,7 +11,7 @@ uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
 for authenticated vNext state synchronization. Pairing requires local Wi-Fi
 and IP connectivity.
 
-CCP **0.7.4** includes voice conversations and the local Studio telemetry reader and handles native tool records
+CCP **0.7.5** includes voice conversations and the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
 so a newly installed client can read the broker owned by an already open Codex chat.
 The installed plugin owns the local connection between Codex and Cody.
@@ -28,7 +28,10 @@ The packaged stdio entrypoint uses `cwd: "."` and `./mcp/ccp_server.py`.
 The native manager resolves that working directory to the installed plugin root;
 hook-only environment variables must not be left literally in the MCP launch
 directory or arguments. A real MCP transport renews its own ten-second lease.
-Without it, a broker started by a hook exits after 60 seconds without another
+On Windows the shared runtime launches without a terminal. When the selected
+Python has a sibling `pythonw.exe`, the plugin uses it so the Windows virtual
+environment launcher and the interpreter both stay windowless.
+Without a lease, a broker started by a hook exits after 60 seconds without another
 hook; a running Codex window alone is not that transport. Inspect the native
 resolved MCP configuration and startup result when diagnosing idle disconnects.
 

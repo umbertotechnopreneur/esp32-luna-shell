@@ -1142,6 +1142,31 @@ class ChatActivityTests(unittest.TestCase):
             reservation.bind.assert_called_once_with(("127.0.0.1", runtime.CONTROL_PORT))
             factory.return_value.__exit__.assert_called_once()
 
+    # No parameters. Exercise the normal, already-windowless and console-only interpreter selections.
+    # Raises AssertionError if launch can use incompatible flags or chooses an executable outside its environment.
+    @unittest.skipUnless(sys.platform == "win32", "Windows launch flags")
+    def test_windows_shared_runtime_has_no_console(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            owner = Path(directory)
+            interpreter = owner / "python.exe"
+            interpreter.touch()
+            windowless = interpreter.with_name("pythonw.exe")
+            script = owner / "ccp_server.py"
+            with patch.object(windows, "runtime_directory", return_value=owner), \
+                    patch.object(windows, "broker_python", return_value=str(interpreter)) as select, \
+                    patch.object(windows.subprocess, "Popen") as launch, \
+                    patch.dict(windows.os.environ, {"OPENAI_API_KEY": "synthetic-only"}):
+                windows.launch_runtime(script)
+                self.assertEqual(launch.call_args.args[0], [str(interpreter), "-B", str(script), "--broker"])
+                self.assertEqual(launch.call_args.kwargs["creationflags"], windows.subprocess.CREATE_NO_WINDOW)
+                self.assertIs(launch.call_args.kwargs["stdout"], launch.call_args.kwargs["stderr"])
+                windowless.touch()
+                windows.launch_runtime(script)
+                self.assertEqual(launch.call_args.args[0][0], str(windowless))
+                select.return_value = str(windowless)
+                windows.launch_runtime(script)
+                self.assertEqual(launch.call_args.args[0][0], str(windowless))
+
     # No parameters. Windows reads an existing per-user key only when its host omitted the variable.
     # Raises AssertionError if a launch persists the credential, overrides it, or puts it in argv.
     @unittest.skipUnless(sys.platform == "win32", "Windows user environment")

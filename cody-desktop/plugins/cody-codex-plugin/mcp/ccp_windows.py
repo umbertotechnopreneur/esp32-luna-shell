@@ -269,7 +269,13 @@ def launch_runtime(server_script: Path) -> None:
     with (log_directory / "runtime.log").open("ab", buffering=0) as output:
         options: dict[str, Any] = {}
         if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+            python = Path(interpreter)
+            windowless = python.with_name("pythonw.exe")
+            # A Windows venv redirects to the base interpreter. Choose the GUI
+            # launcher so neither the redirector nor its child creates a console.
+            if python.name.lower() == "python.exe" and windowless.is_file():
+                interpreter = str(windowless)
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
             if "OPENAI_API_KEY" not in os.environ:
                 api_key = windows_user_variable("OPENAI_API_KEY")
                 if api_key:
