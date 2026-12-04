@@ -23,6 +23,9 @@ from enum import Enum
 import re
 from typing import Any
 
+from ccp_studio_command import (COMMAND_LABELS, SHELL_TOOLS, is_public_cody_build_line,
+                                shell_command_label, tool_script_command_label)
+
 
 class HookEvent(str, Enum):
     SESSION_START = "SessionStart"
@@ -75,6 +78,7 @@ class CodexHook:
     session_source: str
     stop_hook_active: bool | None
     question_request_id: str = ""
+    command_label: str = ""
 
 
 # value: Caller-supplied stable identity, never a storage index or display name.
@@ -135,6 +139,16 @@ def hook_metadata(payload: Any) -> dict[str, Any]:
     if event in {HookEvent.SESSION_START, HookEvent.SESSION_END}:
         fields = tuple(field for field in fields if field != "turn_id")
     metadata = {field: payload[field] for field in fields if field in payload}
+    if event is HookEvent.TOOL_START:
+        tool = payload.get("tool_name")
+        tool_input = payload.get("tool_input")
+        if tool == "functions.exec":
+            script = tool_input.get("code") if isinstance(tool_input, dict) else tool_input
+            label = tool_script_command_label(script, show_cody_build_line=True)
+        else:
+            label = shell_command_label(tool, tool_input, show_cody_build_line=True)
+        if label:
+            metadata["command_label"] = label
     if event is HookEvent.TOOL_END and payload.get("tool_name") == QUESTION_TOOL_NAME:
         # Forward only the broker-generated request identity. Prompt, choices,
         # capability and every other part of the tool result stay local.
@@ -217,6 +231,17 @@ def decode_hook(payload: dict[str, Any], now_ns: int) -> CodexHook:
             raise ValueError("Question request identity requires a successful Cody question tool completion")
         question_request_id = candidate
 
+    command_label = ""
+    if "command_label" in payload:
+        label = payload["command_label"]
+        if (event is not HookEvent.TOOL_START or
+                (tool_name not in SHELL_TOOLS and tool_name != "functions.exec") or
+                not isinstance(label, str) or
+                (label not in COMMAND_LABELS and not is_public_cody_build_line(label))):
+            raise ValueError("Command label requires an active shell invocation and an approved display form")
+        command_label = label
+        kind = ToolKind.COMMAND
+
     return CodexHook(event, session_id, cwd, branch, emitted_ns, turn_id, model,
                      locator, trigger, tool_id, tool_name, kind,
-                     session_source, stop_hook_active, question_request_id)
+                     session_source, stop_hook_active, question_request_id, command_label)

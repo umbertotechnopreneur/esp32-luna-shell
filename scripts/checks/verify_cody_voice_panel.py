@@ -1,5 +1,6 @@
 """Exercise Cody Voice with Tk and a synthetic local broker, without models or hardware."""
 
+import base64
 from pathlib import Path
 import os
 import sys
@@ -24,6 +25,7 @@ class PanelContract(unittest.TestCase):
     def test_review_and_toggle(self):
         window = tk.Tk()
         window.withdraw()
+        window.attributes("-alpha", 0.0)
         client = Mock()
         setting = {"enabled": {"note": True, "ask": False, "live": False}, "audio_available": True,
                    "audio_error": None, "connected": 1, "paired": 1, "api_key_available": True,
@@ -34,7 +36,8 @@ class PanelContract(unittest.TestCase):
         action = {"text": "Check the mixer", "evidence": "Check the mixer", "owner": None, "due": None}
         note = {"note_id": identity, "title": "Mixer", "status": "review", "revision": 2, "created_at": 0,
                 "transcript": "Check the mixer", "original_transcript": "Check the mixer", "processing": False,
-                "draft": {"title": "Mixer", "summary": "Mixer task", "actions": [action]}, "error": None}
+                "draft": {"title": "Mixer", "summary": "Mixer task", "actions": [action]},
+                "recorded_audio": True, "error": None}
         listing = {"notes": [note], "next_before": None, "worker_error": None}
         client.note.side_effect = lambda name, arguments: listing if name == "list" else note
         panel = ui.VoicePanel(window, client)
@@ -45,11 +48,52 @@ class PanelContract(unittest.TestCase):
             panel.tree.selection_set(identity)
             self.drain(window, panel)
             self.assertEqual(panel.title.get(), "Mixer")
+            window.geometry("770x560")
+            window.deiconify()
+            window.update()
+            for button in (panel.approve, panel.discard, panel.regenerate, panel.retry, panel.listen, panel.older):
+                self.assertEqual(button.winfo_height(), button.winfo_reqheight(), button["text"])
+                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                     window.winfo_rooty() + window.winfo_height(), button["text"])
+                self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                     window.winfo_rootx() + window.winfo_width(), button["text"])
+            # The authenticated broker returns fixture bytes, and a fake child proves Stop owns only this player.
+            wav = b"Synthetic WAV data"
+            released = threading.Event()
+            player = Mock(returncode=0)
+            player.terminate.side_effect = released.set
+            player.communicate.side_effect = lambda audio: released.wait(3)
+            client.call.side_effect = lambda operation, payload: (
+                {"wav": base64.b64encode(wav).decode("ascii")} if operation == "voice/notes/audio" else setting)
+            try:
+                with patch.object(ui.subprocess, "Popen", return_value=player) as launch:
+                    panel.listen.invoke()
+                    self.drain(window, panel)
+                    launch.assert_called_once()
+                    client.call.assert_called_with("voice/notes/audio", {"note_id": identity})
+                    self.assertEqual(panel.listen["text"], "Stop audio")
+                    panel.listen.invoke()
+                    player.terminate.assert_called_once()
+                    deadline = time.monotonic() + 3
+                    while panel.player is not None and time.monotonic() < deadline:
+                        window.update()
+                        time.sleep(0.005)
+                    self.assertIsNone(panel.player)
+                    player.communicate.assert_called_once_with(wav)
+                    self.assertEqual(panel.listen["text"], "Play original")
+            finally:
+                released.set()
+                client.call.side_effect = None
             panel.actions.selection_set(0)
             panel.action_selected()
             self.assertIn("Check the mixer", panel.evidence.get())
             panel.toggle_action()
             panel.title.set("Revised mixer note")
+            with patch.object(ui.messagebox, "askyesno", return_value=False) as confirm:
+                panel.regenerate.invoke()
+            confirm.assert_called_once()
+            self.assertEqual(panel.title.get(), "Revised mixer note")
+            self.assertFalse(any(call.args[0] == "edit" for call in client.note.call_args_list))
             panel.approve.invoke()
             self.drain(window, panel)
             client.note.assert_any_call("confirm", {
@@ -64,6 +108,7 @@ class PanelContract(unittest.TestCase):
                                    "active": [{"mode": "live", "input_ended": False, "reply_streaming": True}]})
             self.assertEqual(panel.mode_labels["live"].get(), "Listening · Streaming reply")
         finally:
+            panel.playback_worker.shutdown(wait=True)
             panel.worker.shutdown(wait=True, cancel_futures=True)
             window.destroy()
 

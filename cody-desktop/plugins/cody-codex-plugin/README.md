@@ -11,7 +11,7 @@ uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
 for authenticated vNext state synchronization. Pairing requires local Wi-Fi
 and IP connectivity.
 
-CCP **0.7.0** provides one local owner for Codex and the Windows/Linux companion
+CCP **0.7.3** provides one local owner for Codex and the Windows/Linux companion
 control panel. Codex activity and semantic questions retain their own identities.
 The panel reads genuine native MCP presence and original activity freshness.
 Its signed READY handshake retains the 0.6.4 endpoint-binding contract. Signed READY binds a fresh
@@ -203,13 +203,18 @@ Open **Cody Voice** from the repository root with:
 ```
 
 Use the Python interpreter already configured for the companion service if the
-default launcher uses a different environment. The window talks to the local
-authenticated broker. **Work notes** lists and reviews notes, supports corrections,
-shows the quoted source for each proposed action and lets you keep or skip it.
-**Save approved note** saves the displayed revision in one transaction. **Copy
-actions** prepares the selected text for pasting into another application.
-**Voice settings** saves individual mode choices immediately. Environment flags
-provide defaults until you choose a setting for that mode.
+default launcher uses a different environment. Cody Voice requires an installed
+broker that advertises the Voice capability. After updating the plugin, reopen
+Codex so the new broker can take over the local endpoint. Set the per-user
+`CODY_BROKER_PYTHON` to an existing Python executable with the audio requirements
+when Codex runs its clients under a different interpreter.
+
+**Work notes** shows the transcript and the quote behind each proposed action.
+Play the original recording while reviewing a note. The broker releases the
+recording on approval or discard. **Save approved note** saves the displayed
+revision in one transaction and reports competing edits. **Copy actions** puts
+the selected text on the clipboard. Environment flags provide Voice mode
+defaults until you choose a setting for that mode.
 
 On the voice-enabled Cody firmware open **Settings > Audio > Voice tools**. Choose **Work note** to capture a clip, or **Talk to Cody** for a spoken question or Live conversation. The paired desktop plugin owns the API connection. Enable the modes in Cody Voice. For a headless broker, set the environment flags before startup. Keep the existing API key in the PC environment. These modes use their own API billing.
 
@@ -217,7 +222,7 @@ On the voice-enabled Cody firmware open **Settings > Audio > Voice tools**. Choo
 | --- | --- | --- |
 | Work note | `CODY_WORK_NOTES=1` | Save a clip of up to 60 seconds to the per-user PC inbox at END. Tap Save to submit. At 60 seconds capture pauses for Save or Cancel. Capture needs an authenticated PC, including when there is no followed chat. The worker uses `OPENAI_API_KEY` for `gpt-transcribe` and a structured draft from `gpt-6.2-sol`. |
 | Ask Cody | `CODY_VOICE_ASK=1` and `OPENAI_API_KEY` | Start a question and speak. Choose Send, or hold and release BOOT after listening begins. Realtime mini calls the PC for activity or context and streams its spoken response to Cody. |
-| Live conversation | `CODY_VOICE_LIVE=1` and `OPENAI_API_KEY` | Open a full-duplex GPT-Live session with the same two PC reads. Interrupt keeps the microphone open. Finish ends the conversation. The recording limit is five minutes. |
+| Live conversation | `CODY_VOICE_LIVE=1` and `OPENAI_API_KEY` | Open a full-duplex GPT-Live session with the same two PC reads. Interrupt keeps the microphone open. Finish or disabling Live on the PC ends the conversation. The recording limit is five minutes. |
 
 The authenticated local audio link uses the plugin's audio requirements. Ask and Live also require [the optional WebSocket dependency](mcp/requirements-conversation.txt) in the plugin interpreter. `ccp_audio_status` reports the reason when a mode is unavailable. Its native queue fields describe the original Codex attachment route.
 

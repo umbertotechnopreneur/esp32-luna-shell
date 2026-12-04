@@ -30,10 +30,13 @@ class VoiceProtocolError(RuntimeError):
 # send: Worker-owned WebSocket text sender.
 # event_type: Public provider event discriminator.
 # fields: JSON-compatible event payload.
+# Returns this event identifier for optional acknowledgment correlation.
 # Exceptions: Transport or serialization errors propagate to the session worker.
 def send_event(send, event_type, **fields):
-    send(json.dumps({"type": event_type, "event_id": uuid.uuid4().hex, **fields},
+    event_id = uuid.uuid4().hex
+    send(json.dumps({"type": event_type, "event_id": event_id, **fields},
                     ensure_ascii=False, separators=(",", ":")))
+    return event_id
 
 
 # read_tool: Reads a prefiltered observation for the paired, frozen chat.
@@ -177,8 +180,11 @@ class LiveProtocol:
         self.closing = False
         self.transcript = deque(maxlen=32)
         self.delegations = deque(maxlen=32)
+        self.pending_delegations = {}
+        self.input_text_end_ms = 0
+        self.interrupted_at_input_ms = None
+        self.resume_event = None
         self.active_output = False
-        self.suppress_output = False
         self.quiet_samples = 0
         self.last_output = None
 
@@ -206,32 +212,44 @@ class LiveProtocol:
             self.end_segment()
             send_event(send, "session.close")
 
-    # send: Worker-owned WebSocket sender, unused for local playback gating.
+    # send: Worker-owned WebSocket sender for the documented Live steering event.
     # played_ms: Device playback duration; the Live protocol provides no item truncation field.
-    # Exceptions: Callback errors propagate.
+    # Exceptions: Transport errors propagate.
     def interrupt(self, send, played_ms):
-        self.suppress_output = self.suppress_output or self.active_output
+        if self.interrupted_at_input_ms is not None and self.resume_event is None:
+            return
+        self.interrupted_at_input_ms = self.input_text_end_ms
+        self.resume_event = None
+        self.pending_delegations.clear()
         self.active_output = False
+        self.end_segment()
+        send_event(send, "session.instructions.append", delegation_id=None, content=(
+            "Cody interrupted playback. Stop the previous answer. Listen for the caller's next "
+            "request and delegate it to the client before speaking again."
+        ))
 
     # Exceptions: Callback errors propagate.
     def end_segment(self):
         was_playing = self.active_output
         self.active_output = False
-        self.suppress_output = False
         self.quiet_samples = 0
         self.last_output = None
         if was_playing:
             self.owner.turn_done()
 
+    # send: Worker-owned WebSocket sender for pending delegation replies.
     # now: Current monotonic clock value.
-    # Exceptions: Callback errors propagate.
-    def tick(self, now):
+    # Exceptions: Callback or transport errors propagate.
+    def tick(self, send, now):
         if self.last_output is not None and now - self.last_output >= 0.65:
             self.end_segment()
+        self.resolve_delegations(send, now)
 
     # pcm: Provider PCM16LE; 20 ms slices delimit pauses even with coalesced messages.
     # Exceptions: Callback errors propagate.
     def audio(self, pcm):
+        if self.interrupted_at_input_ms is not None:
+            return
         for start in range(0, len(pcm), 640):
             frame = pcm[start:start + 640]
             silent = all(abs(value) <= 16 for (value,) in struct.iter_unpack("<h", frame))
@@ -242,40 +260,63 @@ class LiveProtocol:
                     continue
             else:
                 self.quiet_samples = 0
-                if not self.suppress_output:
-                    self.active_output = True
-            if self.active_output or self.suppress_output:
+                self.active_output = True
+            if self.active_output:
                 self.last_output = time.monotonic()
-            if self.active_output and not self.suppress_output:
                 self.owner.play(frame)
 
     # send: Worker-owned WebSocket text sender.
-    # event: Client delegation metadata; transcripts can be partial or delayed.
-    # Exceptions: Transport errors propagate. Only two prefiltered read operations are callable.
+    # event: Client delegation metadata; its input transcript may arrive later.
+    # Exceptions: Transport errors propagate. Only two scoped read operations are callable.
     def delegate(self, send, event):
         delegation = event["delegation"]
         identifier = delegation["id"]
         if delegation.get("target") != "client" or identifier in self.delegations:
             return
         self.delegations.append(identifier)
-        latest = "".join(fragment for stamp, fragment in self.transcript if stamp <= event["offset_ms"])[-640:]
-        # Always provide both scoped observations when user speech exists. This also handles
-        # compound questions, multilingual requests, and corrections without keyword routing.
-        facts = {name: lookup(self.owner.read_tool, name) for name in TOOLS} if latest.strip() else {}
-        if not latest.strip():
-            content = "The utterance is unavailable. Ask which Codex detail the user needs."
-        else:
-            content = json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
-            # Live caps each append at 500 tokens. A UTF-8 byte budget is conservative
-            # across scripts; send independent facts so an oversized one cannot hide the other.
-            if len(content.encode("utf-8")) > 450:
-                for name, value in facts.items():
-                    fact = json.dumps({name: value}, ensure_ascii=False, separators=(",", ":"))
-                    if len(fact.encode("utf-8")) > 440:
-                        fact = json.dumps({name: {"available": False, "reason": "Observation too large"}})
-                    send_event(send, "session.thinking.append", delegation_id=identifier, content=fact)
-                content = "Use the supplied PC observations to answer the user's latest question."
-        send_event(send, "session.commentary.append", delegation_id=identifier, content=content)
+        now = time.monotonic()
+        if len(self.pending_delegations) >= 32:
+            raise VoiceProtocolError("Too many pending Live delegations")
+        self.pending_delegations[identifier] = (event["offset_ms"], now + 0.75)
+        self.resolve_delegations(send, now)
+
+    # send: Worker-owned WebSocket sender for pending replies.
+    # now: Current monotonic clock value. Pending metadata holds for at most 750 ms.
+    # Exceptions: Transport errors propagate.
+    def resolve_delegations(self, send, now):
+        recovering = self.interrupted_at_input_ms is not None
+        boundary_ms = self.interrupted_at_input_ms if recovering else -1
+        for identifier, (offset_ms, deadline) in tuple(self.pending_delegations.items()):
+            # The primary socket has no output turn markers. Silence and steering
+            # acknowledgments never lift the gate. Require a new utterance and its lookup.
+            has_input = any(start <= offset_ms and end > boundary_ms for start, end in self.transcript)
+            if has_input and (not recovering or offset_ms > boundary_ms):
+                del self.pending_delegations[identifier]
+                reply = self.reply_to_delegation(send, identifier)
+                if recovering and self.resume_event is None:
+                    self.resume_event = reply
+            elif now >= deadline:
+                del self.pending_delegations[identifier]
+                if not recovering:
+                    send_event(send, "session.commentary.append", delegation_id=identifier,
+                               content="The utterance is unavailable. Ask which Codex detail the user needs.")
+
+    # send: Worker-owned WebSocket sender.
+    # identifier: The exact client delegation emitted by the provider.
+    # Returns the commentary event ID so the player can wait for its acceptance.
+    # Exceptions: Transport errors propagate. The frozen chat scope is checked on each read.
+    def reply_to_delegation(self, send, identifier):
+        facts = {name: lookup(self.owner.read_tool, name) for name in TOOLS}
+        content = json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+        # Live caps each append at 500 tokens. Split independently bounded facts when needed.
+        if len(content.encode("utf-8")) > 450:
+            for name, value in facts.items():
+                fact = json.dumps({name: value}, ensure_ascii=False, separators=(",", ":"))
+                if len(fact.encode("utf-8")) > 440:
+                    fact = json.dumps({name: {"available": False, "reason": "Observation too large"}})
+                send_event(send, "session.thinking.append", delegation_id=identifier, content=fact)
+            content = "Use the supplied PC observations to answer the user's latest question."
+        return send_event(send, "session.commentary.append", delegation_id=identifier, content=content)
 
     # send: Worker-owned WebSocket text sender.
     # event: Validated Live event.
@@ -292,7 +333,15 @@ class LiveProtocol:
             self.done = True
         elif kind == "session.output_audio.delta" and not self.closing:
             self.audio(audio_bytes(event))
-        elif kind == "session.input_transcript.delta":
-            self.transcript.append((event["start_ms"], event["delta"][-640:]))
+        elif kind == "session.input_transcript.delta" and not self.closing:
+            if event["delta"].strip():
+                end_ms = event["end_ms"]
+                self.input_text_end_ms = max(self.input_text_end_ms, end_ms)
+                self.transcript.append((event["start_ms"], end_ms))
+                self.resolve_delegations(send, time.monotonic())
         elif kind == "session.delegation.created" and not self.closing:
             self.delegate(send, event)
+        elif kind == "session.commentary.appended" and self.resume_event:
+            if event.get("client_event_id") == self.resume_event:
+                self.interrupted_at_input_ms = None
+                self.resume_event = None

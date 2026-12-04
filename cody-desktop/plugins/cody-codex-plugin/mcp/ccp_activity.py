@@ -202,8 +202,8 @@ class ActivityStore:
     # session: Session containing the matched invocation.
     # started: Previously admitted invocation, with its original start evidence.
     # emitted_ns: Source time of the accepted matching PostToolUse event.
-    # Caller holds _lock. Only observed completions enter the eviction index.
-    def _remember_tool_completion(self, session: Session, started: ToolCallObservation, emitted_ns: int) -> None:
+    # Caller holds _lock. Returns whether the completed invocation was still displayed as active.
+    def _retire_tool(self, session: Session, started: ToolCallObservation, emitted_ns: int) -> bool:
         tool_id = started.tool_use_id
         session.tool_calls[tool_id] = replace(started, finished_ns=emitted_ns)
         self._finished_tools[(session.session_id, tool_id)] = None
@@ -211,6 +211,8 @@ class ActivityStore:
             old_session, old_tool = next(iter(self._finished_tools))
             del self._finished_tools[(old_session, old_tool)]
             del self._sessions[old_session].tool_calls[old_tool]
+        session.tool_labels.pop(tool_id, None)
+        return session.tools.pop(tool_id, None) is not None
 
     # error: Original bounded producer rejection. Caller holds the activity lock.
     def _trace_registry_rejection(self, error: RegistryRejection) -> None:
@@ -286,6 +288,16 @@ class ActivityStore:
             if emitted_ns <= session.last_event_ns:
                 historical = self._observe_historical(native, session)
                 if historical is not None:
+                    # A parallel tool can finish before another hook and arrive after it.
+                    # Retire only that accepted call without refreshing the chat or changing focus.
+                    if name == "PostToolUse" and turn_id == session.turn_id:
+                        started = session.tool_calls.get(native.tool_use_id)
+                        if (started is not None and started.finished_ns is None and started.started_ns < emitted_ns
+                                and (not native.tool_name or native.tool_name == started.tool_name)):
+                            was_active = self._retire_tool(session, started, emitted_ns)
+                            if was_active and session.phase in TOOL_PHASES.values():
+                                session.phase = next(reversed(session.tools.values()), Phase.WORKING)
+                            self._revision += 1
                     return historical
                 raise ValueError("Late or duplicate hook event rejected")
             resumed_after_stop = session.phase is Phase.READY and name in {
@@ -369,33 +381,33 @@ class ActivityStore:
                     if len(session.tools) >= MAX_ACTIVE_TOOLS:
                         raise ValueError("CCP concurrent tools capacity exceeded")
                     phase = TOOL_PHASES[native.tool_kind]
-                    label = tool_display_label(native.tool_name)
+                    label = native.command_label or tool_display_label(native.tool_name)
                     session.tools[tool_id] = phase
                     session.tool_labels[tool_id] = label
                     session.tool_calls[tool_id] = ToolCallObservation(tool_id, native.tool_name, emitted_ns)
                     session.phase = phase
                 elif name == "PostToolUse":
                     tool_id = native.tool_use_id
-                    if tool_id not in session.tools:
+                    started = session.tool_calls.get(tool_id)
+                    if started is None or started.finished_ns:
                         historical = self._observe_historical(native, session)
                         if historical is not None:
                             return historical
                         raise ValueError("Tool completion has no matching start")
-                    started = session.tool_calls[tool_id]
                     if native.tool_name and native.tool_name != started.tool_name:
                         raise ValueError("Tool completion name conflicts with its observed start")
                     # PostToolUse observes completion even if the invocation failed.
-                    self._remember_tool_completion(session, started, emitted_ns)
-                    del session.tools[tool_id]
-                    del session.tool_labels[tool_id]
+                    was_active = self._retire_tool(session, started, emitted_ns)
                     # A late command completion cannot undo Stop/Interrupt.
-                    if session.phase != Phase.READY and not session.interrupted:
+                    if was_active and session.phase != Phase.READY and not session.interrupted:
                         session.phase = next(reversed(session.tools.values()), Phase.WORKING)
                 elif name == "PermissionRequest" or name == "Interrupt":
                     session.phase = Phase.INTERRUPTED if name == "Interrupt" else Phase.PAUSED
                     session.interrupted = name == "Interrupt"
                     session.description = ""
                     if name == "Interrupt":
+                        session.tools.clear()
+                        session.tool_labels.clear()
                         session.turn_ended_at = emitted_ns / 1_000_000_000
                         if session.compaction == Compaction.ACTIVE:
                             session.compaction = Compaction.INTERRUPTED
@@ -404,6 +416,8 @@ class ActivityStore:
                     session.stop_hook_active = native.stop_hook_active
                     session.phase = Phase.READY
                     session.description = ""
+                    session.tools.clear()
+                    session.tool_labels.clear()
                     session.turn_ended_at = emitted_ns / 1_000_000_000
                     if session.compaction == Compaction.ACTIVE:
                         session.compaction = Compaction.ORPHANED
@@ -609,6 +623,18 @@ class ActivityStore:
             return Phase.UNAVAILABLE
         return session.phase
 
+    # revision: Hex generation of the detached activity sample used for this screen.
+    # Returns native tool identity, display text and phase together at one generation.
+    # None means no current tool roster was observed.
+    def studio_active_tools(self, revision: str) -> list[tuple[str, str, Phase]] | None:
+        with self._lock:
+            session = self._sessions.get(self._followed_session_id)
+            if (revision != f"{self._revision:016x}" or not session or not session.turn_id or
+                    self._effective_phase(session) in (Phase.NONE, Phase.UNAVAILABLE)):
+                return None
+            return [(session.tool_calls[tool].tool_name, session.tool_labels[tool], session.tools[tool])
+                    for tool in reversed(session.tools)]
+
     # No parameters: paired devices mirror this PC's latest user-prompt context.
     def snapshot(self) -> dict[str, str]:
         return self.snapshot_bundle()[0]
@@ -647,7 +673,7 @@ class ActivityStore:
             description = ""
             if session and session.tools and phase in {Phase.WORKING, Phase.EDITING, Phase.RUNNING}:
                 # The newest still-active invocation owns both the phase and label.
-                # Arguments and shell commands stay on the PC.
+                # The hook admits a fixed label or the complete public Cody build form.
                 description = session.tool_labels[next(reversed(session.tools))]
             elif (session and phase in {Phase.WORKING, Phase.EDITING, Phase.RUNNING} and
                     now - session.description_observed_at <= ACTIVITY_LEASE_SECONDS):

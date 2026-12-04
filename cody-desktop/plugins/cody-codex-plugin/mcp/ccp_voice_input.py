@@ -644,8 +644,22 @@ class VoiceInputServer:
     # Raises current settings and worker startup errors.
     def set_voice_mode(self, mode, enabled):
         with self.settings_update:
-            self.settings.set(mode, enabled)
-            self.notes.start()
+            if mode == "note":
+                self.settings.set(mode, enabled)
+                self.notes.start()
+                return
+            # Admit START and revoke active sessions under the same receiver lock.
+            with self.lock:
+                self.settings.set(mode, enabled)
+                if not enabled:
+                    for recording in self.records.values():
+                        if recording.purpose != mode or recording.conversation is None:
+                            continue
+                        recording.end_conversation()
+                        recording.status = 5
+                        recording.error = "Voice mode disabled on this PC"
+                        recording.reply_streaming = False
+                        recording.playback.fail(recording.error)
 
     # self: Reports transport/native state without PCM, keys or transcript contents.
     def status(self) -> dict:
@@ -669,7 +683,9 @@ class VoiceInputServer:
                     "native_queue_id": item.native_queue_id or None, "artifact": item.artifact or None,
                     "unconfirmed": item.status == 6,
                     "purpose": item.purpose, "note_id": item.note_id or None,
-                    "active": item.conversation is not None, "reply_streaming": item.reply_streaming,
+                    "active": item.conversation is not None,
+                    "connecting": item.conversation is not None and not item.conversation.ready.is_set(),
+                    "reply_streaming": item.reply_streaming,
                     "codex_accepted": item.purpose == "dictation" and item.accepted, "error": item.error or None} for item in self.records.values()]}
 
 

@@ -53,7 +53,10 @@ class VoiceGateway(unittest.TestCase):
         self.receiver.queue_client = Mock()
         self.receiver.notes = Mock()
         self.receiver.notes.enabled.return_value = True
-        self.stack.enter_context(patch.object(audio.conversation, "readiness_error", return_value=""))
+        self.receiver.settings.set("ask", True)
+        self.receiver.settings.set("live", True)
+        self.stack.enter_context(patch.object(audio.conversation, "readiness_error",
+                                                side_effect=lambda mode, enabled: "" if enabled else mode + " disabled"))
         self.dialog = self.stack.enter_context(patch.object(audio.conversation, "VoiceConversation"))
 
     # No parameters: derive the synthetic capture key for the selected fixture session.
@@ -229,6 +232,33 @@ class VoiceGateway(unittest.TestCase):
         self.assertTrue(self.receiver.note_jobs.empty())
         self.receiver.notes.accept_pcm.assert_not_called()
         self.receiver.queue_client.submit.assert_not_called()
+
+    # No parameters: exercise persisted Off against both active and newly arriving audio sessions.
+    # Raises AssertionError if new input or output PCM survives deactivation.
+    def test_disabling_live_retires_capture_and_rejects_new_pcm(self):
+        self.send(0, 1, b"L" + DIGEST)
+        self.send(1, 2, PCM)
+        instance = self.dialog.return_value
+        instance.ready.is_set.return_value = False
+        self.assertTrue(self.receiver.status()["recordings"][0]["connecting"])
+        instance.ready.is_set.return_value = True
+        self.assertFalse(self.receiver.status()["recordings"][0]["connecting"])
+        self.dialog.call_args.args[2](b"\x03\x00" * 480)
+        self.assertEqual(self.control(1, 5, 0), (playback.PCM, b"\x03\x00" * 480))
+        self.receiver.set_voice_mode("live", False)
+        self.assertFalse(self.receiver.settings.enabled("live"))
+        self.assertIsNone(self.recording().conversation)
+        instance.close.assert_called_once()
+        self.send(2, 2, b"\x02\x00" * 32)
+        instance.feed_pcm_16k.assert_called_once_with(PCM)
+        # An outstanding pull may retransmit its original 30 ms block so Cody can
+        # advance its stop-and-wait cursor. The next pull delivers terminal failure.
+        self.assertEqual(self.control(1, 5, 0), (playback.PCM, b"\x03\x00" * 480))
+        self.assertEqual(self.control(2, 5, 1), (playback.FAILED, b""))
+        self.session = bytes(reversed(range(16)))
+        self.send(0, 1, b"L" + DIGEST)
+        self.assertEqual(self.recording().status, 5)
+        self.dialog.assert_called_once()
 
 
 class ReadOnlyVoiceTools(unittest.TestCase):

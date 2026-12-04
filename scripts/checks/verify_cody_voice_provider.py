@@ -167,7 +167,8 @@ class ProviderChecks(unittest.TestCase):
         pcm = b"\x6e\x00" * 320
         instance.feed_pcm_16k(pcm)
         self.assertEqual(base64.b64decode(self.ws.expect("session.input_audio.append")["audio"]), pcm)
-        self.ws.incoming.put({"type": "session.input_transcript.delta", "start_ms": 10, "delta": "Quanto contesto?"})
+        self.ws.incoming.put({"type": "session.input_transcript.delta", "start_ms": 10, "end_ms": 39,
+                              "delta": "Quanto contesto?"})
         self.ws.incoming.put({"type": "session.delegation.created", "offset_ms": 40,
                               "delegation": {"id": "d1", "target": "client"}})
         update = self.ws.expect("session.commentary.append")
@@ -246,21 +247,77 @@ class ProviderChecks(unittest.TestCase):
         self.assertTrue(cleared.is_set())
         self.assertFalse(self.audio)
 
-    # Exceptions: AssertionError if a second interrupt reopens the current Live audio segment.
-    def test_live_repeated_interrupt_waits_for_fresh_audio(self):
-        owner = Mock()
+    # Exceptions: AssertionError if first words are lost or the startup capacity survives its drain.
+    def test_live_holds_five_seconds_before_started_and_applies_steady_limit_afterwards(self):
+        instance = self.start("live")
+        self.ws.expect("session.start")
+        self.assertFalse(instance.ready.is_set())
+        pcm = b"\x2a\x00" * 80000
+        instance.feed_pcm_16k(pcm)
+        self.assertTrue(self.ws.outgoing.empty())
+        self.ws.incoming.put({"type": "session.started"})
+        self.assertTrue(instance.ready.wait(2))
+        received = bytearray()
+        for _ in range(len(pcm) // conversation.CHUNK_BYTES):
+            packet = self.ws.expect("session.input_audio.append")
+            received.extend(base64.b64decode(packet["audio"]))
+        self.assertEqual(received, pcm)
+        self.assertEqual(instance.max_pending, conversation.LIVE_STEADY_BYTES)
+
+    # Exceptions: AssertionError if a delayed transcript loses or duplicates the matching lookup.
+    def test_live_delegation_waits_for_its_transcript(self):
+        owner = Mock(read_tool=self.read)
+        protocol = LiveProtocol(owner)
+        event = {"type": "session.delegation.created", "offset_ms": 40,
+                 "delegation": {"id": "early", "target": "client"}}
+        protocol.handle(self.ws.send, event)
+        self.assertTrue(self.ws.outgoing.empty())
+        self.read.assert_not_called()
+        protocol.handle(self.ws.send, {"type": "session.input_transcript.delta",
+                                       "start_ms": 10, "end_ms": 41, "delta": "Quanto contesto?"})
+        update = self.ws.expect("session.commentary.append")
+        self.assertEqual(update["delegation_id"], "early")
+        self.assertEqual(set(json.loads(update["content"])), {"read_activity", "read_context"})
+        protocol.handle(self.ws.send, event)
+        self.assertTrue(self.ws.outgoing.empty())
+        self.assertEqual(self.read.call_count, 2)
+
+    # Exceptions: AssertionError if silence, late old speech or a steering ACK reopens interrupted playback.
+    def test_live_interrupt_requires_acknowledged_lookup_for_new_caller_speech(self):
+        owner = Mock(read_tool=self.read)
         protocol = LiveProtocol(owner)
         sound = struct.pack("<h", 1000) * 320
+        send = Mock()
+        protocol.handle(send, {"type": "session.input_transcript.delta",
+                               "start_ms": 10, "end_ms": 40, "delta": "First question"})
         protocol.audio(sound)
         owner.play.assert_called_once_with(sound)
-        protocol.interrupt(self.ws.send, 5)
-        protocol.interrupt(self.ws.send, 5)
+        protocol.interrupt(send, 5)
+        protocol.interrupt(send, 5)
+        send.assert_called_once()
+        steering = json.loads(send.call_args.args[0])
+        self.assertEqual(steering["type"], "session.instructions.append")
+        self.assertIsNone(steering["delegation_id"])
+        protocol.handle(send, {"type": "session.instructions.appended",
+                               "client_event_id": steering["event_id"]})
+        protocol.audio(bytes(12800))
+        protocol.tick(send, 100000.0)
         protocol.audio(sound)
         owner.play.assert_called_once()
-        protocol.audio(bytes(12800))
+        protocol.handle(send, {"type": "session.delegation.created", "offset_ms": 38,
+                               "delegation": {"id": "stale", "target": "client"}})
+        protocol.handle(send, {"type": "session.delegation.created", "offset_ms": 130,
+                               "delegation": {"id": "new", "target": "client"}})
+        send.assert_called_once()
+        protocol.handle(send, {"type": "session.input_transcript.delta",
+                               "start_ms": 90, "end_ms": 125, "delta": "New question"})
+        answer = json.loads(send.call_args.args[0])
+        self.assertEqual((answer["type"], answer["delegation_id"]), ("session.commentary.append", "new"))
+        protocol.audio(sound)
+        owner.play.assert_called_once()
+        protocol.handle(send, {"type": "session.commentary.appended", "client_event_id": answer["event_id"]})
         protocol.audio(sound)
         self.assertEqual(owner.play.call_count, 2)
-        owner.clear_output.assert_not_called()
 
     # Exceptions: AssertionError if closing during handshake opens a billed Live session.
     def test_close_during_handshake_never_starts_or_reopens(self):

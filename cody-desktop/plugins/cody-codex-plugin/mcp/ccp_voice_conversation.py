@@ -22,6 +22,11 @@ from ccp_voice_providers import AskProtocol, LiveProtocol, VoiceProtocolError
 FLAGS = {"ask": "CODY_VOICE_ASK", "live": "CODY_VOICE_LIVE"}
 CHUNK_BYTES = 3200
 MAX_PENDING_FRAMES = 2048
+PCM_BYTES_PER_SECOND = 32000
+OPEN_TIMEOUT_SECONDS = 8
+SESSION_START_TIMEOUT_SECONDS = 10
+LIVE_STEADY_BYTES = 3 * PCM_BYTES_PER_SECOND
+LIVE_STARTUP_BYTES = (OPEN_TIMEOUT_SECONDS + SESSION_START_TIMEOUT_SECONDS) * PCM_BYTES_PER_SECOND
 
 
 # mode: Explicit user-selected mode, either ask or live.
@@ -77,9 +82,10 @@ class VoiceConversation:
         self.on_turn_done = on_turn_done
         self.lock = threading.Lock()
         self.stopped = threading.Event()
+        self.ready = threading.Event()
         self.inbox = deque()
         self.pending_bytes = 0
-        self.max_pending = 32000 * (60 if mode == "ask" else 3)
+        self.max_pending = 60 * PCM_BYTES_PER_SECOND if mode == "ask" else LIVE_STARTUP_BYTES
         self.input_finished = False
         self.interrupted_at = None
         self.input_error = ""
@@ -120,7 +126,10 @@ class VoiceConversation:
 
     # Exceptions: None. The worker releases the socket asynchronously.
     def close(self):
-        self.stopped.set()
+        with self.lock:
+            self.stopped.set()
+            self.inbox.clear()
+            self.pending_bytes = 0
 
     # pcm: Provider audio, converted to mono PCM16LE at 16 kHz.
     # Exceptions: Output callback errors propagate to the worker.
@@ -144,6 +153,8 @@ class VoiceConversation:
     # Exceptions: VoiceProtocolError if the receiver detected an overflow or abandoned input.
     def _take_input(self):
         with self.lock:
+            if self.stopped.is_set():
+                return "", None
             if self.input_error:
                 raise VoiceProtocolError(self.input_error)
             if self.interrupted_at is not None:
@@ -158,6 +169,8 @@ class VoiceConversation:
                 else:
                     self.inbox[0] = entry[len(frame):]
                 self.pending_bytes -= len(frame)
+                if self.mode == "live" and self.pending_bytes <= LIVE_STEADY_BYTES - CHUNK_BYTES:
+                    self.max_pending = LIVE_STEADY_BYTES
                 return "pcm", frame
             if self.input_finished:
                 return "end", None
@@ -169,7 +182,7 @@ class VoiceConversation:
     # protocol: The selected Realtime or Live wire implementation.
     # Exceptions: Transport, callback and provider protocol errors propagate to _run.
     def _exchange(self, ws, protocol):
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + SESSION_START_TIMEOUT_SECONDS
         end_sent = False
         if self.stopped.is_set():
             return
@@ -180,10 +193,12 @@ class VoiceConversation:
             if deadline and now >= deadline:
                 raise VoiceProtocolError("The voice provider did not respond in time")
             if self.mode == "live":
-                protocol.tick(now)
+                protocol.tick(ws.send, now)
             if protocol.ready:
                 for _ in range(8):
                     action, value = self._take_input()
+                    if self.stopped.is_set():
+                        break
                     if action == "interrupt":
                         protocol.interrupt(ws.send, value)
                     elif action == "pcm":
@@ -214,6 +229,7 @@ class VoiceConversation:
             was_ready = protocol.ready
             protocol.handle(ws.send, event)
             if protocol.ready and not was_ready:
+                self.ready.set()
                 deadline = None
 
     # Exceptions: All worker errors become a single sanitized terminal callback.
@@ -231,7 +247,7 @@ class VoiceConversation:
             transport_log = logging.Logger("cody.voice.private")
             transport_log.disabled = True
             with connect(protocol.url, additional_headers={"Authorization": "Bearer " + key},
-                         compression=None, logger=transport_log, open_timeout=8, close_timeout=1,
+                         compression=None, logger=transport_log, open_timeout=OPEN_TIMEOUT_SECONDS, close_timeout=1,
                          max_size=2 * 1024 * 1024, max_queue=16) as ws:
                 self._exchange(ws, protocol)
                 if self.stopped.is_set() and self.mode == "live" and protocol.ready and not protocol.closing:

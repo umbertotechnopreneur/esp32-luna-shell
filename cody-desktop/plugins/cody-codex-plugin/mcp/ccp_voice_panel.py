@@ -1,9 +1,13 @@
 """Cody Voice desktop window for a same-user, local companion broker."""
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import subprocess
+import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
 
 import ccp_runtime as runtime
 
@@ -21,7 +25,7 @@ class VoiceClient:
     # Raises transport, setup and broker errors.
     def call(self, operation, payload):
         if self.secret is None:
-            self.secret = runtime.ensure_runtime()
+            self.secret = runtime.ensure_runtime(required_capability="voice")
         try:
             return runtime.exchange(operation, payload, self.secret, timeout=8)
         except (OSError, RuntimeError) as error:
@@ -62,6 +66,8 @@ def mode_status(panel, mode):
     listening = any(not item["input_ended"] for item in active)
     if any(item["reply_streaming"] for item in active):
         return "Listening · Streaming reply" if listening else "Streaming reply"
+    if any(item.get("connecting") for item in active):
+        return "Connecting..."
     if active:
         return "Listening" if listening else "Waiting for response"
     if not panel["followed_chat"]:
@@ -77,6 +83,9 @@ class VoicePanel:
     def __init__(self, window, client):
         self.window, self.client = window, client
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Cody-voice-panel")
+        self.playback_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Cody-note-player")
+        self.player = None
+        self.stopping_playback = False
         self.pending = None
         self.pending_read = False
         self.note = None
@@ -120,7 +129,7 @@ class VoicePanel:
         split.add(review, weight=3)
         ttk.Label(inbox, text="Inbox", font=("TkDefaultFont", 13, "bold")).pack(anchor="w", pady=(0, 8))
         note_list = ttk.Frame(inbox)
-        note_list.pack(expand=True, fill="both")
+        note_list.pack(side="top", expand=True, fill="both")
         self.tree = ttk.Treeview(note_list, columns=("status",), show="tree headings", selectmode="browse", height=12)
         self.tree.heading("#0", text="Note", anchor="w")
         self.tree.heading("status", text="Status", anchor="w")
@@ -132,23 +141,26 @@ class VoicePanel:
         self.tree.configure(yscrollcommand=notes_scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self.select_note)
         navigation = ttk.Frame(inbox)
-        navigation.pack(fill="x", pady=(8, 0))
+        navigation.pack(side="bottom", before=note_list, fill="x", pady=(8, 0))
         ttk.Button(navigation, text="Refresh", command=self.reload_inbox).pack(side="left")
         self.older = ttk.Button(navigation, text="Load older", command=self.load_older, state="disabled")
         self.older.pack(side="right")
-        ttk.Label(review, text="Title").pack(anchor="w")
+        review.rowconfigure(2, weight=1)
+        review.columnconfigure(0, weight=1)
+        ttk.Label(review, text="Title").grid(row=0, column=0, sticky="w")
         self.title = tk.StringVar()
         self.title_entry = ttk.Entry(review, textvariable=self.title)
-        self.title_entry.pack(fill="x", pady=(2, 8))
+        self.title_entry.grid(row=1, column=0, sticky="ew", pady=(2, 8))
         fields = ttk.Notebook(review)
-        fields.pack(expand=True, fill="both")
+        fields.grid(row=2, column=0, sticky="nsew")
         self.transcript = self.text_page(fields, "Transcript")
         self.summary = self.text_page(fields, "Summary")
         self.original = self.text_page(fields, "Original transcript")
-        ttk.Label(review, text="Proposed actions", font=("TkDefaultFont", 11, "bold")).pack(anchor="w", pady=(12, 4))
+        ttk.Label(review, text="Proposed actions", font=("TkDefaultFont", 11, "bold")).grid(
+            row=3, column=0, sticky="w", pady=(8, 4))
         action_row = ttk.Frame(review)
-        action_row.pack(fill="x")
-        self.actions = tk.Listbox(action_row, height=4, exportselection=False)
+        action_row.grid(row=4, column=0, sticky="ew")
+        self.actions = tk.Listbox(action_row, width=24, height=3, exportselection=False)
         self.actions.pack(side="left", expand=True, fill="both")
         action_scroll = ttk.Scrollbar(action_row, orient="vertical", command=self.actions.yview)
         action_scroll.pack(side="right", fill="y")
@@ -156,19 +168,24 @@ class VoicePanel:
         self.actions.bind("<<ListboxSelect>>", self.action_selected)
         self.actions.bind("<space>", self.toggle_action_event)
         self.evidence = tk.StringVar()
-        ttk.Label(review, textvariable=self.evidence, wraplength=450, justify="left").pack(anchor="w", pady=(5, 0))
+        self.evidence_view = ScrolledText(review, width=24, height=2, wrap="word", state="disabled",
+                                          font="TkDefaultFont", padx=4, pady=3)
+        self.evidence_view.grid(row=5, column=0, sticky="ew", pady=(5, 0))
         actions = ttk.Frame(review)
-        actions.pack(fill="x", pady=5)
+        actions.grid(row=6, column=0, sticky="ew", pady=5)
         self.keep = ttk.Button(actions, text="Keep / skip", command=self.toggle_action)
         self.keep.pack(side="left")
         self.edit_action_button = ttk.Button(actions, text="Edit action", command=self.edit_action)
         self.edit_action_button.pack(side="left", padx=6)
+        self.listen = ttk.Button(actions, text="Play original", command=self.toggle_original_audio, width=14)
+        self.listen.pack(side="left")
         self.copy = ttk.Button(actions, text="Copy actions", command=self.copy_actions)
         self.copy.pack(side="right")
         self.note_status = tk.StringVar()
-        ttk.Label(review, textvariable=self.note_status, wraplength=500, justify="left").pack(anchor="w", pady=(8, 0))
+        ttk.Label(review, textvariable=self.note_status, wraplength=390, justify="left").grid(
+            row=7, column=0, sticky="w", pady=(6, 0))
         commands = ttk.Frame(review)
-        commands.pack(fill="x", pady=(8, 0))
+        commands.grid(row=8, column=0, sticky="ew", pady=(8, 0))
         self.discard = ttk.Button(commands, text="Discard", command=self.discard_note)
         self.discard.pack(side="left")
         self.retry = ttk.Button(commands, text="Retry", command=lambda: self.mutate("retry"))
@@ -183,7 +200,7 @@ class VoicePanel:
     # caption: Accessible tab title.
     def text_page(self, book, caption):
         frame = ttk.Frame(book)
-        text = tk.Text(frame, height=8, wrap="word", padx=9, pady=7, undo=True)
+        text = tk.Text(frame, width=30, height=4, wrap="word", padx=9, pady=7, undo=True)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
         text.pack(side="left", expand=True, fill="both")
@@ -364,6 +381,9 @@ class VoicePanel:
 
     # note: Full revision-bound note projection, or None when no note is selected.
     def render_note(self, note):
+        if self.player is not None and (not note or not note.get("recorded_audio") or
+                                        note["note_id"] != self.note["note_id"]):
+            self.stop_original_audio()
         self.note = note
         draft = (note.get("draft") or {}) if note else {}
         self.title.set(draft.get("title", ""))
@@ -398,6 +418,10 @@ class VoicePanel:
         action = self.selected_actions[selection[0]][1] if selection else None
         parts = [item for item in (action["owner"], action["due"], action["evidence"]) if item] if action else []
         self.evidence.set("  ·  ".join(parts))
+        self.evidence_view.configure(state="normal")
+        self.evidence_view.delete("1.0", "end")
+        self.evidence_view.insert("1.0", self.evidence.get())
+        self.evidence_view.configure(state="disabled")
         self.update_controls()
 
     # event: Keyboard Space on the proposed action list.
@@ -463,13 +487,76 @@ class VoicePanel:
             self.window.clipboard_append("\n".join(lines))
             self.message.set("Actions copied")
 
+    # No parameters. Reads original WAV only upon an explicit playback request.
+    def toggle_original_audio(self):
+        if self.player is not None:
+            self.stop_original_audio()
+            return
+        note_id = self.note["note_id"]
+        self.submit(lambda: self.client.call("voice/notes/audio", {"note_id": note_id}), self.play_original_audio)
+
+    # result: Bounded PCM WAV retrieved through the authenticated local broker.
+    # Raises filesystem, process, or format errors without persisting the recording.
+    def play_original_audio(self, result):
+        encoded = result.get("wav") if isinstance(result, dict) else None
+        if not isinstance(encoded, str):
+            raise ValueError("The broker did not return a recording.")
+        audio = base64.b64decode(encoded, validate=True)
+        options = {}
+        if sys.platform == "win32":
+            command = [sys.executable, "-B", "-c", "import sys,winsound; "
+                       "winsound.PlaySound(sys.stdin.buffer.read(), winsound.SND_MEMORY | winsound.SND_NODEFAULT)"]
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            command = ["aplay", "-q"]
+        self.player = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, **options)
+        playback = self.playback_worker.submit(self.player.communicate, audio)
+        self.window.after(50, lambda: self.poll_original_audio(playback))
+
+    # playback: Pipe writer for the active player; reads its result after process exit.
+    def poll_original_audio(self, playback):
+        if not playback.done():
+            self.window.after(50, lambda: self.poll_original_audio(playback))
+            return
+        try:
+            playback.result()
+            if self.player.returncode and not self.stopping_playback:
+                self.message.set("Could not play the original recording on this PC.")
+        except OSError as error:
+            if not self.stopping_playback:
+                self.message.set(str(error))
+        finally:
+            self.player = None
+            self.stopping_playback = False
+            self.update_controls()
+
+    # No parameters. Stops only the panel-owned playback child, which its worker reaps.
+    def stop_original_audio(self):
+        if self.player is None or self.stopping_playback:
+            return
+        self.stopping_playback = True
+        try:
+            self.player.terminate()
+        except OSError as error:
+            if self.player.poll() is None:
+                self.stopping_playback = False
+                self.message.set(str(error))
+        self.update_controls()
+
     # No parameters. Commits the exact reviewed draft and transcript in one transaction.
     def approve_note(self):
         self.mutate("confirm", {"transcript": self.transcript.get("1.0", "end-1c").strip(), "draft": self.draft()})
 
-    # No parameters. A changed transcript regenerates its draft using the existing broker worker.
+    # No parameters. Request a new draft while preserving edits unless replacement is accepted.
     def regenerate_note(self):
-        self.mutate("edit", {"transcript": self.transcript.get("1.0", "end-1c").strip()})
+        if self.note["status"] == "review" and self.draft() != self.note["draft"]:
+            if not messagebox.askyesno("Replace draft?",
+                                      "Regenerating will replace your unsaved title, summary and action edits. "
+                                      "The current transcript will be kept. Replace the draft?",
+                                      parent=self.window, default=messagebox.NO):
+                return
+        self.mutate("edit", {"transcript": self.transcript.get("1.0", "end-1c").strip(), "regenerate": True})
 
     # No parameters. Explicit confirmation precedes deletion of the stored content.
     def discard_note(self):
@@ -481,6 +568,8 @@ class VoicePanel:
     def mutate(self, operation, changes=None):
         note_id = self.note["note_id"]
         data = {"note_id": note_id, "revision": self.note["revision"], **(changes or {})}
+        if operation in ("confirm", "discard"):
+            self.stop_original_audio()
         # No parameters. Reads the result following the revision-bound mutation.
         def work():
             self.client.note(operation, data)
@@ -507,10 +596,14 @@ class VoicePanel:
         draft_fields_enabled = status == "review" and (not busy or self.pending_read)
         self.summary.configure(state="normal" if draft_fields_enabled else "disabled")
         self.title_entry.configure(state="normal" if draft_fields_enabled else "readonly")
+        can_listen = self.player is not None or (not busy and self.note and self.note.get("recorded_audio"))
+        label = "Stopping..." if self.stopping_playback else "Stop audio" if self.player is not None else "Play original"
+        self.listen.configure(text=label)
         for widget, enabled in ((self.approve, draftable), (self.keep, draftable and selected),
                                 (self.edit_action_button, draftable and selected),
                                 (self.copy, any(kept for kept, _ in self.selected_actions)),
-                                (self.regenerate, editable and not busy),
+                                (self.listen, can_listen and not self.stopping_playback),
+                                (self.regenerate, editable and not busy and not self.note["processing"]),
                                 (self.discard, bool(status) and not busy and status != "discarded"),
                                 (self.retry, not busy and self.note and self.note.get("error") and status in ("queued", "transcribed")),
                                 (self.older, not busy and self.cursor is not None)):
@@ -525,6 +618,8 @@ class VoicePanel:
             return
         if self.dirty() and not messagebox.askyesno("Discard edits?", "Close without saving these edits?", parent=self.window):
             return
+        self.stop_original_audio()
+        self.playback_worker.shutdown(wait=False)
         self.worker.shutdown(wait=False, cancel_futures=True)
         self.window.destroy()
 

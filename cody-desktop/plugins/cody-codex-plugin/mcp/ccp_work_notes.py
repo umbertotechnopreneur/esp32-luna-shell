@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from contextlib import closing, contextmanager
 import hashlib
 import io
@@ -54,8 +55,10 @@ def note_tool_definitions() -> list[dict]:
          {"before": {"type": "integer", "minimum": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, []),
         ("read", "Read one private work note, its transcript, review draft and processing status.", identity, ["note_id"]),
         ("edit", "Correct a transcript or replace its title, summary and actions as a complete draft. "
-         "A changed transcript without a replacement draft queues fresh summarization. Keep evidence verbatim.",
-         {**revision, "draft": provider.DRAFT_SCHEMA, "transcript": {"type": "string", "maxLength": provider.MAX_TRANSCRIPT}},
+         "A changed transcript without a replacement draft queues fresh summarization. "
+         "Use regenerate to request a new summary without changing the transcript. Keep evidence verbatim.",
+         {**revision, "draft": provider.DRAFT_SCHEMA, "transcript": {"type": "string", "maxLength": provider.MAX_TRANSCRIPT},
+          "regenerate": {"type": "boolean"}},
          ["note_id", "revision"]),
         ("confirm", "Save the approved revision locally, optionally including final transcript and draft edits. Requires explicit user approval.",
          {**revision, "transcript": {"type": "string"}, "draft": provider.DRAFT_SCHEMA}, ["note_id", "revision"]),
@@ -112,6 +115,7 @@ class WorkNotesService:
                 database.execute("PRAGMA secure_delete=ON")
                 database.execute(SCHEMA)
                 database.execute("CREATE TABLE IF NOT EXISTS original_transcripts(note_id TEXT PRIMARY KEY, transcript TEXT NOT NULL)")
+                database.execute("CREATE TABLE IF NOT EXISTS note_approvals(note_id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
                 with database:
                     database.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                     yield database
@@ -249,6 +253,25 @@ class WorkNotesService:
             self.wake.wait(5)
             self.wake.clear()
 
+    # arguments: Exact local-only request with one validated note identity.
+    # Raises ValueError if the source was removed or does not exist; local storage errors propagate.
+    def original_audio(self, arguments: dict) -> dict:
+        if not isinstance(arguments, dict) or set(arguments) != {"note_id"}:
+            raise ValueError("Original audio requires one work note identity")
+        note_id = arguments["note_id"]
+        if not isinstance(note_id, str) or not re.fullmatch(NOTE_ID, note_id):
+            raise ValueError("Invalid work note identity")
+        if not self.database.exists():
+            raise ValueError("Unknown work note")
+        with self._transaction() as database:
+            row = database.execute("SELECT audio FROM notes WHERE id=?", (note_id,)).fetchone()
+        if row is None or row["audio"] is None:
+            raise ValueError("Original audio is no longer available for this note")
+        audio = row["audio"]
+        if not isinstance(audio, bytes) or not 44 < len(audio) <= MAX_WAV:
+            raise RuntimeError("Stored work note audio is invalid")
+        return {"wav": base64.b64encode(audio).decode("ascii")}
+
     # name: Exact advertised MCP tool name.
     # arguments: Schema-conforming MCP arguments; validated again at this public seam.
     # Raises ValueError for unknown tools, stale edits or malformed arguments; storage errors propagate.
@@ -269,13 +292,15 @@ class WorkNotesService:
             raise ValueError("Unknown work note")
         with self._transaction(write=operation != "read") as database:
             row = database.execute(
-                "SELECT " + PUBLIC_FIELDS + ",transcript,draft,lease FROM notes WHERE id=?", (note_id,)
+                "SELECT " + PUBLIC_FIELDS +
+                ",transcript,draft,lease,audio IS NOT NULL AS recorded_audio FROM notes WHERE id=?", (note_id,)
             ).fetchone()
             if row is None:
                 raise ValueError("Unknown work note")
             if operation == "read":
                 result = dict(row)
                 result["processing"] = bool(result.pop("lease"))
+                result["recorded_audio"] = bool(result["recorded_audio"])
                 original = database.execute("SELECT transcript FROM original_transcripts WHERE note_id=?", (note_id,)).fetchone()
                 result["original_transcript"] = original["transcript"] if original else result["transcript"]
                 if result["draft"] is not None:
@@ -284,13 +309,23 @@ class WorkNotesService:
             revision = arguments["revision"]
             if type(revision) is not int or revision < 1:
                 raise ValueError("Work note revision must be a positive integer")
-            final = {"confirm": "confirmed", "discard": "discarded"}.get(operation)
-            if final and row["status"] == final and revision in (row["revision"], row["revision"] - 1):
-                return {"note_id": note_id, "status": final, "revision": row["revision"]}
+            if operation == "confirm":
+                # A receipt binds a retry to its original revision and reviewed fields.
+                fingerprint = hashlib.sha256(
+                    json.dumps(arguments, sort_keys=True, separators=(",", ":")).encode("ascii")
+                ).hexdigest()
+                if row["status"] == "confirmed":
+                    receipt = database.execute("SELECT digest FROM note_approvals WHERE note_id=?", (note_id,)).fetchone()
+                    if receipt is not None and receipt["digest"] == fingerprint:
+                        return {"note_id": note_id, "status": "confirmed", "revision": row["revision"]}
+                    raise ValueError("The work note was already approved with a different request; read the current revision")
+            if operation == "discard" and row["status"] == "discarded" and revision in (row["revision"], row["revision"] - 1):
+                return {"note_id": note_id, "status": "discarded", "revision": row["revision"]}
             if revision != row["revision"]:
                 raise ValueError("The work note changed; read the current revision before editing")
             if operation == "discard":
                 database.execute("DELETE FROM original_transcripts WHERE note_id=?", (note_id,))
+                database.execute("DELETE FROM note_approvals WHERE note_id=?", (note_id,))
                 database.execute(
                     "UPDATE notes SET status='discarded',audio=NULL,transcript=NULL,draft=NULL,error=NULL,"
                     "blocked=0,lease=NULL,lease_until=0,retry_at=0,revision=revision+1 WHERE id=?", (note_id,),
@@ -311,6 +346,7 @@ class WorkNotesService:
                     database.execute("UPDATE notes SET status='confirmed',audio=NULL WHERE id=?", (note_id,))
                 else:
                     database.execute("UPDATE notes SET status='confirmed',audio=NULL,revision=revision+1 WHERE id=?", (note_id,))
+                database.execute("INSERT INTO note_approvals(note_id,digest) VALUES(?,?)", (note_id, fingerprint))
             result = dict(database.execute("SELECT id AS note_id,status,revision FROM notes WHERE id=?", (note_id,)).fetchone())
         if operation in ("retry", "edit"):
             self.wake.set()
@@ -318,17 +354,22 @@ class WorkNotesService:
 
     # database: Write transaction serializing this revision and its source copy.
     # row: Note with the revision the caller actually reviewed.
-    # arguments: Corrected transcript, complete replacement draft, or both.
+    # arguments: Corrected transcript, complete replacement draft, or explicit regeneration.
     # Raises ValueError when the source is unavailable or quoted actions contradict the correction.
     def _edit(self, database, row, arguments):
         if row["status"] not in ("review", "transcribed") or not row["transcript"]:
             raise ValueError("Only a transcribed work note awaiting a draft or review can be edited")
-        if "transcript" not in arguments and "draft" not in arguments:
-            raise ValueError("Work note edit requires a transcript or a draft")
+        regenerate = arguments.get("regenerate", False)
+        if type(regenerate) is not bool or regenerate and "draft" in arguments:
+            raise ValueError("Regeneration and a replacement draft are mutually exclusive")
+        if "transcript" not in arguments and "draft" not in arguments and not regenerate:
+            raise ValueError("Work note edit requires a transcript, a draft, or regeneration")
+        if regenerate and row["lease"]:
+            raise ValueError("Wait for the current work note processing to finish")
         transcript = provider.checked_text(arguments["transcript"], provider.MAX_TRANSCRIPT) if "transcript" in arguments else row["transcript"]
         changed = transcript != row["transcript"]
         draft = provider.validate_draft(arguments["draft"], transcript) if "draft" in arguments else None
-        if not changed and draft is None:
+        if not changed and draft is None and not regenerate:
             return
         if changed:
             database.execute("INSERT OR IGNORE INTO original_transcripts(note_id,transcript) VALUES(?,?)",

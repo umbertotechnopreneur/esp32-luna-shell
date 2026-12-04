@@ -46,10 +46,15 @@ from ccp_windows import (CONTROL_PORT, configure_exclusive_socket, control_key_p
                          control_port_available, launch_runtime, runtime_directory)
 
 
+# Keep the authenticated command envelope independent of additive package features.
+CONTROL_PROTOCOL_VERSION = "0.7.1"
+CONTROL_CAPABILITIES = ("voice",)
 MAX_REQUEST_BYTES = 65536
 # Two 24k-character transcripts plus the complete bounded draft fit in 512 KiB of UTF-8.
 MAX_NOTE_BYTES = 512 * 1024
 NOTE_CONTENT_ROUTE = "/ccp/work-note-content"
+NOTE_AUDIO_ROUTE = "/ccp/work-note-audio"
+MAX_NOTE_AUDIO_BYTES = 3 * 1024 * 1024
 NOTE_CONTENT_TOOLS = frozenset(("ccp_work_note_read", "ccp_work_note_edit", "ccp_work_note_list", "ccp_work_note_confirm"))
 IDLE_GRACE_SECONDS = 60.0
 LEASE_RENEW_SECONDS = 10.0
@@ -96,19 +101,22 @@ def note_content_request(operation: str, payload: Any) -> bool:
 # Raises OSError, RuntimeError or ValueError for transport, authentication or operation errors.
 def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: float = 2.0) -> Any:
     note_content = note_content_request(operation, payload)
+    note_audio = operation == "voice/notes/audio"
     limit = MAX_NOTE_BYTES if note_content else MAX_REQUEST_BYTES
-    body = json.dumps({"version": ccp.SERVER_VERSION, "operation": operation, "payload": payload},
+    response_limit = MAX_NOTE_AUDIO_BYTES if note_audio else limit
+    route = NOTE_AUDIO_ROUTE if note_audio else NOTE_CONTENT_ROUTE if note_content else "/ccp"
+    body = json.dumps({"version": CONTROL_PROTOCOL_VERSION, "operation": operation, "payload": payload},
                       separators=(",", ":"), ensure_ascii=not note_content).encode("utf-8")
     if len(body) > limit:
         raise ValueError("CCP local request exceeds the bounded control envelope")
     connection = http.client.HTTPConnection("127.0.0.1", CONTROL_PORT, timeout=timeout)
     try:
-        connection.request("POST", NOTE_CONTENT_ROUTE if note_content else "/ccp", body, {
+        connection.request("POST", route, body, {
             "Authorization": "Bearer " + secret, "Content-Type": "application/json",
         })
         response = connection.getresponse()
-        raw = response.read(limit + 1)
-        if len(raw) > limit:
+        raw = response.read(response_limit + 1)
+        if len(raw) > response_limit:
             raise RuntimeError("CCP local response exceeds its bound")
         result = json.loads(raw)
         if not isinstance(result, dict):
@@ -124,9 +132,9 @@ def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: floa
         connection.close()
 
 
-# No parameters: starts a hidden owner only if the loopback control port is unoccupied.
-# Raises OSError or RuntimeError for identity, launch, conflicting-version or startup failure.
-def ensure_runtime() -> str:
+# required_capability: Optional additive feature required by this client.
+# Raises OSError or RuntimeError for identity, startup or a broker lacking the required feature.
+def ensure_runtime(*, required_capability: str | None = None) -> str:
     if control_port_available():
         # The child re-acquires the exclusive bind before reading any state. If
         # another launcher wins this race, both clients authenticate that owner.
@@ -137,7 +145,12 @@ def ensure_runtime() -> str:
         try:
             secret = control_secret()
             remaining = max(0.01, deadline - time.monotonic())
-            exchange("health", {}, secret, timeout=min(2.0, remaining))
+            health = exchange("health", {}, secret, timeout=min(2.0, remaining))
+            if required_capability and required_capability not in health.get("capabilities", ()):
+                raise RuntimeError(
+                    "The running Cody broker does not support Voice. Close and reopen Codex "
+                    "with the updated Cody plugin so the new broker can start."
+                )
             return secret
         except (ConnectionRefusedError, FileNotFoundError, TimeoutError) as error:
             last_error = error
@@ -290,8 +303,9 @@ class ControlHandler(BaseHTTPRequestHandler):
     # No parameters: authenticates before decoding any request body or mutating service state.
     def do_POST(self) -> None:
         note_content = self.path == NOTE_CONTENT_ROUTE
+        note_audio = self.path == NOTE_AUDIO_ROUTE
         try:
-            if self.path not in ("/ccp", NOTE_CONTENT_ROUTE) or not hmac.compare_digest(
+            if self.path not in ("/ccp", NOTE_CONTENT_ROUTE, NOTE_AUDIO_ROUTE) or not hmac.compare_digest(
                 self.headers.get("Authorization", ""), "Bearer " + self.server.secret
             ):
                 raise ValueError("CCP local control authentication failed")
@@ -302,10 +316,12 @@ class ControlHandler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length), object_pairs_hook=ccp.unique_state_object)
             if not isinstance(request, dict) or set(request) != {"version", "operation", "payload"}:
                 raise ValueError("CCP local envelope is malformed")
-            if request["version"] != ccp.SERVER_VERSION:
-                raise ValueError("CCP runtime version differs; close old CCP clients before updating")
+            if request["version"] != CONTROL_PROTOCOL_VERSION:
+                raise ValueError("CCP local control protocol differs; close old CCP clients before updating")
             if note_content and not note_content_request(request["operation"], request["payload"]):
                 raise ValueError("This CCP route accepts only work note content tools")
+            if note_audio != (request["operation"] == "voice/notes/audio"):
+                raise ValueError("Original work-note audio requires the dedicated local route")
             result = dispatch(self.server, request["operation"], request["payload"])
             status, response = 200, {"result": result}
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
@@ -358,7 +374,8 @@ def voice_panel_settings(server, operation, payload):
         "api_key_available": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
         "ask_error": voice["ask_unavailable_reason"], "live_error": voice["live_unavailable_reason"],
         "followed_chat": bool(thread), "chat_title": title, "context_available": context_available,
-        "active": [{"mode": item["purpose"], "input_ended": item["pc_received"],
+        "active": [{"mode": item["purpose"], "connecting": item.get("connecting", False),
+                    "input_ended": item["pc_received"],
                     "reply_streaming": item["reply_streaming"]}
                    for item in voice["recordings"] if item["active"] and item["device_id"] in connected],
     }
@@ -373,7 +390,7 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
         raise ValueError("CCP operation payload must be an object")
     server.service.responder.require_running()
     if operation == "health":
-        return {"version": ccp.SERVER_VERSION}
+        return {"version": ccp.SERVER_VERSION, "capabilities": list(CONTROL_CAPABILITIES)}
     if operation in {"bridge/status", "bridge/start", "bridge/stop"} and payload:
         raise ValueError("This companion control operation requires an empty object")
     if operation == "bridge/start":
@@ -388,6 +405,15 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
         return {"status": "stopping"}
     if operation == "bridge/status":
         return bridge_status(server)
+    if operation == "studio/telemetry":
+        if payload:
+            raise ValueError("Studio telemetry requires an empty object")
+        from ccp_studio_telemetry import broker_observation
+        return broker_observation(server.service.responder, server.service.activity)
+    if operation == "voice/notes/audio":
+        with server.lease_lock:
+            server.last_transport_activity = time.monotonic()
+        return server.service.responder.audio.notes.original_audio(payload)
     if operation in ("voice/settings/read", "voice/settings/set"):
         with server.lease_lock:
             server.last_transport_activity = time.monotonic()

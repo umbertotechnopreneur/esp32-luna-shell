@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import base64
 import io
 import json
 import os
@@ -137,6 +138,9 @@ class WorkNoteLifecycle(unittest.TestCase):
             self.tool("confirm", revision=review["revision"])
         confirmed = self.tool("confirm", revision=edited["revision"])
         self.assertEqual(self.tool("confirm", revision=edited["revision"]), confirmed)
+        self.assertFalse(self.tool("read")["recorded_audio"])
+        with self.assertRaisesRegex(ValueError, "no longer available"):
+            self.service.original_audio({"note_id": self.note_id})
         self.service.close()
         self.service = self.new_service()
         self.assertEqual(self.service.accept_pcm(DEVICE, RECORDING, PCM), confirmed)
@@ -259,11 +263,73 @@ class WorkNoteLifecycle(unittest.TestCase):
         self.assertEqual(saved["revision"], review["revision"] + 1)
         self.assertEqual(saved["status"], "confirmed")
         self.assertEqual(self.service.run_tool("ccp_work_note_confirm", arguments), saved)
+        different = {**arguments, "draft": {**arguments["draft"], "title": "Other editor"}}
+        with self.assertRaisesRegex(ValueError, "already approved"):
+            self.service.run_tool("ccp_work_note_confirm", different)
+        with self.assertRaisesRegex(ValueError, "already approved"):
+            self.tool("confirm", revision=review["revision"])
         result = self.service.run_tool("ccp_work_note_read", {"note_id": note_id})
+        self.assertEqual(result["draft"]["title"], "Revised")
         self.assertEqual(result["transcript"], "Revised transcript")
         self.assertEqual(result["original_transcript"], review["transcript"])
         self.assertEqual(result["draft"]["actions"], [])
         self.assertEqual(self.transcriptions, 1)
+
+    # No parameters. A deliberate regeneration queues even when the transcript is unchanged.
+    # Raises AssertionError if it starts another transcription or retains the previous revision.
+    def test_regenerate_unchanged_source(self):
+        self.service.accept_pcm(DEVICE, RECORDING, PCM)
+        self.service.start()
+        review = self.wait_status("review")
+        self.service.close()
+        pending = self.tool("edit", revision=review["revision"], regenerate=True, transcript=SPOKEN)
+        self.assertEqual(pending["revision"], review["revision"] + 1)
+        self.assertEqual(pending["status"], "transcribed")
+        self.service.start()
+        second = self.wait_status("review")
+        self.assertEqual(second["draft"], make_draft(SPOKEN))
+        self.assertEqual((self.transcriptions, self.drafts), (1, [SPOKEN, SPOKEN]))
+
+    # No parameters. The local route returns the exact captured audio until approval.
+    # Raises AssertionError for audio leaks through an unrelated route or wrong credentials.
+    def test_original_audio_local_route(self):
+        full_clip = b"\x01\x00" * (16000 * 60)
+        self.service.accept_pcm(DEVICE, RECORDING, full_clip)
+        available = self.tool("read")
+        self.assertTrue(available["recorded_audio"])
+        self.assertNotIn("wav", available)
+        server = SimpleNamespace(secret="synthetic-private-control", lease_lock=threading.Lock(),
+                                 service=SimpleNamespace(responder=SimpleNamespace(
+                                     audio=SimpleNamespace(notes=self.service), require_running=Mock())))
+        connection = Mock()
+
+        # method: Actual HTTP method created by the same-user control client.
+        # path: Actual route chosen by the client.
+        # body: Serialized control request without any private source material.
+        # headers: Authorization and payload type from the client.
+        # Raises AssertionError if audio escapes the dedicated route or normal response bound.
+        def forward(method, path, body, headers):
+            self.assertEqual(method, "POST")
+            self.assertEqual(path, "/ccp/work-note-audio")
+            handler = SimpleNamespace(path=path, server=server, rfile=io.BytesIO(body), wfile=io.BytesIO(),
+                                      headers={**headers, "Content-Length": str(len(body))},
+                                      send_response=Mock(), send_header=Mock(), end_headers=Mock())
+            runtime.ControlHandler.do_POST(handler)
+            connection.getresponse.return_value = SimpleNamespace(status=handler.send_response.call_args.args[0],
+                                                                 read=io.BytesIO(handler.wfile.getvalue()).read)
+
+        connection.request.side_effect = forward
+        args = {"note_id": self.note_id}
+        with patch.object(runtime.http.client, "HTTPConnection", return_value=connection):
+            result = runtime.exchange("voice/notes/audio", args, server.secret)
+            with wave.open(io.BytesIO(base64.b64decode(result["wav"])), "rb") as audio:
+                self.assertEqual((audio.getframerate(), audio.getsampwidth(), audio.getnchannels()), (16000, 2, 1))
+                self.assertEqual(audio.readframes(audio.getnframes()), full_clip)
+            with self.assertRaises(RuntimeError):
+                runtime.exchange("voice/notes/audio", args, "incorrect-secret")
+            self.tool("discard", revision=available["revision"])
+            with self.assertRaisesRegex(RuntimeError, "no longer available"):
+                runtime.exchange("voice/notes/audio", args, server.secret)
 
     # No parameters: ensure disabled capture does not create storage or invoke the provider.
     # Raises AssertionError if the local opt-in boundary admits a note.

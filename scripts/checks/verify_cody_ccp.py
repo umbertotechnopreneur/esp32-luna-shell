@@ -1138,6 +1138,7 @@ class HookRoutingTests(unittest.TestCase):
         self.service.state.retained_keys.return_value = ccp.RetainedKeys(self.key, None)
         self.service.responder = Mock()
         self.service.responder.supports_events.return_value = True
+        self.service.responder.supports_reply_speech.return_value = False
         self.event_ns = 100_000_000_000
         self.usage = patch.object(self.service.activity._usage, "poll",
                                   side_effect=AssertionError("Hook routing must not read a native journal"))
@@ -1733,6 +1734,20 @@ class BrokerRecoveryTests(unittest.TestCase):
         diagnostics = contextlib.redirect_stderr(io.StringIO())
         diagnostics.__enter__()
         self.addCleanup(diagnostics.__exit__, None, None, None)
+
+    # No parameters. A package-only upgrade shares the existing authenticated envelope.
+    # Raises AssertionError if Voice tries to launch a competing broker or misreports an older owner.
+    def test_voice_checks_the_running_broker_capability(self) -> None:
+        with patch.object(runtime, "control_port_available", return_value=False):
+            with patch.object(runtime, "launch_runtime") as launch:
+                with patch.object(runtime, "control_secret", return_value=self.client._secret):
+                    with patch.object(runtime, "exchange", return_value={"version": "0.7.2"}) as exchange:
+                        self.assertEqual(runtime.ensure_runtime(), self.client._secret)
+                        with self.assertRaisesRegex(RuntimeError, "does not support Voice"):
+                            runtime.ensure_runtime(required_capability="voice")
+                        exchange.return_value = {"version": ccp.SERVER_VERSION, "capabilities": ["voice"]}
+                        self.assertEqual(runtime.ensure_runtime(required_capability="voice"), self.client._secret)
+            launch.assert_not_called()
 
     # self: Failed lease followed by the same authenticated broker identity.
     # Raises AssertionError if recovery rotates identity or clears an error before renewal succeeds.

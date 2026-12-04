@@ -96,6 +96,14 @@ def token_count(value: str, name: str) -> int | None:
 def decode_projection(fields: dict[str, str]) -> TechnicalProjection:
     if tuple(fields) != (*FIELDS, "proof"):
         raise ValueError("TECH fields must follow the fixed authenticated order")
+    return decode_observation({key: fields[key] for key in FIELDS[3:]})
+
+
+# fields: TECH application fields from one coherent source projection, without a transport envelope.
+# Raises ValueError for an incomplete, inconsistent or unrepresentable source measurement.
+def decode_observation(fields: dict[str, str]) -> TechnicalProjection:
+    if set(fields) != set(FIELDS[3:]):
+        raise ValueError("TECH source observation has missing or unknown fields")
     for name, width in (("chat", 64), ("turn", 64), ("revision", 16), ("compactseq", 16)):
         if re.fullmatch(r"[0-9a-f]{" + str(width) + "}", fields[name]) is None:
             raise ValueError(f"TECH {name} identity encoding is malformed")

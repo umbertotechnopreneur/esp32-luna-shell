@@ -231,9 +231,31 @@ def control_port_available() -> bool:
     return True
 
 
+# No parameters. A Cody-specific setting can select an existing audio-capable interpreter.
+# Raises OSError or ValueError if an explicit selection is unreadable or cannot be used.
+def broker_python() -> str:
+    configured = os.environ.get("CODY_BROKER_PYTHON")
+    if configured is None and os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                configured, value_type = winreg.QueryValueEx(key, "CODY_BROKER_PYTHON")
+                if value_type not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                    raise ValueError("CODY_BROKER_PYTHON must be an executable path")
+        except FileNotFoundError:
+            pass
+    if configured is None:
+        return sys.executable
+    interpreter = Path(os.path.expandvars(configured))
+    if not interpreter.is_absolute() or not interpreter.is_file():
+        raise ValueError("CODY_BROKER_PYTHON must point to an existing absolute Python executable")
+    return str(interpreter)
+
+
 # server_script: Canonical installed broker entrypoint, never user command text.
-# Raises OSError or RuntimeError for unsupported platform, log ownership or launch failure.
+# Raises OSError, ValueError or RuntimeError for configuration, log ownership or launch failure.
 def launch_runtime(server_script: Path) -> None:
+    interpreter = broker_python()
     log_directory = runtime_directory() / "artifacts" / "logs"
     log_directory.mkdir(parents=True, exist_ok=True)
     with (log_directory / "runtime.log").open("ab", buffering=0) as output:
@@ -244,7 +266,7 @@ def launch_runtime(server_script: Path) -> None:
             raise RuntimeError("CCP runtime supports Windows and Linux")
         # The widget's existing guardian retains process ownership on both platforms.
         subprocess.Popen(
-            [sys.executable, "-B", str(server_script), "--broker"],
+            [interpreter, "-B", str(server_script), "--broker"],
             stdin=subprocess.DEVNULL, stdout=output, stderr=output,
             close_fds=True, **options,
         )
