@@ -14,8 +14,8 @@ struct Status {
     esp_err_t error;
 };
 
-// No parameters: resets a completed response before admitting another.
-// Exception: Cannot replace a response whose codec tail is still draining.
+// No parameters: reserve speech output for one conversation, including any gaps between Live segments.
+// Exception: Cannot replace a conversation whose codec tail is still draining.
 esp_err_t reset();
 // No parameters: returns the worker's bounded playout and backpressure projection.
 Status status();
@@ -26,5 +26,8 @@ esp_err_t enqueue(const uint8_t *pcm, size_t frames);
 // discard: Drop network blocks not submitted to the mixer. Already handed-off
 // frames finish through the codec, so retired_frames can be reported accurately.
 void finish(bool discard);
+// No parameters: discard unaired blocks and return the reservation after mixer retirement.
+// Exception: None. Terminal and pre-START cancellation paths may call this more than once.
+void release();
 
 } // namespace LUNASHELL::voice_reply

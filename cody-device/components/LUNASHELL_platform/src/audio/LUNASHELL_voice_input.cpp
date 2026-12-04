@@ -93,7 +93,7 @@ esp_err_t publish(LUNASHELL::VoiceInputPhase phase, esp_err_t error = ESP_OK,
                   LUNASHELL::VoiceInputFailure failure = LUNASHELL::VoiceInputFailure::None)
 {
     if (!LUNASHELL::voice_input_phase_active(phase)) {
-        LUNASHELL::voice_reply::finish(true);
+        if (s_observation.mode != LUNASHELL::VoiceInputMode::Dictation) LUNASHELL::voice_reply::release();
         s_observation.reply_playing = false;
     }
     s_observation.phase = phase;
@@ -109,6 +109,8 @@ esp_err_t publish(LUNASHELL::VoiceInputPhase phase, esp_err_t error = ESP_OK,
     if (result != ESP_OK) ESP_LOGE(kTag, "Canonical voice input publication failed (%s)", esp_err_to_name(result));
     if (error != ESP_OK) ESP_LOGE(kTag, "Voice input operation failed (%s)", esp_err_to_name(error));
     if (result != ESP_OK) {
+        if (s_observation.mode != LUNASHELL::VoiceInputMode::Dictation) LUNASHELL::voice_reply::release();
+        s_observation.reply_playing = false;
         s_observation.phase = s_observation.end_sent ? LUNASHELL::VoiceInputPhase::Unconfirmed : LUNASHELL::VoiceInputPhase::Failed;
         s_observation.countdown_seconds = 0;
         s_observation.error = result;
@@ -332,7 +334,8 @@ esp_err_t set_reply_playing(bool playing)
 // Exception: Authenticated semantic/codec failures terminate the current voice session.
 esp_err_t receive_control(size_t received, int64_t now)
 {
-    if (!s_control.pending || received < kHeader + 5 + 16 || received > sizeof(s_reply) ||
+    if (s_observation.phase == LUNASHELL::VoiceInputPhase::Cancelling ||
+        !s_control.pending || received < kHeader + 5 + 16 || received > sizeof(s_reply) ||
         s_reply[46] != s_control.pending || std::memcmp(s_reply, "CYA2", 4) ||
         std::memcmp(s_reply + 4, s_packet + 4, 38) || get32(s_reply + 42) <= s_control.acknowledged)
         return ESP_OK;
@@ -620,7 +623,8 @@ static esp_err_t cancel_voice_input_locked()
 {
     using LUNASHELL::VoiceInputPhase;
     s_count = s_silence_samples = 0;
-    LUNASHELL::voice_reply::finish(true);
+    if (s_observation.mode != LUNASHELL::VoiceInputMode::Dictation) LUNASHELL::voice_reply::release();
+    s_observation.reply_playing = false;
     s_countdown_deadline_us = 0;
     if (!s_begun) {
         // No END can have left before START acknowledgement; the PC expires partial state.

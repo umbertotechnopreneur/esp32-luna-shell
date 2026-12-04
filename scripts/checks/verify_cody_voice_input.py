@@ -43,6 +43,13 @@ class VoiceInputBoundaries(unittest.TestCase):
         (output / "voice_input_owner_under_test.inc").write_text(
             "\n\n".join(function_text(source, signature, str(source_path)) for signature in signatures),
             encoding="utf-8")
+        reply_path = source_path.with_name("LUNASHELL_voice_reply.cpp")
+        reply_source = reply_path.read_text(encoding="utf-8")
+        reply_signatures = ("void close_playback(", "void retire_playback(", "esp_err_t reset(",
+                            "void finish(", "void release(")
+        (output / "voice_reply_owner_under_test.inc").write_text(
+            "\n\n".join(function_text(reply_source, signature, str(reply_path)) for signature in reply_signatures),
+            encoding="utf-8")
         executable = output / "voice-input-owner.exe"
         run_stage(compile_command(resolve_compiler(None),
             [str(output), "scripts/tests/cody_native", "cody-device/components/LUNASHELL_platform/include"],

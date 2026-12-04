@@ -1,4 +1,5 @@
 #include "LUNASHELL_voice_reply.hpp"
+#include "LUNASHELL_audio_conversation.hpp"
 #include "LUNASHELL_platform.h"
 #include "LUNASHELL_clock.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
@@ -18,12 +19,13 @@ struct Block {
     size_t frames = 0;
 };
 constexpr size_t kCapacity = 3;
+constexpr unsigned kHandoffAttempts = 100;
 EXT_RAM_BSS_ATTR Block s_blocks[kCapacity];
 std::mutex s_lock;
 TaskHandle_t s_task = nullptr;
 size_t s_read = 0, s_count = 0;
 uint32_t s_request = 0, s_retired = 0;
-bool s_active = false, s_closing = false;
+bool s_active = false, s_closing = false, s_discard = false, s_releasing = false;
 esp_err_t s_error = ESP_OK;
 
 // No parameters: reuse Cody's canonical local clock and current Sounds policy before audible output.
@@ -35,6 +37,58 @@ esp_err_t output_allowed()
     const auto error = DeviceSnapshotService::instance().readClockObservation(clock);
     if (error != ESP_OK) return error;
     return clock_cue_policy(clock) == ClockCuePolicy::Allowed ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+// discard: Drop blocks that have not been handed off to the mixer. Caller holds s_lock.
+// Exception: None.
+void close_playback(bool discard)
+{
+    if (!s_active) return;
+    s_closing = true;
+    if (discard) {
+        s_discard = true;
+        s_count = 0;
+    }
+    xTaskNotifyGive(s_task);
+}
+
+// error: Original playback or retirement result.
+// submitted: Number of source frames consumed by a successful terminal mixer drain.
+// Exception: None. Session release cannot reopen synthesis while the worker still owns the mixer.
+void retire_playback(esp_err_t error, uint32_t submitted)
+{
+    std::lock_guard<std::mutex> guard(s_lock);
+    s_error = error;
+    s_retired = error == ESP_OK ? submitted : 0;
+    s_active = s_closing = s_discard = false;
+    s_count = s_read = 0;
+    if (s_releasing) {
+        s_releasing = false;
+        conversation_speech_reserved.store(false, std::memory_order_release);
+    }
+}
+
+// request: Response segment owned by this worker.
+// skipped: True if Stop or interrupt discarded the block before audio acquired it.
+// Exception: Returns the original audio policy or admission error after a bounded handoff.
+esp_err_t begin_playback(uint32_t request, bool &skipped)
+{
+    for (unsigned attempt = 0; attempt < kHandoffAttempts; ++attempt) {
+        {
+            std::lock_guard<std::mutex> guard(s_lock);
+            if (s_discard) {
+                skipped = true;
+                return ESP_OK;
+            }
+        }
+        const auto policy = output_allowed();
+        if (policy != ESP_OK) return policy;
+        const auto error = LUNASHELL_audio_begin_speech(16000, request);
+        if (error != ESP_ERR_NOT_FINISHED || attempt + 1 == kHandoffAttempts) return error;
+        // The old synthesis owner observes the reservation and retires its stream on its own task.
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return ESP_ERR_NOT_FINISHED;
 }
 
 // unused: The single producer of the speech mixer stream is owned by this task.
@@ -62,11 +116,14 @@ void play(void *unused)
             }
             esp_err_t error = ESP_OK;
             if (block.frames) {
-                error = output_allowed();
-                if (!opened && error == ESP_OK) {
-                    error = LUNASHELL_audio_begin_speech(16000, request);
-                    opened = error == ESP_OK;
+                bool skipped = false;
+                if (opened) {
+                    std::lock_guard<std::mutex> guard(s_lock);
+                    skipped = s_discard;
                 }
+                error = opened ? output_allowed() : begin_playback(request, skipped);
+                if (skipped) continue;
+                opened = opened || error == ESP_OK;
                 if (opened && error == ESP_OK) {
                     error = LUNASHELL_audio_write_speech(block.samples, block.frames, request);
                     if (error == ESP_OK) submitted += static_cast<uint32_t>(block.frames);
@@ -77,13 +134,7 @@ void play(void *unused)
                 const auto drain = LUNASHELL_audio_end_speech(request, error);
                 if (error == ESP_OK) error = drain;
             }
-            {
-                std::lock_guard<std::mutex> guard(s_lock);
-                s_error = error;
-                s_retired = error == ESP_OK ? submitted : 0;
-                s_active = s_closing = false;
-                s_count = s_read = 0;
-            }
+            retire_playback(error, submitted);
             if (error != ESP_OK) ESP_LOGE("Cody_voice_reply", "Play or retire reply: %s", esp_err_to_name(error));
             submitted = 0;
             opened = false;
@@ -93,15 +144,17 @@ void play(void *unused)
 }
 } // namespace
 
-// No parameters: a new network response cannot displace an active codec owner.
+// No parameters: reserve the output for a new conversation.
+// Exception: Refuses suppressed output or a previous conversation that is still retiring.
 esp_err_t reset()
 {
     const auto policy = output_allowed();
     if (policy != ESP_OK) return policy;
     std::lock_guard<std::mutex> guard(s_lock);
-    if (s_active) return ESP_ERR_NOT_FINISHED;
+    if (s_active || conversation_speech_reserved.load(std::memory_order_acquire)) return ESP_ERR_NOT_FINISHED;
     s_error = ESP_OK;
     s_retired = 0;
+    conversation_speech_reserved.store(true, std::memory_order_release);
     return ESP_OK;
 }
 
@@ -109,7 +162,8 @@ esp_err_t reset()
 Status status()
 {
     std::lock_guard<std::mutex> guard(s_lock);
-    return {s_active, s_count < kCapacity && !s_closing && s_error == ESP_OK, s_retired, s_error};
+    return {s_active, conversation_speech_reserved.load(std::memory_order_acquire) &&
+        s_count < kCapacity && !s_closing && s_error == ESP_OK, s_retired, s_error};
 }
 
 // pcm: Borrowed authenticated mono PCM16LE.
@@ -120,6 +174,7 @@ esp_err_t enqueue(const uint8_t *pcm, size_t frames)
     if (!pcm || !frames || frames > kBlockFrames) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> guard(s_lock);
     if (s_error != ESP_OK) return s_error;
+    if (!conversation_speech_reserved.load(std::memory_order_acquire)) return ESP_ERR_INVALID_STATE;
     if (s_closing || s_count == kCapacity) return ESP_ERR_NOT_FINISHED;
     if (!s_task && xTaskCreatePinnedToCoreWithCaps(play, "cody_reply", 6144, nullptr, 4,
             &s_task, tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) return ESP_ERR_NO_MEM;
@@ -141,13 +196,24 @@ esp_err_t enqueue(const uint8_t *pcm, size_t frames)
 void finish(bool discard)
 {
     std::lock_guard<std::mutex> guard(s_lock);
-    if (!s_active) return;
-    s_closing = true;
-    if (discard) s_count = 0;
-    xTaskNotifyGive(s_task);
+    close_playback(discard);
+}
+
+// No parameters: end the conversation and return the reservation when its mixer output retires.
+// Exception: None. An idle conversation returns the reservation synchronously.
+void release()
+{
+    std::lock_guard<std::mutex> guard(s_lock);
+    if (!conversation_speech_reserved.load(std::memory_order_acquire)) return;
+    if (s_active) {
+        s_releasing = true;
+        close_playback(true);
+    } else {
+        conversation_speech_reserved.store(false, std::memory_order_release);
+    }
 }
 #else
-// No parameters: notes and native dictation remain available on microphone-only builds.
+// No parameters: native dictation remains available on microphone-only builds.
 esp_err_t reset() { return ESP_ERR_NOT_SUPPORTED; }
 // No parameters: no simulated or synthesized playback is reported.
 Status status() { return {false, false, 0, ESP_ERR_NOT_SUPPORTED}; }
@@ -156,5 +222,7 @@ Status status() { return {false, false, 0, ESP_ERR_NOT_SUPPORTED}; }
 esp_err_t enqueue(const uint8_t *pcm, size_t frames) { (void)pcm; (void)frames; return ESP_ERR_NOT_SUPPORTED; }
 // discard: No stream exists to retain or retire in this profile.
 void finish(bool discard) { (void)discard; }
+// No parameters: no conversation speech reservation exists in this profile.
+void release() {}
 #endif
 } // namespace LUNASHELL::voice_reply

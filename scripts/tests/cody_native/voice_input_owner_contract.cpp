@@ -1,5 +1,6 @@
 // Verbatim voice-owner functions with fake PCM/publication boundaries, never hardware.
 #include "LUNASHELL_voice_input.hpp"
+#include "LUNASHELL_audio_conversation.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -24,10 +25,20 @@ struct {
     uint32_t speech_frames = 0;
 } s_control;
 namespace LUNASHELL::voice_reply {
-// No parameters: a synthetic speaker owner is available for a fresh voice-mode request.
-esp_err_t reset() { return ESP_OK; }
-// discard: The fixture has no physical speaker queue. Track the canonical control flag instead.
-void finish(bool discard) { (void)discard; }
+std::mutex s_lock;
+bool s_active = false, s_closing = false, s_discard = false, s_releasing = false;
+size_t s_count = 0, s_read = 0;
+uint32_t s_retired = 0;
+esp_err_t s_error = ESP_OK, output_policy = ESP_OK;
+int s_task = 1;
+
+// No parameters. Supplies the fixture's current Sounds and clock policy.
+esp_err_t output_allowed() { return output_policy; }
+
+// task: Synthetic worker identity. The test explicitly retires the mixer prefix.
+void xTaskNotifyGive(int task) { assert(task == s_task); }
+
+#include "voice_reply_owner_under_test.inc"
 }
 bool s_begun, s_final, s_publication_pending, s_destination_refresh_requested;
 int64_t s_last_ack_at, s_countdown_deadline_us, now_us = 1000000;
@@ -116,6 +127,7 @@ int main()
         s_observation.phase = VoiceInputPhase::Idle;
         std::fill_n(s_destination_digest, sizeof(s_destination_digest), uint8_t{0xff});
         assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, &accepted, mode) == ESP_OK && accepted);
+        assert(conversation_speech_reserved.load());
         assert(published.mode == mode && std::strcmp(published.destination_title, "ChatGPT") == 0);
         for (const auto byte : s_destination_digest) assert(byte == 0);
         assert(beginVoiceInputCountdown(published.started_at_us, accepted) == ESP_OK && accepted);
@@ -126,7 +138,41 @@ int main()
         assert(s_observation.phase == VoiceInputPhase::Listening);
         assert(finishVoiceInput(published.started_at_us, accepted) == ESP_OK && accepted);
         assert(published.phase == VoiceInputPhase::Sending);
+        assert(conversation_speech_reserved.load());
+        // Ending a playback segment lets the mixer retire while Live still reserves future output.
+        if (mode == VoiceInputMode::Live) {
+            voice_reply::s_active = true;
+            voice_reply::finish(false);
+            assert(voice_reply::s_closing);
+            voice_reply::retire_playback(ESP_OK, 40);
+            assert(conversation_speech_reserved.load() && !voice_reply::s_active);
+        }
+        voice_reply::s_active = true;
+        s_observation.end_sent = true;
+        assert(publish(VoiceInputPhase::Delivered) == ESP_OK);
+        assert(conversation_speech_reserved.load() && voice_reply::s_releasing && voice_reply::s_discard);
+        voice_reply::retire_playback(ESP_OK, 80);
+        assert(!conversation_speech_reserved.load() && !voice_reply::s_releasing);
     }
+    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Live) == ESP_OK);
+    assert(conversation_speech_reserved.load());
+    assert(cancelVoiceInput() == ESP_OK && !conversation_speech_reserved.load());
+
+    injected_publication_error = ESP_FAIL;
+    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Ask) == ESP_FAIL);
+    assert(!conversation_speech_reserved.load());
+    injected_publication_error = ESP_OK;
+
+    voice_reply::output_policy = ESP_ERR_INVALID_STATE;
+    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Ask) == ESP_ERR_INVALID_STATE);
+    assert(!conversation_speech_reserved.load());
+    voice_reply::output_policy = ESP_OK;
+
+    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Live) == ESP_OK);
+    voice_reply::s_active = true;
+    assert(pauseVoiceInput() == ESP_OK && conversation_speech_reserved.load());
+    voice_reply::retire_playback(ESP_FAIL, 0);
+    assert(!conversation_speech_reserved.load());
     prepare();
     const int64_t pending_identity = published.started_at_us;
     feedVoiceInput(storage, 16000, true, ESP_OK);
