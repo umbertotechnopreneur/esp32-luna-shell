@@ -468,7 +468,7 @@ free-space rows. Its SD probe failure is UNCONFIRMED without a card-detect pin.
 The counter titled **Weekly limit reset** shows when the weekly allowance renews. Four large split
 tiles show days, hours, minutes and seconds. A tile that changes
 folds its old upper half toward the hinge for 100 ms, then unfolds its new
-lower half for 100 ms, matching the timing of the Windows widget. The date sits
+lower half for 100 ms. The date sits
 below the tiles in the smaller system face and shows a short month, local time
 and its UTC offset. UTC and the configured local offset alternate when both
 are available. The percentage below shows `0% left - limit reached` only for a

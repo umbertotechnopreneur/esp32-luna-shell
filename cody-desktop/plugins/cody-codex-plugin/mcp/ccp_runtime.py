@@ -466,7 +466,7 @@ def run_broker() -> int:
     return 0
 
 
-# server: Authenticated exclusive owner; widget presence never becomes a native MCP lease.
+# server: Authenticated exclusive owner; Codex presence requires a native MCP lease.
 def bridge_status(server: ControlServer) -> dict[str, Any]:
     activity = server.service.activity
     presence = server.service.responder.app_presence

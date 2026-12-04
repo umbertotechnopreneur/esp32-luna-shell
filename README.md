@@ -72,8 +72,6 @@ Standby, wake and battery behavior are described in the
 - [Use Cody](docs/cody/navigation.md) for setup, everyday controls and replies.
 - [Connect the PC plugin](cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody) or
   [install the plugin on Linux](cody-desktop/plugins/cody-codex-plugin/README.md#install-on-linux).
-- **Desktop widget:** [OpenAI Usage](cody-desktop/widgets/codex-status/README.md), a standalone
-  Windows/Linux widget for Codex allowance, tokens, credits and reset countdown.
 - **Build something:** [Cody's native 2D interface](docs/cody/README.md),
   [Luna's Brookesia interface](docs/luna-shell/README.md), or the [shared hardware layer](docs/bsp/README.md).
 - **Find the details:** [documentation](docs/README.md),
@@ -86,7 +84,7 @@ entry point; [AGENTS.md](AGENTS.md) has the working agreements.
 ## Checkout layout
 
 - [cody-device/](cody-device/) contains the ESP32 firmware, hardware references, assets and host simulator.
-- [cody-desktop/](cody-desktop/) contains the Cody Codex plugin and the OpenAI Usage widget.
+- [cody-desktop/](cody-desktop/) contains the Cody Codex plugin.
 - [docs/](docs/README.md) contains user guides, engineering references and the screen catalog.
 - [scripts/](scripts/README.md) contains the device console and development tools; run device operations through `scripts/device.ps1` from the repository root.
 - `artifacts/` holds generated local output.

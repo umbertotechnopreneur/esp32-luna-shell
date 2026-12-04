@@ -242,7 +242,6 @@ def launch_runtime(server_script: Path) -> None:
             options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
         elif not sys.platform.startswith("linux"):
             raise RuntimeError("CCP runtime supports Windows and Linux")
-        # The widget's existing guardian retains process ownership on both platforms.
         subprocess.Popen(
             [sys.executable, "-B", str(server_script), "--broker"],
             stdin=subprocess.DEVNULL, stdout=output, stderr=output,

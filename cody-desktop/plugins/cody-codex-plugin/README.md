@@ -14,9 +14,9 @@ and IP connectivity.
 CCP **0.7.2** includes the local Studio telemetry reader and handles native tool records
 with the call identity after the arguments. Its local control protocol remains **0.7.1**
 so a newly installed client can read the broker owned by an already open Codex chat.
-The installed plugin provides one local owner for Codex and the Windows/Linux companion
-control panel. Codex activity and semantic questions retain their own identities.
-The panel reads genuine native MCP presence and original activity freshness.
+The installed plugin owns the local connection between Codex and Cody.
+Codex activity and semantic questions retain their own identities.
+The broker reports native MCP presence and retains the original activity timestamps.
 Its signed READY handshake retains the 0.6.4 endpoint-binding contract. Signed READY binds a fresh
 broker challenge to the observed device endpoint. Cody validates the endpoint
 and returns matching COMMITTED before the broker admits presence, events or
@@ -31,15 +31,11 @@ directory or arguments. A real MCP transport renews its own ten-second lease.
 Without it, a broker started by a hook exits after 60 seconds without another
 hook; a running Codex window alone is not that transport. Inspect the native
 resolved MCP configuration and startup result when diagnosing idle disconnects.
-The companion panel can explicitly retain the same owner while the widget is
-open or in its tray, including with Codex closed. That lifetime request is not
-an MCP lease and cannot establish Codex presence. The existing widget guardian
-remains responsible for its child processes; no OS startup service is installed.
 
-## Local companion control
+## Local broker control
 
-The native Windows/Linux panel calls `mcp/ccp_server.py --control <operation>`
-with a bounded JSON object on stdin. Output is one `{ "result": ... }` or
+The local control command `mcp/ccp_server.py --control <operation>` accepts
+a bounded JSON object on stdin. Output is one `{ "result": ... }` or
 `{ "error": { "code": ..., "message": ... } }` envelope. Secrets are never
 command-line arguments or returned by status reads.
 
@@ -78,13 +74,12 @@ also carries `provider_source`; source identity is `codex` or `local`. A genuine
 open native MCP transport selects Codex even without an active chat. Activity
 freshness remains independent; stale work becomes unavailable. Device status
 additionally requires a retained authenticated connection without pending pairing.
-A disconnected device reports unavailable instead of claiming what its physical
-display currently shows. Polling and widget lifetime cannot create native presence.
+A disconnected device reports its display status as unavailable. Codex presence
+requires an active native MCP lease.
 
-Without Codex, the device keeps its local companion mode. The computer-side
-control panel still needs the PC running. Existing name and clock operations use
-the original authenticated acknowledgement flow; an applied ACK confirms settings
-handling, not physical rendering.
+Without Codex, the device keeps its local companion mode. Name and clock
+operations use the authenticated acknowledgement flow. An applied ACK confirms
+that the device handled the setting.
 
 Cody Studio can observe the current plugin with the authenticated, read-only `studio/telemetry` operation. It reuses the per-user control service at `127.0.0.1:42119`. Run `.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase W04` from the repository root. For a specific chat on this PC, Studio also offers the explicit Session source. See the [native simulator guide](../../../cody-device/simulator/windows/studio.md#live-codex-on-windows).
 
