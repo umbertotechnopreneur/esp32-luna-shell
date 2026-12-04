@@ -402,6 +402,10 @@ def exercise(directory, mode):
         return
     wait_route("codex-choice")
     time.sleep(1.4)
+    if mode == "--live-counters":
+        from cody_live_counter_flow import exercise_live_counters
+        exercise_live_counters(device, directory, navigate, capture, heading, tap, swipe)
+        return
     if event_audio:
         exercise_event_playback(device, directory, audio_mode, navigate, capture)
         return
@@ -1570,10 +1574,11 @@ def main():
     if arguments not in ([], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
+                         ["--live-counters"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
         raise ValueError("Run without arguments for recovery, or choose --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
-                         "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, "
+                         "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
                          "--test-voice, --test-voice-host-output, --event-playback, "
                          "--event-playback-host-output, or --notification-quiet-audio")
     # Repeat in isolated native workers when two paths need independent owner state.

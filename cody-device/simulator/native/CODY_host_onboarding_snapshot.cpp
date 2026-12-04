@@ -167,6 +167,97 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_confirm_pc(uint32_t expected_att
     return ESP_OK;
 }
 
+#if defined(CODY_HOST_REAL_AUDIO)
+// input: Real PC observation for the simulator only, or null when the simulator feed is down.
+// size: Exact ABI size for an observation and zero for disconnection.
+// Exception: Rejects stale, out-of-bounds or unterminated source values before publishing.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_live_counters(
+    const CodyHostLiveCounters *input, size_t size)
+{
+    using namespace LUNASHELL;
+    if ((input && size != sizeof(*input)) || (!input && size != 0)) return ESP_ERR_INVALID_SIZE;
+    if (input && (strnlen(input->chat_id, sizeof(input->chat_id)) != 64 ||
+        strnlen(input->turn_id, sizeof(input->turn_id)) >= sizeof(input->turn_id) ||
+        strnlen(input->model, sizeof(input->model)) >= sizeof(input->model) ||
+        input->context_used < -1 || input->context_capacity < -1 || input->cumulative_tokens < -1 ||
+        input->usage_age_ms < -1 || input->usage_age_ms >= 120000 ||
+        input->weekly_remaining_bps < -1 || input->weekly_remaining_bps > 10000 ||
+        input->weekly_age_ms < -1 || input->weekly_age_ms >= 90000 ||
+        input->credits_milliunits < -1 || input->credits_unlimited > 1 ||
+        input->credits_age_ms < -1 || input->credits_age_ms >= 90000 ||
+        input->reset_vouchers < -1 || input->reset_vouchers > UINT32_MAX))
+        return ESP_ERR_INVALID_ARG;
+
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_seeded || s_notice_source_active || s_studio_inbox_active) return ESP_ERR_INVALID_STATE;
+    const auto now = esp_timer_get_time();
+    const auto &wifi = s_snapshot.radios.wifi;
+    if (input && (!wifi.connection_state_valid || !wifi.connected || !wifi.ip_acquired))
+        return ESP_ERR_INVALID_STATE;
+    auto &link = s_snapshot.radios.codex_link;
+    link = {};
+    auto &technical = s_snapshot.codex_technical;
+    technical = {};
+    s_studio_weekly = {};
+    s_studio_account = {};
+    s_studio_statistics = input != nullptr;
+    if (input) {
+        snapshot_detail::mark_sample_success(link, now);
+        link.retained_link_present = true;
+        set_studio_pc_ready(link, now);
+        auto &activity = link.activity;
+        snapshot_detail::mark_sample_success(activity, now);
+        std::memcpy(activity.chat_id, input->chat_id, sizeof(activity.chat_id));
+        activity.state = CodexActivityState::Unavailable;
+        activity.revision = s_snapshot.sequence + 1;
+
+        snapshot_detail::mark_sample_success(technical, now);
+        std::memcpy(technical.chat_id, input->chat_id, sizeof(technical.chat_id));
+        std::memcpy(technical.turn_id, input->turn_id, sizeof(technical.turn_id));
+        technical.received_at_us = now;
+        technical.revision = activity.revision;
+        if (input->model[0]) {
+            std::memcpy(technical.model, input->model, sizeof(technical.model));
+            technical.model_valid = true;
+            technical.model_source = CodexModelSource::HookMetadata;
+        }
+        if (input->usage_age_ms >= 0) {
+            technical.usage_age_at_receive_us = static_cast<uint64_t>(input->usage_age_ms) * 1000;
+            technical.used_valid = input->context_used >= 0;
+            technical.capacity_valid = input->context_capacity > 0;
+            technical.cumulative_valid = input->cumulative_tokens >= 0;
+            if (technical.used_valid) technical.used = input->context_used;
+            if (technical.capacity_valid) technical.capacity = input->context_capacity;
+            if (technical.cumulative_valid) technical.cumulative = input->cumulative_tokens;
+            technical.context_valid = technical.used_valid && technical.capacity_valid;
+        }
+        if (input->weekly_age_ms >= 0 && input->weekly_remaining_bps >= 0 && input->weekly_reset_epoch > 0) {
+            snapshot_detail::mark_sample_success(s_studio_weekly, now);
+            s_studio_weekly.remaining_basis_points = static_cast<uint16_t>(input->weekly_remaining_bps);
+            s_studio_weekly.reset_unix_seconds = input->weekly_reset_epoch;
+            s_studio_weekly.source_age_at_receive_ms = static_cast<uint32_t>(input->weekly_age_ms);
+        }
+        if (input->credits_age_ms >= 0 &&
+            (input->credits_unlimited || input->credits_milliunits >= 0 || input->reset_vouchers >= 0)) {
+            snapshot_detail::mark_sample_success(s_studio_account, now);
+            s_studio_account.source_age_at_receive_ms = static_cast<uint32_t>(input->credits_age_ms);
+            if (input->credits_unlimited) {
+                s_studio_account.credits_kind = CodexCreditKind::Unlimited;
+            } else if (input->credits_milliunits >= 0) {
+                s_studio_account.credits_kind = CodexCreditKind::Finite;
+                s_studio_account.credit_milliunits = static_cast<uint64_t>(input->credits_milliunits);
+            }
+            if (input->reset_vouchers >= 0) {
+                s_studio_account.reset_vouchers_valid = true;
+                s_studio_account.reset_vouchers = static_cast<uint32_t>(input->reset_vouchers);
+            }
+        }
+    }
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+#endif
+
 namespace CODY::host_onboarding {
 // No parameters. Prime an empty, connected PC inbox before a separate publication.
 // Exception: Rejects a missing host or network and refuses to replace an active fixture.
