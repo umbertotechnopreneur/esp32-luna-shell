@@ -1037,6 +1037,33 @@ class StateRegistry:
             "revision": hex64(self._revision),
         }
 
+    # pc_id: Authenticated owner of this device connection.
+    # recipient: Confirmed device and key association for pending question lookup.
+    # view, chat_id: Active directory or an explicitly opened chat's grouped activity.
+    # offset, anchor: Requested event page or exact inclusive group identity.
+    # colors: Project colors cached by the native metadata reader, keyed by original session ID.
+    def compact_chat_page(self, pc_id: str, recipient: Recipient, view: str,
+                          chat_id: str, offset: int, anchor: str, colors: dict[str, int]) -> str:
+        from ccp_compact_chat import directory, events, pack_page
+
+        source = self.binding(pc_id)["source_id"]
+        with self._lock:
+            if self._storage_failure is not None:
+                return pack_page(source, 2)
+            if view == "events":
+                return events(self._records, self._epoch, chat_id, offset, anchor, source)
+            pending: dict[str, int] = {}
+            if self._questions is not None:
+                try:
+                    for ticket in self._questions.state_questions(*recipient):
+                        if ticket.question_state == "open" and ticket.ticket_state == "pending" and ticket.chat_id:
+                            identity = token("chat", (ticket.chat_id,))
+                            pending[identity] = max(pending.get(identity, 0), ticket.observed_ns)
+                except RegistryStorageError:
+                    return pack_page(source, 2)
+            blocked = self._capacity_failure is not None and self._capacity_failure[0] == self._revision
+            return directory(self._records, self._epoch, time.monotonic_ns(), pending, source, blocked, colors)
+
     # pc_id: Retained broker identity used in the authenticated source binding.
     # request: Validated resync or next document from the current wire session.
     # limits: Exact negotiated schema pool limits.

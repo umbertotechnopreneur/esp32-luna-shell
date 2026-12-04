@@ -300,7 +300,7 @@ def derive_verifier(code: str, salt_hex: str) -> bytes:
 # Raises ValueError for malformed, ambiguous, oversized, or duplicate fields.
 def parse_datagram(message: bytes) -> tuple[str, dict[str, str]]:
     limit = (interactions.MAX_EVENT_DATAGRAM_BYTES if message.startswith(b"CCP1|EVENT|") else
-             MAX_ACTIVITY_DATAGRAM_BYTES if message.startswith(b"CCP1|ACTIVITY|") else
+             MAX_ACTIVITY_DATAGRAM_BYTES if message.startswith((b"CCP1|ACTIVITY|", b"CCP1|CHATPAGE|")) else
              MAX_TECHNICAL_DATAGRAM_BYTES if message.startswith(b"CCP1|TECH|") else
              MAX_ACCOUNT2_DATAGRAM_BYTES if message.startswith(b"CCP1|ACCOUNT2|") else
              MAX_ACCOUNT_DATAGRAM_BYTES if message.startswith(b"CCP1|ACCOUNT|") else MAX_DATAGRAM_BYTES)
@@ -331,7 +331,7 @@ def encode_datagram(kind: str, fields: list[tuple[str, str]]) -> bytes:
     text = "|".join([PROTOCOL, kind, *[f"{name}={value}" for name, value in fields]])
     payload = text.encode("ascii")
     limit = (interactions.MAX_EVENT_DATAGRAM_BYTES if kind == "EVENT" else
-             MAX_ACTIVITY_DATAGRAM_BYTES if kind in {"ACTIVITY", "INBOX"} else
+             MAX_ACTIVITY_DATAGRAM_BYTES if kind in {"ACTIVITY", "INBOX", "CHATPAGE"} else
              MAX_TECHNICAL_DATAGRAM_BYTES if kind == "TECH" else
              MAX_ACCOUNT2_DATAGRAM_BYTES if kind == "ACCOUNT2" else
              MAX_ACCOUNT_DATAGRAM_BYTES if kind == "ACCOUNT" else MAX_DATAGRAM_BYTES)
@@ -975,6 +975,9 @@ class CompanionResponder:
         if kind == "APPCAP":
             self._accept_app_capability(fields, source)
             return
+        if kind == "CHATCAP":
+            self._accept_chat_page(fields, source)
+            return
         if kind == "INBOXCAP":
             self._accept_inbox_capability(fields, source)
             return
@@ -1416,6 +1419,18 @@ class CompanionResponder:
                 or int(fields["offset"]) >= interactions.MAX_TICKETS
                 or not interactions.IDENTITY.fullmatch(fields["dismiss"])):
             raise ValueError("CCP inbox capability fields malformed")
+        peer = self._display_request_peer(fields, source, names, "inbox-cap-v1")
+        self._publish_inbox(fields["device"], peer, fields["offset"], fields["dismiss"])
+
+    # fields: Structurally validated request including heartbeat identity and proof.
+    # source: Endpoint that actually sent the request.
+    # names, domain: Ordered HMAC fields and purpose of this display request.
+    # Raises ValueError if the active key, association, endpoint or heartbeat does not match.
+    def _display_request_peer(self, fields: dict[str, str], source: tuple[str, int],
+                              names: tuple[str, ...], domain: str) -> EventPeer:
+        for name in ("device", "pc", "nonce", "proof"):
+            if HEX_PATTERNS[name].fullmatch(fields[name]) is None:
+                raise ValueError("Malformed display request identity")
         with self._event_lock:
             peer = self._event_peers.get(fields["device"])
         active = self._state.retained_keys(fields["device"]).active
@@ -1424,9 +1439,35 @@ class CompanionResponder:
                 or source != peer.source or fields["nonce"] != peer.nonce
                 or not 0 <= time.monotonic() - peer.observed_at <= LIVENESS_TIMEOUT_SECONDS
                 or not hmac.compare_digest(active, peer.key)
-                or not hmac.compare_digest(make_proof(active, "inbox-cap-v1", *values), fields["proof"])):
-            raise ValueError("CCP inbox capability authentication failed")
-        self._publish_inbox(fields["device"], peer, fields["offset"], fields["dismiss"])
+                or not hmac.compare_digest(make_proof(active, domain, *values), fields["proof"])):
+            raise ValueError("CCP display request authentication failed")
+        return peer
+
+    # fields: One bounded page request correlated by the device's sequence and stable row anchor.
+    # source: Socket-observed requester. A retry obtains a current, independently authenticated page.
+    # Raises ValueError for malformed, unauthenticated or contradictory selection.
+    def _accept_chat_page(self, fields: dict[str, str], source: tuple[str, int]) -> None:
+        names = ("device", "pc", "nonce", "seq", "view", "chat", "offset", "anchor")
+        zero = "0000000000000000"
+        if (set(fields) != {*names, "proof"} or fields["view"] not in ("chats", "events")
+                or any(not re.fullmatch(r"[0-9a-f]{16}", fields[name]) for name in ("seq", "chat", "anchor"))
+                or fields["seq"] == zero or not re.fullmatch(r"0|[1-9][0-9]{0,4}", fields["offset"])):
+            raise ValueError("CCP chat page fields malformed")
+        offset = int(fields["offset"])
+        directory = fields["view"] == "chats"
+        if (offset > 65535 or directory != (fields["chat"] == zero)
+                or (directory and (offset or fields["anchor"] != zero))
+                or (fields["anchor"] != zero and offset > 1)):
+            raise ValueError("CCP chat page selection malformed")
+        peer = self._display_request_peer(fields, source, names, "chat-cap-v1")
+        recipient = (fields["device"], hashlib.sha256(peer.key).hexdigest())
+        colors = self._activity.project_colors() if directory else {}
+        page = self._activity.state_registry.compact_chat_page(
+            self._state.pc_id, recipient, fields["view"], fields["chat"], offset, fields["anchor"], colors)
+        values = [fields[name] for name in names] + [page]
+        payload = encode_datagram("CHATPAGE", list(zip((*names, "data"), values))
+                                  + [("proof", make_proof(peer.key, "chat-page-v1", *values))])
+        self._socket.sendto(payload, source)
 
     # device and peer: Confirmed inbox reader and its current authenticated endpoint.
     # offset and dismiss: Validated page index and ticket to dismiss (zero for no dismissal).

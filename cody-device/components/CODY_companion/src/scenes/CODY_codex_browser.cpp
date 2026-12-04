@@ -214,6 +214,7 @@ esp_err_t read_chat(CodexBrowser &browser, Domain::ChatId chat)
     Domain::StateQuery request{};
     request.kind = StateQueryKind::Chat;
     request.chat = chat;
+    request.compact_chat_metadata = browser.route != Route::Turns;
     return DeviceSnapshotService::instance().readCodexDomainObservation(request, browser.observation);
 }
 

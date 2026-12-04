@@ -682,6 +682,10 @@ def exercise(directory, mode):
         print(f"Both informational arrivals left the same Counter and pin visible. Both records "
               f"remained unread until opened from Notifications. Native screenshots: {directory}", flush=True)
         return
+    if mode == "--active-chat-scroll":
+        from cody_chat_scroll_check import exercise_active_chat_scroll
+        exercise_active_chat_scroll(device, navigate, capture, tap, swipe, CODEX_CHOICE_NOT_NOW)
+        return
     if mode == "--live-chat-flow":
         from cody_live_chat_flow import exercise_live_chat_flow
         exercise_live_chat_flow(device, directory, navigate, capture, tap, swipe, CODEX_CHOICE_NOT_NOW)
@@ -2026,11 +2030,11 @@ def main():
     if arguments not in ([], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
-                         ["--live-chat-flow"], ["--live-counters"], ["--interrupt-counter"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
+                         ["--active-chat-scroll"], ["--live-chat-flow"], ["--live-counters"], ["--interrupt-counter"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
         raise ValueError("Run without arguments for recovery, or choose --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
-                         "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-chat-flow, --live-counters, "
+                         "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --active-chat-scroll, --live-chat-flow, --live-counters, "
                          "--interrupt-counter, --codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "
                          "--test-voice-host-output, --event-playback, "
                          "--event-playback-host-output, or --notification-quiet-audio")

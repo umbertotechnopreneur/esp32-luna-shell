@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
 from ccp_interactions import EventKind, encode_payload
 from cody_ccp_simulator import LinkState, SimulatorEndpoint
-from cody_live_chat_source import import_chats
+from cody_live_chat_source import chat_view_reader, import_chats
 
 REPLY_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p)
 DISMISS_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p)
@@ -87,11 +87,7 @@ def exercise_live_chat_flow(device, directory, navigate, capture, tap, swipe, no
     publish = device.api.cody_host_publish_chat_event
     publish.argtypes = [ctypes.c_bool, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_bool]
     publish.restype = ctypes.c_int
-    read = device.api.cody_host_chat_view
-    read.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64),
-                     ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32),
-                     ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
-    read.restype = ctypes.c_int
+    view = chat_view_reader(device.api)
     if sys.platform == "win32" and "windowsapps" in (p.lower() for p in Path(sys.executable).parts):
         # Tcl 8.6 cannot stat the packaged Python's redirected install path
         # with ordinary Win32 spelling. Use the installed libraries in place.
@@ -145,19 +141,6 @@ def exercise_live_chat_flow(device, directory, navigate, capture, tap, swipe, no
         except (OSError, RuntimeError, ValueError) as error:
             print(f"Terminal dismissal failed ({type(error).__name__}): {error}", flush=True)
             return 0x103
-
-    # Returns the retired browser identity and stable row keys. A modal has no browser state.
-    def view():
-        route, index, count = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_uint32()
-        opened, followed = ctypes.c_uint64(), ctypes.c_uint64()
-        rows = (ctypes.c_uint64 * 3)()
-        err = read(ctypes.byref(route), ctypes.byref(opened), ctypes.byref(followed), ctypes.byref(index),
-                   rows, len(rows), ctypes.byref(count))
-        if err == 0x105:
-            return None
-        if err:
-            raise RuntimeError(f"Cannot inspect native chat view ({err:#x})")
-        return (route.value, opened.value, followed.value, index.value, tuple(rows[:count.value]))
 
     # pump: Update the dedicated Studio window and project the authenticated loopback transaction.
     # Pairing codes appear only on screen. The shared peer never receives a value printed by this check.

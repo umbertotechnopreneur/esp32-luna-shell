@@ -493,7 +493,7 @@ struct StudioMailbox {
     uint64_t followed_chat = 0;
     uint32_t activity_page = 0;
     uint32_t chat_row_count = 0;
-    std::array<uint64_t, 3> chat_rows{};
+    std::array<uint64_t, CODY::kActiveChatLimit> chat_rows{};
     CodyHostStudioCase request{};
     CodyHostStudioRouteRequest route_request{};
     CodyHostStudioWorkerRequest worker_request{};
@@ -572,6 +572,7 @@ void invalidate()
 {
     s_ui->state.retired.valid = false;
     s_ui->state.contact = Target::None;
+    s_ui->state.codex_browser.chat_touch = false;
     s_ui->state.counter_tapped_at_us = 0;
     s_ui->state.counter_pressed_at_us = 0;
     CODY::hide_pixel_demo(s_ui->character.pixel_demo);
@@ -2476,9 +2477,13 @@ esp_err_t render(const FrameView &frame, bool force = false,
         if (chat_page) {
             s_studio->opened_chat = browser.route == CODY::CodexBrowserRoute::Chats ? 0 : browser.chat.value;
             s_studio->followed_chat = browser.page.followed.value;
-            s_studio->activity_page = browser.page.page_index;
-            s_studio->chat_row_count = browser.page.count;
-            for (unsigned i = 0; i < browser.page.count; ++i) s_studio->chat_rows[i] = browser.page.rows[i].control.id;
+            const bool picker = browser.route == CODY::CodexBrowserRoute::Chats;
+            s_studio->activity_page = picker ? static_cast<uint32_t>(browser.chat_scroll) : browser.page.page_index;
+            s_studio->chat_row_count = 0;
+            for (unsigned i = 0; i < browser.page.count; ++i) {
+                if (!picker || CODY::codex_chat_row_visible(browser, i))
+                    s_studio->chat_rows[s_studio->chat_row_count++] = browser.page.rows[i].control.id;
+            }
         }
     }
 #endif
@@ -3018,6 +3023,7 @@ esp_err_t sample_touch()
     ui.state.pressed = sample.pressed;
     if (CODY::remote_interrupt_active() || ui.state.interrupt_touch_owned ||
         (ui.state.retired.valid && ui.state.retired.layer == Layer::Interrupt)) {
+        ui.state.codex_browser.chat_touch = false;
         if (pressed_edge && !ui.state.interrupt_touch_owned) {
             ui.state.interrupt_touch_valid = ui.state.retired.valid && ui.state.retired.layer == Layer::Interrupt;
             ui.state.interrupt_touch_owned = true;
@@ -3249,6 +3255,7 @@ esp_err_t sample_touch()
     if (!ui.state.retired.valid || ui.state.retired.display_revision != LUNASHELL_display_runtime_content_revision()) {
         ui.state.contact = Target::None;
         ui.state.qr_touch_active = false;
+        ui.state.codex_browser.chat_touch = false;
         ui.character.pixel_demo.touch_candidate = false;
         return ESP_OK;
     }
@@ -3337,6 +3344,21 @@ esp_err_t sample_touch()
             ui.state.scene.content.text_generation != previous_text || ui.state.scene.visible_characters != previous_visible ||
             ui.state.scene.content.visible_characters != previous_body;
         return error;
+    }
+    auto &browser = ui.state.codex_browser;
+    if (ui.state.retired.layer == Layer::CodexBrowser && browser.route == CODY::CodexBrowserRoute::Chats &&
+        (browser.chat_touch || (pressed_edge && ui.state.retired.content_revision == browser.revision))) {
+        CODY::CodexBrowserControl selected{};
+        bool back = false;
+        if (CODY::touch_codex_chat_list(browser, point, sample.pressed, pressed_edge, selected, back)) {
+            ui.state.contact = Target::None;
+            if (back) return activate(Target::CodexBrowserBack);
+            if (selected.action == CODY::CodexBrowserAction::Chat) {
+                (void)CODY::activate_codex_browser(browser, selected);
+                invalidate();
+            }
+            return ESP_OK;
+        }
     }
     if (sample.pressed) {
         const auto target = target_at(point);

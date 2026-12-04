@@ -132,8 +132,13 @@ def import_chats(api):
             observe(event, at, **fields)
         registry.observe_title(session, title, time.monotonic())
         rows.append(dict(id=int(token("chat", (session,)), 16), title=title, calls=len(calls), observed=cutoff))
-    # This is an in-process projection of the selected read-only journals. It never
-    # sends hooks, events or acknowledgements to any real Codex chat or the broker.
+    import_registry(api, registry)
+    return rows
+
+
+# api: Isolated native host which owns the real StateStore and rendered display.
+# registry: Bounded test registry. No observations are sent to the user's broker.
+def import_registry(api, registry):
     owner = "studio-chat-observation"
     binding = registry.binding(owner)
     request = dict(kind="resync", source_id=binding["source_id"], epoch=binding["epoch"],
@@ -148,4 +153,27 @@ def import_chats(api):
     result = push(data, len(data), *(int(envelope[k], 16) for k in ("source_id", "epoch", "revision", "request_id")))
     if result:
         raise RuntimeError(f"Native chat StateStore rejected the observed source ({result:#x})")
-    return rows
+
+
+# api: Native off-screen display whose most recent frame has retired.
+# Returns a reader for (route, opened, followed, scroll pixels or page, visible IDs).
+def chat_view_reader(api):
+    read = api.cody_host_chat_view
+    read.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64),
+                     ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32),
+                     ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+    read.restype = ctypes.c_int
+
+    # Returns the retired browser identity and stable row keys. A modal has no browser state.
+    def view():
+        route, index, count = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_uint32()
+        opened, followed = ctypes.c_uint64(), ctypes.c_uint64()
+        rows = (ctypes.c_uint64 * 5)()
+        err = read(ctypes.byref(route), ctypes.byref(opened), ctypes.byref(followed), ctypes.byref(index),
+                   rows, len(rows), ctypes.byref(count))
+        if err == 0x105:
+            return None
+        if err:
+            raise RuntimeError(f"Cannot inspect native chat view ({err:#x})")
+        return (route.value, opened.value, followed.value, index.value, tuple(rows[:count.value]))
+    return view

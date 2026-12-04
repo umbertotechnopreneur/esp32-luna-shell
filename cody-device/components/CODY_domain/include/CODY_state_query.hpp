@@ -44,6 +44,8 @@ struct StateQuery {
     StateCursor cursor{};
     // For a fresh ChatActivity read, include this stable event as the first visible row.
     uint64_t activity_anchor = 0;
+    // The chat picker reads its title from the same PC page as the tapped row.
+    bool compact_chat_metadata = false;
 };
 
 // Scalar metadata is copied; the renderer never retains a live-bank pointer.
