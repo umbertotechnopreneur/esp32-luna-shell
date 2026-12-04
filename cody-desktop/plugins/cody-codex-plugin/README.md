@@ -11,7 +11,7 @@ uses local MCP for Codex, CCP1 for pairing and companion services, and CCP2
 for authenticated vNext state synchronization. Pairing requires local Wi-Fi
 and IP connectivity.
 
-CCP **0.7.3** provides one local owner for Codex and the Windows/Linux companion
+CCP **0.7.4** provides one local owner for Codex and the Windows/Linux companion
 control panel. Codex activity and semantic questions retain their own identities.
 The panel reads genuine native MCP presence and original activity freshness.
 Its signed READY handshake retains the 0.6.4 endpoint-binding contract. Signed READY binds a fresh
@@ -189,69 +189,41 @@ file delivery; no transcript is invented. `ccp_audio_status` reports
 `delivery_scope=queue_admission_only`, the real queue ID, and
 `transcription_available=false`.
 
-The owner declined separately billed APIs on 15 October. Future built-in voice
-integration remains deferred until the existing Desktop host exposes a usable
-public ingress. The public experimental queue may change with Codex versions;
-setup/native errors remain visible instead of switching to a private integration.
+## Talk to ChatGPT from Cody
 
-## Work notes and spoken questions
+On Cody, open **Settings > Audio > Voice tools** after pairing the device and
+turning on Dictation. The paired Cody add-in uses `OPENAI_API_KEY` from its host
+environment and includes the two conversation modes below.
 
-Open **Cody Voice** from the repository root with:
-
-```powershell
-.\scripts\device.ps1 voice
-```
-
-Use the Python interpreter already configured for the companion service if the
-default launcher uses a different environment. Cody Voice requires an installed
-broker that advertises the Voice capability. After updating the plugin, reopen
-Codex so the new broker can take over the local endpoint. Set the per-user
-`CODY_BROKER_PYTHON` to an existing Python executable with the audio requirements
-when Codex runs its clients under a different interpreter.
-
-**Work notes** shows the transcript and the quote behind each proposed action.
-Play the original recording while reviewing a note. The broker releases the
-recording on approval or discard. **Save approved note** saves the displayed
-revision in one transaction and reports competing edits. **Copy actions** puts
-the selected text on the clipboard. Environment flags provide Voice mode
-defaults until you choose a setting for that mode.
-
-On the voice-enabled Cody firmware open **Settings > Audio > Voice tools**. Choose **Work note** to capture a clip, or **Talk to Cody** for a spoken question or Live conversation. The paired desktop plugin owns the API connection. Enable the modes in Cody Voice. For a headless broker, set the environment flags before startup. Keep the existing API key in the PC environment. These modes use their own API billing.
-
-| Mode | PC configuration | What happens |
-| --- | --- | --- |
-| Work note | `CODY_WORK_NOTES=1` | Save a clip of up to 60 seconds to the per-user PC inbox at END. Tap Save to submit. At 60 seconds capture pauses for Save or Cancel. Capture needs an authenticated PC, including when there is no followed chat. The worker uses `OPENAI_API_KEY` for `gpt-transcribe` and a structured draft from `gpt-6.2-sol`. |
-| Ask Cody | `CODY_VOICE_ASK=1` and `OPENAI_API_KEY` | Start a question and speak. Choose Send, or hold and release BOOT after listening begins. Realtime mini calls the PC for activity or context and streams its spoken response to Cody. |
-| Live conversation | `CODY_VOICE_LIVE=1` and `OPENAI_API_KEY` | Open a full-duplex GPT-Live session with the same two PC reads. Interrupt keeps the microphone open. Finish or disabling Live on the PC ends the conversation. The recording limit is five minutes. |
-
-The authenticated local audio link uses the plugin's audio requirements. Ask and Live also require [the optional WebSocket dependency](mcp/requirements-conversation.txt) in the plugin interpreter. `ccp_audio_status` reports the reason when a mode is unavailable. Its native queue fields describe the original Codex attachment route.
-
-### From microphone to review
+| Mode | How to use it |
+| --- | --- |
+| Ask Cody | Record a question, then tap **Send**. The add-in transcribes the clip with `gpt-transcribe`, sends that text to `gpt-realtime-2.1-mini`, and returns its spoken answer. |
+| Live conversation | Start talking. The add-in streams microphone audio to `gpt-live-1.1` and plays spoken responses as they arrive. Tap **Finish** to end the session. |
 
 ```mermaid
 sequenceDiagram
     participant D as Cody
-    participant P as Paired PC
+    participant P as Cody add-in
     participant A as OpenAI API
-    D->>P: Encrypted PCM, then END for this note
-    P->>P: Commit WAV and note ID to the private inbox
-    P-->>D: Saved receipt
-    P->>A: WAV for transcription
-    A-->>P: Transcript
-    P->>A: Transcript for a structured draft
-    A-->>P: Title, summary, actions and source phrases
-    P->>P: Present draft for user review
+    alt Ask Cody
+        D->>P: Recorded PCM and Send
+        P->>A: WAV for transcription
+        A-->>P: Transcript
+        P->>A: Transcript for a spoken answer
+        A-->>P: Spoken PCM
+        P-->>D: Spoken PCM
+    else Live conversation
+        D->>P: Continuous microphone PCM
+        P->>A: Live audio stream
+        A-->>P: Spoken audio stream
+        P-->>D: Spoken PCM
+    end
 ```
 
-On the PC, ask Codex to list or read work notes. Review the complete transcript, title, summary and proposed actions. Each action carries its supporting phrase. `ccp_work_note_edit` accepts a revised transcript or draft. Correcting just the transcript regenerates the draft without repeating transcription. Confirm and discard apply to the displayed revision. Confirmation saves the approved note locally and releases its WAV. Creating a task in another system is a separate user action. A note keeps the same identity on retransmission. After an ambiguous provider outcome, review the reported stage and request a retry explicitly. The source recording must reach the paired PC before offline processing can resume.
-
-For a short, unambiguous review requested on the physical Cody, use the existing paired semantic-question flow. Show the complete proposed action, retain its note ID and revision on the PC, and apply the user's choice only after the device answer is acknowledged. Use the PC for editing text or reviewing proposals that cannot fit on the display.
-
-### Spoken facts and playback
-
-Ask and Live bind the followed chat at START. The PC checks that identity again on a tool read, enforces the source age, and computes remaining context from the reported window and last call. The response covers the observed chat and timestamp. An expired observation, changed chat or ongoing compaction can make context unavailable.
-
-The device pulls ordered 16 kHz PCM from the PC. Realtime mini uses 24 kHz on its API connection and the PC resamples both ways. Live uses 16 kHz directly. Streaming, speaker drain and session closure have separate acknowledgements. Live uses local speech detection and an Interrupt control. Echo rejection, the audible interruption point and end-to-end latency still require measurements on the physical board.
+The add-in uses the authenticated Cody connection and the existing
+[audio](mcp/requirements-audio.txt) and [WebSocket](mcp/requirements-conversation.txt)
+dependencies. Voice requests use the API account associated with the configured key.
+The transcript for Ask Cody exists only while the add-in handles the request.
 
 ## Followed-chat tokens and compaction
 

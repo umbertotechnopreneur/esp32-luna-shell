@@ -9,7 +9,7 @@ namespace LUNASHELL {
 
 enum class VoiceInputPhase : uint8_t {
     Idle, Listening, Sending, Cancelling, Received, Delivered, Cancelled, Unconfirmed, Failed,
-    Preparing, StartCountdown, SendCountdown, AwaitingPc, ReviewNote
+    Preparing, StartCountdown, SendCountdown, AwaitingPc
 };
 
 // phase: Owner-published phase that still needs capture or delivery service.
@@ -18,7 +18,7 @@ constexpr bool voice_input_phase_active(VoiceInputPhase phase)
     using Phase = VoiceInputPhase;
     return phase == Phase::Preparing || phase == Phase::StartCountdown || phase == Phase::AwaitingPc ||
         phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending ||
-        phase == Phase::Cancelling || phase == Phase::Received || phase == Phase::ReviewNote;
+        phase == Phase::Cancelling || phase == Phase::Received;
 }
 
 // phase: Owner-published phase eligible for an explicit pre-END cancellation.
@@ -26,10 +26,10 @@ constexpr bool voice_input_phase_cancellable(VoiceInputPhase phase)
 {
     using Phase = VoiceInputPhase;
     return phase == Phase::Preparing || phase == Phase::StartCountdown || phase == Phase::AwaitingPc ||
-        phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending || phase == Phase::ReviewNote;
+        phase == Phase::Listening || phase == Phase::SendCountdown || phase == Phase::Sending;
 }
 enum class VoiceInputTrigger : uint8_t { WakeWord, DoubleTap, StandbyWake, DeviceButton };
-enum class VoiceInputMode : uint8_t { Dictation = 0, WorkNote = 'N', Ask = 'Q', Live = 'L' };
+enum class VoiceInputMode : uint8_t { Dictation = 0, Ask = 'Q', Live = 'L' };
 enum class VoiceInputFailure : uint8_t { None, Microphone, Transport, PcRejected, Destination };
 
 inline constexpr size_t kVoiceDestinationTitleCapacity = 23;
@@ -70,7 +70,7 @@ static_assert(sizeof(VoiceInputAdmissionObservation) <= 8, "Voice admission must
 // started: Optional result, true only after this request successfully publishes Preparing.
 // Exception: Returns original errors. An unavailable UI route, Dictation Off or a local
 // touch without the LAN route is an intentional ESP_OK no-op with started=false.
-// mode: Selected product destination. Existing button and wake callers default to native dictation.
+// mode: Native dictation, a single spoken question, or real-time conversation.
 esp_err_t requestVoiceInput(VoiceInputTrigger trigger, bool *started = nullptr,
                             VoiceInputMode mode = VoiceInputMode::Dictation);
 // session: Retired listening screen identity. Only a current Live reply can be interrupted.

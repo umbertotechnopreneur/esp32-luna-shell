@@ -1,4 +1,4 @@
-"""Bounded, opt-in PC voice sessions for an authenticated Cody microphone.
+"""Bounded voice sessions for an authenticated Cody microphone.
 
 Install requirements-conversation.txt in the plugin interpreter to enable this feature.
 Credentials and WebSocket state belong to the PC worker. Receiver methods never wait
@@ -18,8 +18,8 @@ import threading
 import time
 
 from ccp_voice_providers import AskProtocol, LiveProtocol, VoiceProtocolError
+from ccp_voice_transcription import QUESTION_PCM_BYTES, transcribe_question
 
-FLAGS = {"ask": "CODY_VOICE_ASK", "live": "CODY_VOICE_LIVE"}
 CHUNK_BYTES = 3200
 MAX_PENDING_FRAMES = 2048
 PCM_BYTES_PER_SECOND = 32000
@@ -31,13 +31,9 @@ LIVE_STARTUP_BYTES = (OPEN_TIMEOUT_SECONDS + SESSION_START_TIMEOUT_SECONDS) * PC
 
 # mode: Explicit user-selected mode, either ask or live.
 # Exceptions: None. Missing optional setup is reported without opening a connection.
-# enabled: Effective broker setting, or None to use the process default.
-def readiness_error(mode, enabled=None):
-    flag = FLAGS.get(mode)
-    if flag is None:
+def readiness_error(mode):
+    if mode not in ("ask", "live"):
         return "Unknown Cody voice mode"
-    if not (os.environ.get(flag) == "1" if enabled is None else enabled):
-        return f"Set {flag}=1 to enable this voice mode"
     if not os.environ.get("OPENAI_API_KEY", "").strip():
         return "OPENAI_API_KEY is missing from the plugin process"
     try:
@@ -60,21 +56,17 @@ def safe_error(exc):
 
 class VoiceConversation:
     # mode: ask for one bounded question, live for a continuously streamed conversation.
-    # read_tool: Read a sanitized observation for the frozen chat, given an allowed name.
     # emit_pcm: Enqueue ordered 16 kHz mono PCM16LE for the paired device.
     # on_error: Report a sanitized terminal error from the worker.
     # on_done: Notify the host after successful completion, independently of hardware drain.
     # clear_playback: Bounded local-memory callback that flushes the device output queue.
-    # enabled: Effective broker setting, or None to use the process default.
     # on_turn_done: Release the Live speaker segment on an acoustic boundary or session end.
     # Exceptions: ValueError for unavailable setup; RuntimeError if a worker cannot start.
-    def __init__(self, mode, read_tool, emit_pcm, on_error, *, on_done=None, clear_playback=None,
-                 on_turn_done=None, enabled=None):
-        error = readiness_error(mode, enabled)
+    def __init__(self, mode, emit_pcm, on_error, *, on_done=None, clear_playback=None, on_turn_done=None):
+        error = readiness_error(mode)
         if error:
             raise ValueError(error)
         self.mode = mode
-        self.read_tool = read_tool
         self.emit_pcm = emit_pcm
         self.on_error = on_error
         self.on_done = on_done
@@ -83,9 +75,10 @@ class VoiceConversation:
         self.lock = threading.Lock()
         self.stopped = threading.Event()
         self.ready = threading.Event()
+        self.capture_done = threading.Event()
         self.inbox = deque()
         self.pending_bytes = 0
-        self.max_pending = 60 * PCM_BYTES_PER_SECOND if mode == "ask" else LIVE_STARTUP_BYTES
+        self.max_pending = QUESTION_PCM_BYTES if mode == "ask" else LIVE_STARTUP_BYTES
         self.input_finished = False
         self.interrupted_at = None
         self.input_error = ""
@@ -102,7 +95,9 @@ class VoiceConversation:
             if self.stopped.is_set() or self.input_finished or self.input_error:
                 raise RuntimeError("The voice input is closed")
             if self.pending_bytes + len(pcm) > self.max_pending or len(self.inbox) >= MAX_PENDING_FRAMES:
-                self.input_error = "The voice network worker could not accept microphone audio in time"
+                self.input_error = ("The spoken question exceeds the audio limit" if self.mode == "ask" else
+                                    "The voice network worker could not accept microphone audio in time")
+                self.capture_done.set()
                 raise RuntimeError(self.input_error)
             if pcm:
                 self.inbox.append(memoryview(bytes(pcm)))
@@ -113,6 +108,7 @@ class VoiceConversation:
     def finish_input(self):
         with self.lock:
             self.input_finished = True
+            self.capture_done.set()
 
     # played_ms: Duration acknowledged by the device for the currently playing answer.
     # Exceptions: ValueError for invalid duration; local queue callback errors propagate.
@@ -128,6 +124,7 @@ class VoiceConversation:
     def close(self):
         with self.lock:
             self.stopped.set()
+            self.capture_done.set()
             self.inbox.clear()
             self.pending_bytes = 0
 
@@ -149,6 +146,27 @@ class VoiceConversation:
         with self.lock:
             if not self.stopped.is_set() and self.interrupted_at is None and self.on_turn_done:
                 self.on_turn_done()
+
+    # No parameters. Wait for explicit Send without opening a provider connection.
+    # Returns the completed clip or no value on cancellation.
+    # Exceptions: VoiceProtocolError for overflow or abandoned microphone input.
+    def _capture_question(self):
+        while not self.stopped.is_set():
+            self.capture_done.wait(1)
+            with self.lock:
+                if self.stopped.is_set():
+                    return None
+                if self.input_error:
+                    raise VoiceProtocolError(self.input_error)
+                if self.input_finished:
+                    frames, self.inbox = self.inbox, deque()
+                    self.pending_bytes = 0
+                    break
+                if time.monotonic() - self.last_input > 15:
+                    raise VoiceProtocolError("Cody stopped supplying microphone audio")
+        else:
+            return None
+        return b"".join(frames)
 
     # Exceptions: VoiceProtocolError if the receiver detected an overflow or abandoned input.
     def _take_input(self):
@@ -193,8 +211,12 @@ class VoiceConversation:
             if deadline and now >= deadline:
                 raise VoiceProtocolError("The voice provider did not respond in time")
             if self.mode == "live":
-                protocol.tick(ws.send, now)
-            if protocol.ready:
+                protocol.tick(now)
+            if protocol.ready and self.mode == "ask":
+                action, value = self._take_input()
+                if action == "interrupt":
+                    protocol.interrupt(ws.send, value)
+            elif protocol.ready:
                 for _ in range(8):
                     action, value = self._take_input()
                     if self.stopped.is_set():
@@ -206,7 +228,7 @@ class VoiceConversation:
                     elif action == "end" and not end_sent:
                         end_sent = True
                         protocol.finish(ws.send)
-                        deadline = now + (45 if self.mode == "ask" else 5)
+                        deadline = now + 5
                     else:
                         break
                     if self.stopped.is_set() or protocol.done:
@@ -230,19 +252,32 @@ class VoiceConversation:
             protocol.handle(ws.send, event)
             if protocol.ready and not was_ready:
                 self.ready.set()
-                deadline = None
+                deadline = time.monotonic() + 45 if self.mode == "ask" else None
 
     # Exceptions: All worker errors become a single sanitized terminal callback.
     def _run(self):
         error = ""
         try:
-            connect = import_module("websockets.sync.client").connect
-            protocol = AskProtocol(self) if self.mode == "ask" else LiveProtocol(self)
             if self.stopped.is_set():
                 return
             key = os.environ.get("OPENAI_API_KEY", "").strip()
             if not key:
                 raise VoiceProtocolError("OPENAI_API_KEY is missing from the plugin process")
+            if self.mode == "ask":
+                pcm = self._capture_question()
+                if pcm is None or self.stopped.is_set():
+                    return
+                transcript = transcribe_question(pcm, key, self.stopped)
+                del pcm
+                if self.stopped.is_set():
+                    return
+                protocol = AskProtocol(self, transcript)
+                del transcript
+            else:
+                protocol = LiveProtocol(self)
+            if self.stopped.is_set():
+                return
+            connect = import_module("websockets.sync.client").connect
             # Per-connection debug logging can include handshake headers and audio messages.
             transport_log = logging.Logger("cody.voice.private")
             transport_log.disabled = True

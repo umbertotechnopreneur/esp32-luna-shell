@@ -70,7 +70,7 @@ ACCOUNT_DETAILS_FIELDS = ("short_reset", "short_remaining", "short_minutes", "an
 SUBSCRIPTION_FIELDS = ("plan_label", "plan_icon", "plan_price")
 VOUCHER_FIELDS = ("series", "available", "expiries", "age")
 PBKDF2_ITERATIONS = 50_000
-SERVER_VERSION = "0.7.3"
+SERVER_VERSION = "0.7.4"
 LIVENESS_TIMEOUT_SECONDS = 10.0
 PC_ALERT_CAPABILITY_WAIT_SECONDS = 1.6
 MAX_PREVIOUS_AUDIO_NONCES = 8
@@ -2228,9 +2228,6 @@ def tool_result(payload: dict[str, Any], summary: str, is_error: bool = False) -
 # Raises OSError or RuntimeError for responder, network or persistence failures.
 def call_tool(service: CcpService, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     service.responder.require_running()
-    if name.startswith("ccp_work_note_"):
-        note = service.responder.audio.notes.run_tool(name, arguments)
-        return tool_result(note, "Local Cody work-note review result.")
     if name == "ccp_audio_status":
         if arguments:
             raise ValueError("Audio status takes no arguments")
@@ -2480,7 +2477,7 @@ def tool_catalog() -> list[dict[str, Any]]:
                 "openWorldHint": False,
             },
         },
-    ] + activity_tool_catalog() + [state_tools.tool_definition()] + interactions.tool_catalog() + clock.tool_catalog() + preferred_name.tool_catalog() + voice_input.work_notes.note_tool_definitions() + [voice_input.tool_definition(), debug_tool_definition()] + [reset.tool_definition(operation) for operation in reset.ResetOperation]
+    ] + activity_tool_catalog() + [state_tools.tool_definition()] + interactions.tool_catalog() + clock.tool_catalog() + preferred_name.tool_catalog() + [voice_input.tool_definition(), debug_tool_definition()] + [reset.tool_definition(operation) for operation in reset.ResetOperation]
 
 
 # No parameters: exposes the same device diagnostic screen in both build modes.

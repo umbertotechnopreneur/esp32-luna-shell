@@ -48,14 +48,7 @@ from ccp_windows import (CONTROL_PORT, configure_exclusive_socket, control_key_p
 
 # Keep the authenticated command envelope independent of additive package features.
 CONTROL_PROTOCOL_VERSION = "0.7.1"
-CONTROL_CAPABILITIES = ("voice",)
 MAX_REQUEST_BYTES = 65536
-# Two 24k-character transcripts plus the complete bounded draft fit in 512 KiB of UTF-8.
-MAX_NOTE_BYTES = 512 * 1024
-NOTE_CONTENT_ROUTE = "/ccp/work-note-content"
-NOTE_AUDIO_ROUTE = "/ccp/work-note-audio"
-MAX_NOTE_AUDIO_BYTES = 3 * 1024 * 1024
-NOTE_CONTENT_TOOLS = frozenset(("ccp_work_note_read", "ccp_work_note_edit", "ccp_work_note_list", "ccp_work_note_confirm"))
 IDLE_GRACE_SECONDS = 60.0
 LEASE_RENEW_SECONDS = 10.0
 LEASE_RETRY_SECONDS = (1.0, 3.0, 10.0, 30.0)
@@ -84,39 +77,24 @@ def control_secret(create: bool = False) -> str:
     return ccp.unprotect_secret(protected).hex()
 
 
-# operation: Local control operation.
-# payload: Original JSON-RPC envelope; only an exact work-note content tool gets the larger UTF-8 budget.
-# Exceptions: None. Malformed requests keep the small envelope until normal dispatch rejects them.
-def note_content_request(operation: str, payload: Any) -> bool:
-    if operation != "mcp" or not isinstance(payload, dict) or payload.get("method") != "tools/call":
-        return False
-    params = payload.get("params")
-    return isinstance(params, dict) and isinstance(params.get("name"), str) and params["name"] in NOTE_CONTENT_TOOLS
-
-
 # operation: Broker operation name, never a URL or arbitrary command.
 # payload: Bounded request body, stripped of hook contents before this boundary.
 # secret: Per-user DPAPI-unwrapped local control credential.
 # timeout: Maximum seconds allowed for the local HTTP exchange.
 # Raises OSError, RuntimeError or ValueError for transport, authentication or operation errors.
 def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: float = 2.0) -> Any:
-    note_content = note_content_request(operation, payload)
-    note_audio = operation == "voice/notes/audio"
-    limit = MAX_NOTE_BYTES if note_content else MAX_REQUEST_BYTES
-    response_limit = MAX_NOTE_AUDIO_BYTES if note_audio else limit
-    route = NOTE_AUDIO_ROUTE if note_audio else NOTE_CONTENT_ROUTE if note_content else "/ccp"
     body = json.dumps({"version": CONTROL_PROTOCOL_VERSION, "operation": operation, "payload": payload},
-                      separators=(",", ":"), ensure_ascii=not note_content).encode("utf-8")
-    if len(body) > limit:
+                      separators=(",", ":")).encode("utf-8")
+    if len(body) > MAX_REQUEST_BYTES:
         raise ValueError("CCP local request exceeds the bounded control envelope")
     connection = http.client.HTTPConnection("127.0.0.1", CONTROL_PORT, timeout=timeout)
     try:
-        connection.request("POST", route, body, {
+        connection.request("POST", "/ccp", body, {
             "Authorization": "Bearer " + secret, "Content-Type": "application/json",
         })
         response = connection.getresponse()
-        raw = response.read(response_limit + 1)
-        if len(raw) > response_limit:
+        raw = response.read(MAX_REQUEST_BYTES + 1)
+        if len(raw) > MAX_REQUEST_BYTES:
             raise RuntimeError("CCP local response exceeds its bound")
         result = json.loads(raw)
         if not isinstance(result, dict):
@@ -132,9 +110,9 @@ def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: floa
         connection.close()
 
 
-# required_capability: Optional additive feature required by this client.
-# Raises OSError or RuntimeError for identity, startup or a broker lacking the required feature.
-def ensure_runtime(*, required_capability: str | None = None) -> str:
+# No parameters. Starts the local companion only when the control port is available.
+# Raises OSError or RuntimeError for identity, startup or protocol failures.
+def ensure_runtime() -> str:
     if control_port_available():
         # The child re-acquires the exclusive bind before reading any state. If
         # another launcher wins this race, both clients authenticate that owner.
@@ -145,12 +123,7 @@ def ensure_runtime(*, required_capability: str | None = None) -> str:
         try:
             secret = control_secret()
             remaining = max(0.01, deadline - time.monotonic())
-            health = exchange("health", {}, secret, timeout=min(2.0, remaining))
-            if required_capability and required_capability not in health.get("capabilities", ()):
-                raise RuntimeError(
-                    "The running Cody broker does not support Voice. Close and reopen Codex "
-                    "with the updated Cody plugin so the new broker can start."
-                )
+            exchange("health", {}, secret, timeout=min(2.0, remaining))
             return secret
         except (ConnectionRefusedError, FileNotFoundError, TimeoutError) as error:
             last_error = error
@@ -302,32 +275,25 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     # No parameters: authenticates before decoding any request body or mutating service state.
     def do_POST(self) -> None:
-        note_content = self.path == NOTE_CONTENT_ROUTE
-        note_audio = self.path == NOTE_AUDIO_ROUTE
         try:
-            if self.path not in ("/ccp", NOTE_CONTENT_ROUTE, NOTE_AUDIO_ROUTE) or not hmac.compare_digest(
+            if self.path != "/ccp" or not hmac.compare_digest(
                 self.headers.get("Authorization", ""), "Bearer " + self.server.secret
             ):
                 raise ValueError("CCP local control authentication failed")
             length = int(self.headers.get("Content-Length", "0"))
-            limit = MAX_NOTE_BYTES if note_content else MAX_REQUEST_BYTES
-            if not 0 < length <= limit or self.headers.get("Transfer-Encoding"):
+            if not 0 < length <= MAX_REQUEST_BYTES or self.headers.get("Transfer-Encoding"):
                 raise ValueError("CCP local request length is invalid")
             request = json.loads(self.rfile.read(length), object_pairs_hook=ccp.unique_state_object)
             if not isinstance(request, dict) or set(request) != {"version", "operation", "payload"}:
                 raise ValueError("CCP local envelope is malformed")
             if request["version"] != CONTROL_PROTOCOL_VERSION:
                 raise ValueError("CCP local control protocol differs; close old CCP clients before updating")
-            if note_content and not note_content_request(request["operation"], request["payload"]):
-                raise ValueError("This CCP route accepts only work note content tools")
-            if note_audio != (request["operation"] == "voice/notes/audio"):
-                raise ValueError("Original work-note audio requires the dedicated local route")
             result = dispatch(self.server, request["operation"], request["payload"])
             status, response = 200, {"result": result}
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
             print(f"CCP control operation failed: {error}", file=sys.stderr, flush=True)
             status, response = 400, {"error": str(error)}
-        encoded = json.dumps(response, separators=(",", ":"), ensure_ascii=not note_content).encode("utf-8")
+        encoded = json.dumps(response, separators=(",", ":")).encode("utf-8")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -336,49 +302,6 @@ class ControlHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
         except OSError as error:
             print(f"CCP control response failed: {error}", file=sys.stderr, flush=True)
-
-
-# server: Authenticated local broker.
-# operation: Exact voice dashboard read or single toggle update.
-# payload: Empty for reads, or one mode and explicit boolean for updates.
-# Raises OSError, RuntimeError or ValueError for setup or persistence failures.
-def voice_panel_settings(server, operation, payload):
-    service = server.service
-    audio = service.responder.audio
-    if operation == "voice/settings/set":
-        if set(payload) != {"mode", "enabled"}:
-            raise ValueError("Voice settings require mode and enabled")
-        audio.set_voice_mode(payload["mode"], payload["enabled"])
-    elif payload:
-        raise ValueError("Voice settings read accepts no arguments")
-    preferences = audio.settings.snapshot()
-    voice = audio.status()
-    devices = service.state.public_status()
-    physical = [item for item in devices if item["source"] != "SIMULATED" and item["retained_pairing"]]
-    connected = [item["device_id"] for item in physical if item["connected"] and not item["pairing_pending"]]
-    thread = service.activity.voice_destination()
-    context_available = False
-    title = ""
-    if thread:
-        activity, technical = service.activity.snapshot_bundle()
-        if activity["title"] != "-" and activity["titlestate"] == "current":
-            title = bytes.fromhex(activity["title"]).decode("ascii")
-        age = technical["usageage"]
-        context_available = (age != "-" and int(age) < 120000 and technical["compaction"] != "active"
-                             and "-" not in (technical["used"], technical["capacity"])
-                             and 0 <= int(technical["used"]) <= int(technical["capacity"]))
-    return {
-        "enabled": preferences, "audio_available": voice["available"],
-        "audio_error": voice["error"] if not voice["available"] else None,
-        "paired": len(physical), "connected": len(connected),
-        "api_key_available": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
-        "ask_error": voice["ask_unavailable_reason"], "live_error": voice["live_unavailable_reason"],
-        "followed_chat": bool(thread), "chat_title": title, "context_available": context_available,
-        "active": [{"mode": item["purpose"], "connecting": item.get("connecting", False),
-                    "input_ended": item["pc_received"],
-                    "reply_streaming": item["reply_streaming"]}
-                   for item in voice["recordings"] if item["active"] and item["device_id"] in connected],
-    }
 
 
 # server: Exclusive local owner of service, active client leases and shutdown grace.
@@ -390,7 +313,7 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
         raise ValueError("CCP operation payload must be an object")
     server.service.responder.require_running()
     if operation == "health":
-        return {"version": ccp.SERVER_VERSION, "capabilities": list(CONTROL_CAPABILITIES)}
+        return {"version": ccp.SERVER_VERSION}
     if operation in {"bridge/status", "bridge/start", "bridge/stop"} and payload:
         raise ValueError("This companion control operation requires an empty object")
     if operation == "bridge/start":
@@ -410,14 +333,6 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
             raise ValueError("Studio telemetry requires an empty object")
         from ccp_studio_telemetry import broker_observation
         return broker_observation(server.service.responder, server.service.activity)
-    if operation == "voice/notes/audio":
-        with server.lease_lock:
-            server.last_transport_activity = time.monotonic()
-        return server.service.responder.audio.notes.original_audio(payload)
-    if operation in ("voice/settings/read", "voice/settings/set"):
-        with server.lease_lock:
-            server.last_transport_activity = time.monotonic()
-        return voice_panel_settings(server, operation, payload)
     if operation.startswith("monitor/"):
         return monitor_control(server, operation, payload)
     if operation == "animation/request":

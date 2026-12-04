@@ -1052,9 +1052,7 @@ class ChatActivityTests(unittest.TestCase):
                                  "ccp_publish_notification", "ccp_poll_request", "ccp_cancel_request",
                                  "ccp_reset_device", "ccp_factory_reset_device", "ccp_debug_screen",
                                  "ccp_read_clock", "ccp_configure_clock", "ccp_report_progress",
-                                 "ccp_read_name", "ccp_set_name", "ccp_audio_status",
-                                 "ccp_work_note_list", "ccp_work_note_read", "ccp_work_note_edit",
-                                 "ccp_work_note_confirm", "ccp_work_note_discard", "ccp_work_note_retry"})
+                                 "ccp_read_name", "ccp_set_name", "ccp_audio_status"})
         for name in ("ccp_select_session", "ccp_clear_session"):
             with self.assertRaisesRegex(ValueError, "Unknown CCP tool"):
                 ccp.call_tool(Mock(), name, {})
@@ -1084,6 +1082,28 @@ class ChatActivityTests(unittest.TestCase):
             connect.assert_not_called()
             reservation.bind.assert_called_once_with(("127.0.0.1", runtime.CONTROL_PORT))
             factory.return_value.__exit__.assert_called_once()
+
+    # No parameters. Windows reads an existing per-user key only when its host omitted the variable.
+    # Raises AssertionError if a launch persists the credential, overrides it, or puts it in argv.
+    @unittest.skipUnless(sys.platform == "win32", "Windows user environment")
+    def test_windows_voice_uses_the_existing_user_key(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch.object(windows, "runtime_directory", return_value=path), \
+                    patch.object(windows, "broker_python", return_value="synthetic-python"), \
+                    patch.object(windows, "windows_user_variable", return_value="fixture-key") as lookup, \
+                    patch.object(windows.subprocess, "Popen") as launch:
+                with patch.dict(windows.os.environ, {}, clear=True):
+                    windows.launch_runtime(path / "ccp_server.py")
+                    self.assertNotIn("OPENAI_API_KEY", windows.os.environ)
+                    self.assertEqual(launch.call_args.kwargs["env"]["OPENAI_API_KEY"], "fixture-key")
+                    self.assertNotIn("fixture-key", launch.call_args.args[0])
+                    lookup.assert_called_once_with("OPENAI_API_KEY")
+                with patch.dict(windows.os.environ, {"OPENAI_API_KEY": "explicit-fixture"}, clear=True):
+                    lookup.reset_mock()
+                    windows.launch_runtime(path / "ccp_server.py")
+                    lookup.assert_not_called()
+                    self.assertNotIn("env", launch.call_args.kwargs)
 
     # self: An already occupied control address represented by the original socket error.
     # Raises AssertionError if another owner is treated as an available address.
@@ -1734,20 +1754,6 @@ class BrokerRecoveryTests(unittest.TestCase):
         diagnostics = contextlib.redirect_stderr(io.StringIO())
         diagnostics.__enter__()
         self.addCleanup(diagnostics.__exit__, None, None, None)
-
-    # No parameters. A package-only upgrade shares the existing authenticated envelope.
-    # Raises AssertionError if Voice tries to launch a competing broker or misreports an older owner.
-    def test_voice_checks_the_running_broker_capability(self) -> None:
-        with patch.object(runtime, "control_port_available", return_value=False):
-            with patch.object(runtime, "launch_runtime") as launch:
-                with patch.object(runtime, "control_secret", return_value=self.client._secret):
-                    with patch.object(runtime, "exchange", return_value={"version": "0.7.2"}) as exchange:
-                        self.assertEqual(runtime.ensure_runtime(), self.client._secret)
-                        with self.assertRaisesRegex(RuntimeError, "does not support Voice"):
-                            runtime.ensure_runtime(required_capability="voice")
-                        exchange.return_value = {"version": ccp.SERVER_VERSION, "capabilities": ["voice"]}
-                        self.assertEqual(runtime.ensure_runtime(required_capability="voice"), self.client._secret)
-            launch.assert_not_called()
 
     # self: Failed lease followed by the same authenticated broker identity.
     # Raises AssertionError if recovery rotates identity or clears an error before renewal succeeds.

@@ -15,10 +15,8 @@ import wave
 
 from ccp_windows import configure_exclusive_socket, runtime_directory
 import ccp_audio_config as audio_config
-import ccp_work_notes as work_notes
 import ccp_voice_conversation as conversation
 import ccp_voice_playback as playback
-from ccp_voice_settings import VoiceSettings
 from ccp_audio_queue import PublicAudioQueue, NativeInputRejected
 from ccp_reply_source import CodexReplySource
 
@@ -30,6 +28,7 @@ MAX_RECORDINGS = 64
 MAX_ACTIVE = 4
 WINDOW = 4
 CHAT_DIGEST_BYTES = hashlib.sha256().digest_size
+CONVERSATION_START = {b"Q" + bytes(CHAT_DIGEST_BYTES): "ask", b"L" + bytes(CHAT_DIGEST_BYTES): "live"}
 AUDIO_PEER_LEASE_SECONDS = 10.0
 DESTINATION_REJECTED = 7
 REJECTED_STATUSES = (5, DESTINATION_REJECTED)
@@ -60,7 +59,6 @@ class Recording:
     native_queue_id: str = ""
     artifact: str = ""
     purpose: str = "dictation"
-    note_id: str = ""
     conversation: object | None = None
     playback: playback.VoicePlayback | None = None
     control_seq: int = 0
@@ -83,10 +81,6 @@ class VoiceInputServer:
     # Exceptions: Configuration failures remain explicit optional state for the readiness owner.
     def __init__(self, responder):
         self.responder = responder
-        directory = runtime_directory()
-        self.settings = VoiceSettings(directory)
-        self.notes = work_notes.WorkNotesService(directory, lambda: self.settings.enabled('note'))
-        self.settings_update = threading.Lock()
         self.socket = None
         self.error = ""
         self.rejections = 0
@@ -96,8 +90,6 @@ class VoiceInputServer:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.jobs = queue.Queue(maxsize=MAX_ACTIVE)
-        self.note_jobs = queue.Queue(maxsize=MAX_ACTIVE)
-        self.note_writer = threading.Thread(target=self.save_notes, name="CCP-note-inbox", daemon=True)
         self.reply_reads = queue.Queue(maxsize=8)
         self.executable = ""
         self.queue_client = None
@@ -113,16 +105,13 @@ class VoiceInputServer:
 
     # self: Optional audio owner; failures remain visible without replacing CCP presence.
     def start(self):
-        # Previously saved notes can progress even when the LAN receiver is unavailable.
         try:
-            self.notes.start()
             from cryptography.hazmat.primitives.ciphers.aead import AESGCM
             self.cipher = AESGCM
             self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             configure_exclusive_socket(self.socket)
             self.socket.bind(("0.0.0.0", PORT))
             self.socket.settimeout(0.2)
-            self.note_writer.start()
             self.receiver.start()
             self.delivery.start()
         except (ImportError, OSError, RuntimeError) as error:
@@ -145,16 +134,13 @@ class VoiceInputServer:
             with self.lock:
                 for recording in self.records.values():
                     recording.end_conversation()
-            if self.note_writer.ident is not None:
-                self.note_writer.join(timeout=10)
             if self.delivery.ident is not None:
                 self.delivery.join(timeout=16)
-            if any(worker.is_alive() for worker in (self.receiver, self.delivery, self.note_writer)):
+            if any(worker.is_alive() for worker in (self.receiver, self.delivery)):
                 raise RuntimeError("CCP audio worker did not retire within its deadline")
         finally:
             if self.socket is not None:
                 self.socket.close()
-            self.notes.close()
 
     # self: Existing authenticated audio owner.
     # device: Exact paired identity from the bounded binary header.
@@ -189,20 +175,17 @@ class VoiceInputServer:
         sealed = self.cipher(recording.key).encrypt(nonce, body, header)
         self.socket.sendto(header + sealed, recording.source)
 
-    # recording: Admitted session; its chat identity is frozen at START.
-    # Raises RuntimeError when the optional provider or its configuration is unavailable.
+    # recording: Admitted conversation started explicitly on an authenticated Cody.
+    # Raises RuntimeError when the provider configuration is unavailable.
     def open_conversation(self, recording):
-        enabled = self.settings.enabled(recording.purpose)
-        problem = conversation.readiness_error(recording.purpose, enabled)
+        problem = conversation.readiness_error(recording.purpose)
         if problem:
             raise RuntimeError(problem)
         reply = playback.VoicePlayback()
         recording.playback = reply
         recording.conversation = conversation.VoiceConversation(
-            recording.purpose,
-            lambda name: playback.read_voice_tool(self.responder._activity, recording.thread_id, name),
-            reply.emit, reply.fail, on_done=reply.finish, clear_playback=reply.clear,
-            on_turn_done=reply.segment_end, enabled=enabled)
+            recording.purpose, reply.emit, reply.fail, on_done=reply.finish,
+            clear_playback=reply.clear, on_turn_done=reply.segment_end)
 
     # recording: Authenticated, endpoint-bound session with a separate control nonce domain.
     # sequence: Stop-and-wait control request identity.
@@ -282,28 +265,25 @@ class VoiceInputServer:
                 if len(self.records) >= MAX_RECORDINGS or sum((not item.finished or item.conversation is not None) and item.status not in REJECTED_STATUSES
                     for item in self.records.values()) >= MAX_ACTIVE:
                     raise ValueError("Audio receiver is full")
-                thread_id = self.responder._activity.voice_destination()
-                digest = hashlib.sha256(thread_id.encode("ascii")).digest() if thread_id else None
-                # Legacy empty START and a stale title both fail before any PCM is admitted.
-                is_note = plaintext == b"N" + bytes(CHAT_DIGEST_BYTES)
-                mode = {b"Q": "ask", b"L": "live"}.get(plaintext[:1]) if len(plaintext) == CHAT_DIGEST_BYTES + 1 else None
-                supplied_digest = plaintext[1:] if mode else plaintext
-                matched = digest is not None and hmac.compare_digest(supplied_digest, digest)
-                recording = Recording(device, session, presence, key, source,
-                    thread_id if matched else "", self.executable)
+                mode = CONVERSATION_START.get(plaintext)
+                thread_id = ""
+                # Only the legacy WAV queue targets a selected Codex conversation.
+                if len(plaintext) == CHAT_DIGEST_BYTES:
+                    candidate = self.responder._activity.voice_destination()
+                    if candidate and hmac.compare_digest(
+                            plaintext, hashlib.sha256(candidate.encode("ascii")).digest()):
+                        thread_id = candidate
+                recording = Recording(device, session, presence, key, source, thread_id,
+                                      self.executable if thread_id else "")
                 self.records[identity] = recording
-                if is_note:
-                    recording.purpose = "note"
-                    if not self.notes.enabled():
-                        recording.status, recording.error = 5, "Work notes are disabled on this PC"
-                elif not matched:
-                    recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
-                elif mode:
+                if mode:
                     recording.purpose = mode
                     try:
                         self.open_conversation(recording)
                     except (ValueError, ImportError, RuntimeError, OSError) as error:
                         recording.status, recording.error = 5, str(error)
+                elif not thread_id:
+                    recording.status, recording.error = DESTINATION_REJECTED, "No match for the displayed Codex chat"
                 elif not self.queue_ready_locked(thread_id, time.monotonic()):
                     recording.status, recording.error = 5, self.native_error or "Native audio readiness expired"
                 if recording.status in REJECTED_STATUSES:
@@ -345,7 +325,7 @@ class VoiceInputServer:
                         recording.end_conversation()
                     else:
                         recording.received_bytes += size
-                        if recording.purpose in ("dictation", "note"):
+                        if recording.purpose == "dictation":
                             recording.pcm.extend(plaintext)
                         else:
                             try:
@@ -370,8 +350,7 @@ class VoiceInputServer:
                                 recording.end_conversation()
                         else:
                             try:
-                                destination_jobs = self.note_jobs if recording.purpose == "note" else self.jobs
-                                destination_jobs.put_nowait(recording)
+                                self.jobs.put_nowait(recording)
                             except queue.Full:
                                 recording.status, recording.error = 5, "Audio delivery queue is full"
                 recording.expected += 1
@@ -532,37 +511,6 @@ class VoiceInputServer:
                     self.error = str(error)
                 print(f"CCP audio queue cleanup failed: {error}", file=sys.stderr, flush=True)
 
-    # No parameters. Persist notes on a separate worker so native Codex readiness
-    # checks and queue calls cannot delay a receipt for the private inbox.
-    # Exceptions: Storage failures become explicit session errors; no receipt is issued.
-    def save_notes(self):
-        while not self.stop.is_set() or self.receiver.is_alive() or not self.note_jobs.empty():
-            try:
-                recording = self.note_jobs.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            try:
-                with self.lock:
-                    if recording.status in REJECTED_STATUSES:
-                        continue
-                    recording.submitting = True
-                    pcm = bytes(recording.pcm)
-                receipt = self.notes.accept_pcm(recording.device, recording.session.hex(), pcm)
-                with self.lock:
-                    recording.note_id = receipt["note_id"]
-                    if receipt["status"] == "discarded":
-                        recording.status, recording.error = 5, "This note was already discarded"
-                    else:
-                        recording.status, recording.accepted = 4, True
-            except Exception as error:
-                with self.lock:
-                    recording.status, recording.error = 5, str(error)
-                print(f"CCP note persistence failed: {error}", file=sys.stderr, flush=True)
-            finally:
-                with self.lock:
-                    recording.pcm.clear()
-                self.note_jobs.task_done()
-
     # self: File/queue worker, independent of authenticated UDP reception.
     def deliver_recordings(self):
         while not self.stop.is_set():
@@ -639,28 +587,6 @@ class VoiceInputServer:
                     recording.pcm.clear()
                 self.jobs.task_done()
 
-    # mode: Selected voice feature.
-    # enabled: Explicit on/off preference from the PC panel.
-    # Raises current settings and worker startup errors.
-    def set_voice_mode(self, mode, enabled):
-        with self.settings_update:
-            if mode == "note":
-                self.settings.set(mode, enabled)
-                self.notes.start()
-                return
-            # Admit START and revoke active sessions under the same receiver lock.
-            with self.lock:
-                self.settings.set(mode, enabled)
-                if not enabled:
-                    for recording in self.records.values():
-                        if recording.purpose != mode or recording.conversation is None:
-                            continue
-                        recording.end_conversation()
-                        recording.status = 5
-                        recording.error = "Voice mode disabled on this PC"
-                        recording.reply_streaming = False
-                        recording.playback.fail(recording.error)
-
     # self: Reports transport/native state without PCM, keys or transcript contents.
     def status(self) -> dict:
         with self.lock:
@@ -672,9 +598,8 @@ class VoiceInputServer:
                 "delivery_route": "public_audio_queue",
                 "delivery_scope": "queue_admission_only",
                 "transcription_available": False,
-                "work_notes_enabled": self.notes.enabled(),
-                "ask_unavailable_reason": conversation.readiness_error("ask", self.settings.enabled("ask")) or None,
-                "live_unavailable_reason": conversation.readiness_error("live", self.settings.enabled("live")) or None,
+                "ask_unavailable_reason": conversation.readiness_error("ask") or None,
+                "live_unavailable_reason": conversation.readiness_error("live") or None,
                 "native_configuration_source": self.configuration_source,
                 "native_ready": native_ready,
                 "native_error": self.native_error or None,
@@ -682,7 +607,7 @@ class VoiceInputServer:
                     "recording_id": item.session.hex(), "thread_id": item.thread_id,
                     "native_queue_id": item.native_queue_id or None, "artifact": item.artifact or None,
                     "unconfirmed": item.status == 6,
-                    "purpose": item.purpose, "note_id": item.note_id or None,
+                    "purpose": item.purpose,
                     "active": item.conversation is not None,
                     "connecting": item.conversation is not None and not item.conversation.ready.is_set(),
                     "reply_streaming": item.reply_streaming,
@@ -691,6 +616,6 @@ class VoiceInputServer:
 
 # No parameters: read-only audio diagnostics; never selects a chat or starts a capture.
 def tool_definition():
-    return {"name": "ccp_audio_status", "description": "Read Cody WAV queue status; queue admission does not prove transcription or model understanding.",
+    return {"name": "ccp_audio_status", "description": "Read Cody conversation availability and Codex WAV queue admission status.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}

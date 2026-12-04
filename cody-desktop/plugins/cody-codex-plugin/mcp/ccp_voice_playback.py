@@ -1,43 +1,11 @@
-"""Bounded PC-to-device speech and read-only projections for the frozen Codex chat."""
+"""Bounded PCM playback queue for the paired Cody."""
 
 from collections import deque
-import hashlib
 import threading
-
-from ccp_activity import ACTIVITY_LEASE_SECONDS
 
 PENDING, PCM, EOF, FAILED, RESET, SEGMENT_END = range(6)
 CHUNK_BYTES = 960
 MAX_QUEUED_BYTES = 60 * 16000 * 2
-
-
-# activity: Canonical PC hook/telemetry owner.
-# thread_id: Chat frozen and authenticated when recording began.
-# name: One of the two read-only voice tools.
-# Raises ValueError for an unrecognized tool.
-def read_voice_tool(activity, thread_id, name):
-    if name not in ("read_activity", "read_context"):
-        raise ValueError("Unknown Cody voice read")
-    state, tech = activity.snapshot_bundle()
-    digest = hashlib.sha256(thread_id.encode("ascii")).hexdigest()
-    if not thread_id or state["chat"] != digest or tech["chat"] != digest:
-        return {"available": False, "reason": "The followed chat changed"}
-    age_field = "activityage" if name == "read_activity" else "usageage"
-    age = tech[age_field]
-    if age == "-" or int(age) >= ACTIVITY_LEASE_SECONDS * 1000:
-        return {"available": False, "reason": "No fresh observation for this chat"}
-    result = {"available": True, "age_ms": int(age)}
-    if name == "read_activity":
-        result.update(phase=state["phase"], description=bytes.fromhex(state["description"]).decode("ascii"))
-        return result
-    if tech["compaction"] == "active" or "-" in (tech["capacity"], tech["used"]):
-        return {"available": False, "reason": "Context counters are unavailable or compacting"}
-    capacity, used = int(tech["capacity"]), int(tech["used"])
-    if capacity <= 0 or used > capacity:
-        return {"available": False, "reason": "Last call exceeds the reported context window"}
-    result.update(capacity=capacity, last_call=used, free_at_last_call=capacity-used,
-                  percent_free_at_last_call=round(100 * (capacity-used) / capacity, 1))
-    return result
 
 
 class VoicePlayback:

@@ -111,26 +111,22 @@ void begin()
 int main()
 {
     using namespace LUNASHELL;
-    bool note_started = false;
-    assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, &note_started, VoiceInputMode::WorkNote) == ESP_OK && note_started);
-    assert(published.mode == VoiceInputMode::WorkNote && std::strcmp(published.destination_title, "Work notes on PC") == 0);
-    for (const auto byte : s_destination_digest) assert(byte == 0);
-    assert(beginVoiceInputCountdown(published.started_at_us, note_started) == ESP_OK && note_started);
-    assert(published.phase == VoiceInputPhase::AwaitingPc);
-    s_begun = true;
-    assert(advance_countdown_locked(now_us, true) == ESP_OK);
-    feedVoiceInput(storage, kSilenceSamples, false, ESP_OK);
-    assert(s_observation.phase == VoiceInputPhase::Listening);
-    // Simulate the acknowledged prefix of an almost-full minute, leaving one real frame.
-    s_observation.captured_samples = kUtteranceSamples - 1;
-    s_observation.acknowledged_samples = kUtteranceSamples - 1;
-    s_count = 0;
-    feedVoiceInput(storage, 1, true, ESP_OK);
-    assert(published.phase == VoiceInputPhase::ReviewNote && !published.end_sent);
-    feedVoiceInput(storage, 32, true, ESP_OK);
-    assert(s_observation.captured_samples == kUtteranceSamples);
-    assert(finishVoiceInput(published.started_at_us, note_started) == ESP_OK && note_started);
-    assert(published.phase == VoiceInputPhase::Sending);
+    for (const auto mode : {VoiceInputMode::Ask, VoiceInputMode::Live}) {
+        bool accepted = false;
+        s_observation.phase = VoiceInputPhase::Idle;
+        std::fill_n(s_destination_digest, sizeof(s_destination_digest), uint8_t{0xff});
+        assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, &accepted, mode) == ESP_OK && accepted);
+        assert(published.mode == mode && std::strcmp(published.destination_title, "ChatGPT") == 0);
+        for (const auto byte : s_destination_digest) assert(byte == 0);
+        assert(beginVoiceInputCountdown(published.started_at_us, accepted) == ESP_OK && accepted);
+        assert(published.phase == VoiceInputPhase::AwaitingPc);
+        s_begun = true;
+        assert(advance_countdown_locked(now_us, true) == ESP_OK);
+        feedVoiceInput(storage, kSilenceSamples, false, ESP_OK);
+        assert(s_observation.phase == VoiceInputPhase::Listening);
+        assert(finishVoiceInput(published.started_at_us, accepted) == ESP_OK && accepted);
+        assert(published.phase == VoiceInputPhase::Sending);
+    }
     prepare();
     const int64_t pending_identity = published.started_at_us;
     feedVoiceInput(storage, 16000, true, ESP_OK);

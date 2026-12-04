@@ -667,8 +667,8 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
                              const char *second = nullptr) {
         const bool has_destination = voice.destination_title[0] != '\0';
         using Mode = LUNASHELL::VoiceInputMode;
-        const char *title = voice.mode == Mode::WorkNote ? "Work note" : voice.mode == Mode::Ask ? "Ask Cody" :
-            voice.mode == Mode::Live ? "Live conversation" : has_destination ? "Dictation to" : "Dictation";
+        const char *title = voice.mode == Mode::Ask ? "Ask Cody" : voice.mode == Mode::Live ? "Live conversation" :
+            has_destination ? "Dictation to" : "Dictation";
         return prepare_device_message(view, frame, title, status,
             has_destination ? voice.destination_title : detail, first, second, has_destination ? detail : "",
             DeviceMessageLayout::Voice);
@@ -695,22 +695,17 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         if (voice.mode == LUNASHELL::VoiceInputMode::Live)
             return prepare(voice.reply_playing ? "Cody is speaking" : "Listening", "", "Finish",
                 voice.reply_playing ? "Interrupt" : "Cancel");
-        if (voice.mode == LUNASHELL::VoiceInputMode::WorkNote) return prepare("Recording", "", "Save", "Cancel");
         if (voice.mode == LUNASHELL::VoiceInputMode::Ask) return prepare("Listening", "Hold + release BOOT", "Send", "Cancel");
         return prepare("Listening", "", "Send", "Cancel");
-    case Phase::ReviewNote:
-        return prepare("Recording complete", "Save this note?", "Save", "Cancel");
     case Phase::Sending:
         return prepare("Sending audio");
     case Phase::Cancelling:
         return prepare("Cancelling");
     case Phase::Received:
-        if (voice.mode == LUNASHELL::VoiceInputMode::WorkNote) return prepare("On your PC", "Preparing your note");
         if (voice.mode != LUNASHELL::VoiceInputMode::Dictation)
             return prepare(voice.reply_playing ? "Cody is speaking" : "Waiting for reply");
         return prepare("On your PC", "Waiting for Codex");
     case Phase::Delivered:
-        if (voice.mode == LUNASHELL::VoiceInputMode::WorkNote) return prepare("Saved on your PC", "Review your note");
         if (voice.mode != LUNASHELL::VoiceInputMode::Dictation) return prepare("Finished");
         return prepare("Sent to Codex");
     case Phase::Cancelled:
@@ -727,8 +722,11 @@ esp_err_t prepare_device_voice(DeviceView &view, DeviceFrameContent &frame,
         const char *status = destination ? destination_status : rejected ? "PC rejected audio" :
             voice.failure == LUNASHELL::VoiceInputFailure::Microphone ? "Microphone failed" :
             voice.failure == LUNASHELL::VoiceInputFailure::Transport ? "Audio link failed" : "Audio failed";
-        return prepare_device_message(view, frame, "Dictation", status,
-            destination ? "Check Codex chat on PC" : rejected ? "Check Codex audio on PC" : "Returning to your screen",
+        using Mode = LUNASHELL::VoiceInputMode;
+        const char *title = voice.mode == Mode::Ask ? "Ask Cody" :
+            voice.mode == Mode::Live ? "Live conversation" : "Dictation";
+        return prepare_device_message(view, frame, title, status,
+            destination ? "Check Codex chat on PC" : rejected ? "Check audio on PC" : "Returning to your screen",
             nullptr, nullptr, detail, DeviceMessageLayout::VoiceFailure);
     }
     }

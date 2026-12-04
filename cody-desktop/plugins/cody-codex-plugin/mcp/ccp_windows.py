@@ -231,19 +231,27 @@ def control_port_available() -> bool:
     return True
 
 
+# name: An exact variable from the current Windows user's environment settings.
+# Raises OSError or ValueError for inaccessible settings or a non-string value.
+def windows_user_variable(name: str) -> str | None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            value, value_type = winreg.QueryValueEx(key, name)
+    except FileNotFoundError:
+        return None
+    if value_type not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+        raise ValueError(f"{name} must be a string environment variable")
+    return value
+
+
 # No parameters. A Cody-specific setting can select an existing audio-capable interpreter.
 # Raises OSError or ValueError if an explicit selection is unreadable or cannot be used.
 def broker_python() -> str:
     configured = os.environ.get("CODY_BROKER_PYTHON")
     if configured is None and os.name == "nt":
-        import winreg
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
-                configured, value_type = winreg.QueryValueEx(key, "CODY_BROKER_PYTHON")
-                if value_type not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
-                    raise ValueError("CODY_BROKER_PYTHON must be an executable path")
-        except FileNotFoundError:
-            pass
+        configured = windows_user_variable("CODY_BROKER_PYTHON")
     if configured is None:
         return sys.executable
     interpreter = Path(os.path.expandvars(configured))
@@ -262,6 +270,10 @@ def launch_runtime(server_script: Path) -> None:
         options: dict[str, Any] = {}
         if os.name == "nt":
             options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+            if "OPENAI_API_KEY" not in os.environ:
+                api_key = windows_user_variable("OPENAI_API_KEY")
+                if api_key:
+                    options["env"] = {**os.environ, "OPENAI_API_KEY": api_key}
         elif not sys.platform.startswith("linux"):
             raise RuntimeError("CCP runtime supports Windows and Linux")
         # The widget's existing guardian retains process ownership on both platforms.
