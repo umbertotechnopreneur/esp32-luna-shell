@@ -93,6 +93,12 @@ PreferencePresentation project_settings_preference(PreferenceId identity, const 
         use_switch(preferences.sofia_valid, preferences.sofia_enabled, preferences.sofia_error); break;
     case PreferenceId::CounterMode:
         use_switch(preferences.counter_mode_valid, preferences.counter_mode_enabled, preferences.counter_mode_error); break;
+    case PreferenceId::CounterPin:
+        result.error = view.options_error != ESP_OK ? view.options_error : preferences.counter_pin_error;
+        result.available = result.error == ESP_OK;
+        result.value = static_cast<uint32_t>(preferences.counter_pin);
+        result.active = preferences.counter_pin != LUNASHELL::CodyCounterPin::None;
+        break;
     case PreferenceId::WeeklyAlarm:
         use_switch(preferences.weekly_alarm_valid, preferences.weekly_alarm_enabled, preferences.weekly_alarm_error); break;
     case PreferenceId::IdleMode:
@@ -188,6 +194,7 @@ bool preference_would_change(PreferenceId preference, uint32_t value, const Sett
     if (!previous.available || (preference == PreferenceId::Orientation && previous.active)) return false;
     const bool numeric = preference == PreferenceId::Brightness || preference == PreferenceId::Orientation ||
         preference == PreferenceId::IdleDelay || preference == PreferenceId::Parallax || preference == PreferenceId::CharacterTheme ||
+        preference == PreferenceId::CounterPin ||
         preference == PreferenceId::QuietStart || preference == PreferenceId::QuietEnd ||
         preference == PreferenceId::PlaybackVolume || preference == PreferenceId::MicrophoneGain;
     return value != (numeric ? previous.value : static_cast<uint32_t>(previous.active));

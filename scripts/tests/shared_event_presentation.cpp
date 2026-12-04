@@ -172,7 +172,17 @@ void verify_shared_event_presentation()
         assert(shown.find("Distinct event details") != std::string::npos);
         assert(shown.find("Voice unavailable") != std::string::npos);
         if (kind == LUNASHELL::CodexEventKind::ApprovalOnPc) {
-            assert(shown.find("Continue on your PC") != std::string::npos);
+            assert(std::strcmp(plan.title, "Approval on PC") == 0);
+            assert(shown.find("SIMULATED event") != std::string::npos);
+            assert(shown.find("Continue on your PC") == std::string::npos);
+            event.body[0] = event.origin_title[0] = '\0';
+            navigation.detail_page = 0;
+            assert(Presentation::prepare(event, navigation, context, 27, plan) == ESP_OK);
+            bool shows_pc_instruction = false;
+            for (uint8_t line = 0; line < plan.line_count; ++line) {
+                if (std::strcmp(plan.lines[line].text, "Continue on your PC") == 0) shows_pc_instruction = true;
+            }
+            assert(shows_pc_instruction);
         }
         Presentation::Action back;
         back.id = Presentation::ActionId::Back;

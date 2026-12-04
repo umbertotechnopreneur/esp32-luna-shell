@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "p09-behavior-settings-default",
-  "title": "P09 Behavior - more settings - synthetic controlled sample",
+  "title": "P09 Alerts & voice - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

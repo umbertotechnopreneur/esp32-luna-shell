@@ -35,6 +35,17 @@ struct DeviceEventSound {
     uint32_t request_sequence = 0;
 };
 
+enum class CodyNowSoundPhase : uint8_t { Quiet, Typing, Compacting };
+
+struct CodyNowSound {
+    uint64_t turn = 0;
+    uint64_t command_label = 0;
+    uint64_t compaction_sequence = 0;
+    int64_t deadline_us = 0;
+    CodexAudioCue pending = CodexAudioCue::None;
+    bool compacting = false;
+};
+
 // Retained by CharacterModel, never by a scene or a second polling task.
 // The large event observation stays off the display worker's nested call stack.
 struct DeviceEffectsModel {
@@ -42,6 +53,7 @@ struct DeviceEffectsModel {
     LUNASHELL::PairingObservation pairing{};
     std::array<DeviceEventSoundRecord, 16> recent_events{};
     DeviceEventSound event_sound{};
+    CodyNowSound cody_now_sound{};
     CodexAudioStatus playback{};
     esp_err_t boot_audio_error = ESP_ERR_INVALID_STATE;
     esp_err_t tap_audio_error = ESP_OK;
@@ -71,6 +83,7 @@ struct DeviceEffectsModel {
     int64_t connection_lost_at_us = 0;
     int64_t peer_recovery_after_us = 0;
     int64_t wifi_edge_since_us = 0;
+    int64_t charging_started_us = 0;
     int64_t voice_session_us = 0;
     uint32_t battery_sequence = 0;
     uint32_t pairing_session = 0;
@@ -158,6 +171,15 @@ lunashell_audio_cue_status_t play_device_muse_cue(DeviceEffectsModel &model, Mus
 // voice: Current voice observation, or null when voice input is excluded.
 // Returns the actual shared-worker disposition; a busy caller may retry while visible.
 lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapshot *voice);
+
+// model: Owns the last visible Codex turn and any pending optional sound.
+// observation: The live observation of the retired Cody Now frame, or null if the page or source is unavailable.
+// phase: The frame's visible sound-eligible pose, or Quiet.
+// voice: Current canonical voice observation, or null when voice input is excluded.
+// now_us: Current monotonic time used for admission and expiry.
+// Exception: None. The original playback error is retained and logged by the effects owner.
+void update_cody_now_sound(DeviceEffectsModel &model, const LUNASHELL::CodexTechnicalObservation *observation,
+    CodyNowSoundPhase phase, const LUNASHELL::VoiceSnapshot *voice, int64_t now_us);
 
 // model: Sole owner of consumed event identities and observed playback disposition.
 // status: Already-aged connection snapshot shared with the device model.

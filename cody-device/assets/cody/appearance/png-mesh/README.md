@@ -1,3 +1,7 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\appearance\png-mesh\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/appearance/png-mesh/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Painted cloud / triangle-mesh appearance study
@@ -43,13 +47,9 @@ not have that memory layout or footprint: it retains Pillow RGBA buffers.
 - Captures retain RGB565-quantized source/output colors. GIF palette reduction
   is only a sharing format; inspect PNG stills for color quality.
 
-## Reproduce through the public simulator CLI
+## Retained artwork
 
-```powershell
-.\scripts\device.ps1 simulator -CloudPngMeshStudy -OutputPath artifacts/simulator/cloud-png-mesh-v1.png
-.\scripts\device.ps1 simulator -CloudPngMeshStudy -MeshOverlay -OutputPath artifacts/simulator/cloud-png-mesh-wire-v1.png
-.\scripts\device.ps1 simulator -CloudPngMeshStudy -OutputPath artifacts/simulator/cloud-png-mesh-motion-v1.gif
-```
+The mesh captures belong to the historical Python artwork study. For a frame of the current product, use the [native Cody simulator](../../../../simulator/windows/README.md#use-the-simulator).
 
 The GIF is a 32-frame, 3.2-second looping synthetic lobe sweep. Root translation
 is deliberately stationary so local deformation is visible. It uses legal
@@ -70,3 +70,7 @@ Use case: style-transfer. Asset type: transparent 2D game character body texture
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\assets\cody\appearance\png-mesh\README.md`<br>
+> **Path relative to the repository root** `cody-device/assets/cody/appearance/png-mesh/README.md`

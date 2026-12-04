@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "s21-guide-project-default",
-  "title": "S21 Project guide - synthetic controlled sample",
+  "title": "S21 Cody on GitHub - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

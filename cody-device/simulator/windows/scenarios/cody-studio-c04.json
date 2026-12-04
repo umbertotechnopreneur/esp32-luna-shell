@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "c04-codex-calls-default",
-  "title": "C04 Tool calls - synthetic controlled sample",
+  "title": "C04 Tool activity - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {
@@ -56,8 +56,8 @@
         {
           "id": "0000000000000101",
           "turn_id": "0000000000000010",
-          "tool_name": "exec_command",
-          "label": "Command",
+          "tool_name": "open_browser_window",
+          "label": "Open browser window",
           "category": "command",
           "state": "running",
           "outcome": "unknown"

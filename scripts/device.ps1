@@ -24,7 +24,7 @@ Use 'help' or 'list' to discover the CLI. Runtime output belongs in artifacts/.
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('menu','help','list','simulator','simulator-luna','boot-screens',
+    [ValidateSet('menu','help','list','simulator','simulator-preview','simulator-luna','boot-screens',
         'check','generate','banner','package-simulator','clean-artifacts','codex-audio','preflight','relay',
         'build','clean','fullclean','flash','inspect-flash','reset','monitor','capture','sd-log','endurance-read','erase',
         'reconfigure','set-target','update-lock','size','combo','ports','discovery','port-status','recover')]
@@ -74,6 +74,9 @@ param(
     [string]$StudioCase,
     [string]$StudioScenario,
     [switch]$StudioCapture,
+    [switch]$LiveCodex,
+    [ValidateSet('Plugin','Session','Combined')][string]$LiveCodexSource,
+    [string]$LiveCodexThread,
     [string]$PythonExecutable,
     [string]$CodexExecutable,
     [switch]$EnableAudioQueue,
@@ -192,7 +195,8 @@ try {
         # before its event loop while keeping its session and log reservations.
         $failureStage = 'acquiring artifact operation lock'
         $operationLease.Writer = Open-DeviceArtifactLock
-        $interactiveCody = $Action -eq 'simulator' -and -not $OutputPath -and -not $StudioCapture
+        $interactiveCody = ($Action -eq 'simulator' -and -not $StudioCapture) -or
+            ($Action -eq 'simulator-preview' -and -not $OutputPath)
         if ($interactiveCody -or $Action -eq 'clean-artifacts') {
             $failureStage = 'acquiring simulator lifetime lock'
             $simulatorLock = Open-DeviceArtifactLock -Name simulator

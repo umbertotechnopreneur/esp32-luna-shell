@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "p01-settings-menu-default",
-  "title": "P01 Settings - synthetic controlled sample",
+  "title": "P01 Preferences - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

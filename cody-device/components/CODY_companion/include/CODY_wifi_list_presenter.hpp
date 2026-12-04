@@ -14,12 +14,12 @@ esp_err_t format_wifi_selection_caption(const char *ssid, const LUNASHELL_wifi_s
     char (&caption)[65]);
 
 // network: One canonical scan result; its original identity is never modified.
-// control: Prepared row admission and bounds; receives only the visible caption.
+// control: Prepared row admission and bounds; receives the icon and caption.
 // label: Display-owned sanitized and ellipsized SSID storage retained until retirement.
-// signal_label: Display-owned signal storage retained until retirement.
-// signal: Receives the secondary real RSSI line.
+// signal: Receives the secondary signal description derived from the measured RSSI.
+// selected: Whether this row displays a selection marker and its full SSID viewport.
 // Exception: Preserves font/layout errors and rejects slots that cannot hold the two lines.
 esp_err_t prepare_wifi_network_row(const LUNASHELL::WifiScanNetwork &network,
-    CODY2D::CapsuleControl &control, char (&label)[34], char (&signal_label)[16], CODY2D::TextLine &signal);
+    CODY2D::CapsuleControl &control, char (&label)[34], CODY2D::TextLine &signal, bool selected);
 
 } // namespace CODY

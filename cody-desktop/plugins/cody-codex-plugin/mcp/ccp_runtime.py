@@ -46,6 +46,8 @@ from ccp_windows import (CONTROL_PORT, configure_exclusive_socket, control_key_p
                          control_port_available, launch_runtime, runtime_directory)
 
 
+# Package-only updates can keep using the broker already owned by an open Codex chat.
+CONTROL_PROTOCOL_VERSION = "0.7.1"
 MAX_REQUEST_BYTES = 65536
 IDLE_GRACE_SECONDS = 60.0
 LEASE_RENEW_SECONDS = 10.0
@@ -81,7 +83,7 @@ def control_secret(create: bool = False) -> str:
 # timeout: Maximum seconds allowed for the local HTTP exchange.
 # Raises OSError, RuntimeError or ValueError for transport, authentication or operation errors.
 def exchange(operation: str, payload: dict[str, Any], secret: str, timeout: float = 2.0) -> Any:
-    body = json.dumps({"version": ccp.SERVER_VERSION, "operation": operation, "payload": payload},
+    body = json.dumps({"version": CONTROL_PROTOCOL_VERSION, "operation": operation, "payload": payload},
                       separators=(",", ":")).encode("utf-8")
     if len(body) > MAX_REQUEST_BYTES:
         raise ValueError("CCP local request exceeds the bounded control envelope")
@@ -284,8 +286,8 @@ class ControlHandler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length), object_pairs_hook=ccp.unique_state_object)
             if not isinstance(request, dict) or set(request) != {"version", "operation", "payload"}:
                 raise ValueError("CCP local envelope is malformed")
-            if request["version"] != ccp.SERVER_VERSION:
-                raise ValueError("CCP runtime version differs; close old CCP clients before updating")
+            if request["version"] != CONTROL_PROTOCOL_VERSION:
+                raise ValueError("CCP local control protocol differs; close old CCP clients before updating")
             result = dispatch(self.server, request["operation"], request["payload"])
             status, response = 200, {"result": result}
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
@@ -324,6 +326,11 @@ def dispatch(server: ControlServer, operation: str, payload: dict[str, Any]) -> 
                 raise ValueError("Close the active native MCP clients before stopping their shared CCP owner")
             server.stopping = True
         return {"status": "stopping"}
+    if operation == "studio/telemetry":
+        if payload:
+            raise ValueError("Studio telemetry requires an empty object")
+        from ccp_studio_telemetry import broker_observation
+        return broker_observation(server.service.responder, server.service.activity)
     if operation == "bridge/status":
         return bridge_status(server)
     if operation.startswith("monitor/"):

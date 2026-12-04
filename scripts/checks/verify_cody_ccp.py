@@ -783,6 +783,65 @@ class ChatActivityTests(unittest.TestCase):
         self.assertEqual([item["session_id"] for item in self.store.list_sessions()
                           if item["followed"]], ["chat-b"])
 
+    # self: Isolated real hook projector and tracked chat.
+    # Raises AssertionError if raw arguments cross the hook boundary or a completed command stays visible.
+    def test_current_shell_description_uses_only_an_observed_command_name(self):
+        self.observe("UserPromptSubmit")
+        fields = runtime.hook_metadata({"hook_event_name": "PreToolUse", "tool_name": "functions.exec_command",
+                                        "tool_use_id": "shell-id", "tool_input": {"cmd": "git status -- private.txt"}})
+        self.assertEqual(fields.pop("hook_event_name"), "PreToolUse")
+        self.assertEqual(fields, {"tool_name": "functions.exec_command", "tool_use_id": "shell-id",
+                                  "command_label": "git status"})
+        self.observe("PreToolUse", **fields)
+        self.assertEqual(bytes.fromhex(self.store.snapshot()["description"]), b"git status")
+        self.observe("PostToolUse", tool_use_id="shell-id")
+        self.assertEqual(bytes.fromhex(self.store.snapshot()["description"]), b"")
+        for tool, label in [("functions.exec_command", "git status -- private.txt"), ("functions.apply_patch", "git status")]:
+            with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, "Command label"):
+                self.observe("PreToolUse", tool_use_id="invalid", tool_name=tool, command_label=label)
+
+    # self: Synthetic direct-shell and tool script observations in one genuine hook turn.
+    # Raises if arguments escape the build allowlist or an unreturned call outlives Stop.
+    def test_public_build_line_survives_hook_projection_until_stop(self):
+        self.observe("UserPromptSubmit")
+        build = r".\scripts\device.ps1 build -Profile cody-companion -BuildMode Debug -Jobs 4"
+        script = "const result = await tools.exec_command(" + json.dumps({"cmd": build}) + "); text(result.output)"
+        forward_slash_build = build.replace("\\", "/")
+        inline_options = json.dumps({"cmd": forward_slash_build, "sandbox_permissions": "require_escalated",
+                                     "justification": "Example private approval text", "workdir": "E:/private",
+                                     "prefix_rule": ["./scripts/device.ps1", "build"]})
+        inline_script = "text(await tools.exec_command(" + inline_options[:-1] + ",\n}));"
+        observations = (
+            ("functions.exec_command", {"cmd": build}, "build-a", build),
+            ("functions.exec", {"code": script}, "build-b", build),
+            ("functions.exec", {"code": inline_script}, "build-c", forward_slash_build),
+        )
+        for tool, argument, tool_id, expected in observations:
+            fields = runtime.hook_metadata({"hook_event_name": "PreToolUse", "tool_name": tool,
+                                            "tool_use_id": tool_id, "tool_input": argument})
+            self.assertEqual(fields.pop("hook_event_name"), "PreToolUse")
+            self.assertEqual(fields, {"tool_name": tool, "tool_use_id": tool_id, "command_label": expected})
+            self.observe("PreToolUse", **fields)
+            current = self.store.snapshot()
+            self.assertEqual(current["phase"], "running")
+            self.assertEqual(bytes.fromhex(current["description"]).decode("ascii"), expected)
+        for wrapped in (inline_script + "text(other);",
+                        inline_script.replace('"prefix_rule": [', '"prefix_rule": [null, '),
+                        inline_script.replace(" -Jobs 4", " -Jobs 4; echo secret"),
+                        "text(await tools.exec_command({cmd: executeDynamically()}))"):
+            with self.subTest(wrapped=wrapped):
+                self.assertNotIn("command_label", runtime.hook_metadata({
+                    "hook_event_name": "PreToolUse", "tool_name": "functions.exec", "tool_input": {"code": wrapped}}))
+        unapproved = runtime.hook_metadata({"hook_event_name": "PreToolUse", "tool_name": "functions.exec_command",
+                                             "tool_input": {"cmd": build + " -BuildDir private"}})
+        self.assertEqual(unapproved["command_label"], "device.ps1 build")
+        self.observe("Stop")
+        stopped = self.store.snapshot()
+        self.assertEqual((stopped["phase"], stopped["description"]), ("ready", ""))
+        self.assertEqual(self.store.studio_active_tools(stopped["revision"]), [])
+        self.observe("PostToolUse", tool_use_id="build-a")
+        self.assertEqual(self.store.snapshot()["phase"], "ready")
+
     # self: Two prompt hooks whose process delivery order differs from emission order.
     # Raises AssertionError if a delayed older prompt reverses the followed chat.
     def test_delayed_prompt_cannot_reverse_newer_chat(self) -> None:

@@ -37,7 +37,8 @@ class StudioQuestion(ctypes.Structure):
 class StudioStatistics(ctypes.Structure):
     _fields_ = [("source_age_ms", ctypes.c_uint32), ("daily_tokens", ctypes.c_uint64 * 8),
                 ("daily_valid_mask", ctypes.c_uint32), ("credits_kind", ctypes.c_char * 16),
-                ("credit_milliunits", ctypes.c_int64), ("reset_vouchers", ctypes.c_uint32),
+                ("credit_milliunits", ctypes.c_int64), ("credit_reference_milliunits", ctypes.c_int64),
+                ("reset_vouchers", ctypes.c_uint32),
                 ("plan", ctypes.c_char * 25), ("plan_label", ctypes.c_char * 25), ("plan_price", ctypes.c_char * 25),
                 ("interval_tokens", ctypes.c_uint64 * 96), ("interval_valid_mask", ctypes.c_uint32 * 3),
                 ("context_used_tokens", ctypes.c_uint32), ("context_capacity_tokens", ctypes.c_uint32),
@@ -61,7 +62,8 @@ class StudioCase(ctypes.Structure):
                 ("domain_call_count", ctypes.c_uint32), ("domain_chat_title", ctypes.c_char * 129),
                 ("domain_execution", ctypes.c_char * 16), ("domain_calls", StudioCall * 8),
                 ("statistics", StudioStatistics), ("domain_questions_outcome", ctypes.c_char * 16),
-                ("domain_question_count", ctypes.c_uint32), ("domain_questions", StudioQuestion * 3)]
+                ("domain_question_count", ctypes.c_uint32), ("domain_questions", StudioQuestion * 3),
+                ("inbox", ctypes.c_uint32)]
 
 
 class StudioLiveCue(ctypes.Structure):
@@ -368,6 +370,8 @@ class NativeDevice:
                 row.prompt = item["prompt"].encode("ascii")
         if "codex_link" in services:
             request.codex_link_outcome = services["codex_link"]["outcome"].encode("ascii")
+        if "inbox" in services:
+            request.inbox = {"empty": 1, "populated": 2}[services["inbox"]["outcome"]]
         statistics = services.get("statistics", {})
         for name, value in statistics.items():
             if name in ("daily_tokens", "interval_tokens", "interval_valid_mask"):
@@ -533,6 +537,36 @@ class NativeDevice:
         if receipt["scenario_revision"] != scenario_revision or receipt["requested_ms"] != elapsed_ms:
             raise ValueError("Native display-worker acknowledgement does not match the request")
         return image, identity, receipt
+
+    # No parameters. Prime the empty inbox and connected source of a controlled notice replay.
+    # Raises the native error if Wi-Fi is unavailable or the fixture has already been prepared.
+    def prepare_notice_source(self):
+        function = self.api.cody_host_studio_prepare_notice_source
+        function.argtypes, function.restype = [], ctypes.c_int
+        checked("prepare simulated notice source", function())
+
+    # No parameters. Publish one informational update and return its source-assigned request ID.
+    # Raises the original host error on duplicate publication or invalid source state.
+    def publish_notice(self):
+        request_id = ctypes.create_string_buffer(33)
+        function = self.api.cody_host_studio_publish_notice
+        function.argtypes, function.restype = [ctypes.POINTER(ctypes.c_char), ctypes.c_size_t], ctypes.c_int
+        checked("publish simulated notice", function(request_id, len(request_id)))
+        return request_id.value.decode("ascii")
+
+    # No parameters. Read independent selection and unread information from the source inbox.
+    # Raises the native read error if the controlled fixture is unavailable.
+    def notice_state(self):
+        request_id = ctypes.create_string_buffer(33)
+        unread, selected = ctypes.c_uint8(), ctypes.c_uint8()
+        function = self.api.cody_host_studio_read_notice
+        function.argtypes = [ctypes.POINTER(ctypes.c_char), ctypes.c_size_t,
+                             ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8)]
+        function.restype = ctypes.c_int
+        checked("read simulated notice", function(request_id, len(request_id),
+                                                   ctypes.byref(unread), ctypes.byref(selected)))
+        return {"request_id": request_id.value.decode("ascii"), "unread": bool(unread.value),
+                "selected": bool(selected.value)}
 
     # pressed: Boolean contact state.
     # x: Logical unrotated horizontal pixel.

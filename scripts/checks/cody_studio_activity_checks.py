@@ -54,8 +54,8 @@ def run_worker(directory):
         raise AssertionError("Native notification presenter rejected its bounded contract")
     captions = [output.raw[index:index + 64].split(b"\0", 1)[0].decode("ascii")
                 for index in range(0, 192, 64)]
-    if captions != ["No notifications", "Local notices unavailable", "No notifications"]:
-        raise AssertionError(f"Local notice error and recovery lost their distinct states: {captions!r}")
+    if captions != ["You're all caught up", "Local notices unavailable", "No local notices"]:
+        raise AssertionError(f"Confirmed empty and unavailable inboxes lost their distinct states: {captions!r}")
     runner = StudioRunner(device)
     display = default_scenario("P04")
     runner.prepare(display)
@@ -67,6 +67,8 @@ def run_worker(directory):
         images = []
         for _ in range(2):
             runner.prepare(scenario)
+            if identity == "N01" and runner.image.crop((82, 74, 138, 126)).getcolors(4) is not None:
+                raise AssertionError("The native Notifications heading is missing Cody's portrait")
             metadata = runner.capture().metadata
             receipt = metadata["frame_identity"]
             if (metadata["id"] != entry_for(identity)["id"] or metadata["inventory_id"] != identity or
@@ -85,6 +87,9 @@ def run_worker(directory):
         captures[identity] = images[0]
     if captures["N01"] == captures["C07"]:
         raise AssertionError("Notifications and current turn rendered the same frame")
+    runner.prepare(default_scenario("N01", variant="empty"))
+    if runner.image.crop((151, 155, 315, 315)).getcolors(4) is not None:
+        raise AssertionError("The confirmed-empty inbox is missing Cody's centered portrait")
     print(json.dumps({"repeated_cases": sorted(CASES), "p04_restorations": restores}), flush=True)
     return 0
 

@@ -214,11 +214,16 @@ def validate_scenario(scenario):
         bounded_int(network["rssi"], -100, -1, "network.rssi")
     elif network["ssid"] or network["rssi"] is not None:
         raise ValueError("A disconnected synthetic network requires an empty SSID and null RSSI")
+    if entry["native_target"] == "cody.setup.network-wait" and network["connected"]:
+        raise ValueError("The Offline recovery case requires a disconnected synthetic Wi-Fi observation")
     if (entry["native_target"] in ("cody.dashboard.reset", "cody.dashboard.limits") and
             not network["connected"]):
         raise ValueError("Current statistics require connected synthetic Wi-Fi and scripted Codex READY; historical states are not supported by this pilot")
-    if entry["native_target"].startswith("cody.event.") and not network["connected"]:
+    if entry["native_target"].startswith(("cody.event.", "cody.notifications.")) and not network["connected"]:
         raise ValueError("Codex event inspection requires connected synthetic Wi-Fi and scripted READY")
+    if (entry["native_target"] == "cody.activity.events" and "inbox" in scenario["services"] and
+            not network["connected"]):
+        raise ValueError("A current PC inbox requires connected synthetic Wi-Fi")
     if entry["native_target"] == "cody.provisioning.debug" and not network["connected"]:
         raise ValueError("Provisioning diagnostics require connected synthetic Wi-Fi")
     clock = observations["clock"]

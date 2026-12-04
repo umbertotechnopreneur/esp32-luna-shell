@@ -11,6 +11,7 @@
 #include "CODY_model_background.hpp"
 #include "CODY_page_marks.hpp"
 #include "CODY_screen_content.hpp"
+#include "CODY_typography.hpp"
 #include "CODY_ui_components.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 
@@ -78,7 +79,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     for (size_t i = 0; error == ESP_OK && i < view.row_count && !view.detail; ++i)
         error = FlatMenuRow::draw(view.rows[i], 24, strip, first_row, first_column);
     const unsigned pages = (view.status.count + PricesView::kRows - 1U) / PricesView::kRows;
-    if (error == ESP_OK && !view.detail && pages > 1) {
+    if (error == ESP_OK && !view.detail && view.row_count > 0 && pages > 1) {
         const auto visible = static_cast<uint8_t>(std::min<unsigned>(7, pages));
         const unsigned first = pages <= 7 ? 0 : std::min<unsigned>(view.page > 3 ? view.page - 3 : 0, pages - 7);
         error = draw_page_marks(static_cast<uint8_t>(view.page - first), visible, strip, first_row, first_column, 400, true);
@@ -94,6 +95,18 @@ esp_err_t attach(const PricesView &view, SceneContent &content)
     header.title = {"Model prices", 12};
     header.title_bounds = {73, 83, 320, 40};
     return ScreenContent::attach(content, kBounds, &view, view.revision, draw_rows, header);
+}
+
+// view: Newly prepared price list, detail or empty state.
+// font: Source font used to detect a later change in the caller.
+// content: Receives the display-owned frame.
+// Exception: Preserves native heading preparation errors.
+esp_err_t finish_view(PricesView &view, const CODY2D::MonoFont &font, SceneContent &content)
+{
+    ++view.revision;
+    view.font = &font;
+    view.prepared = true;
+    return attach(view, content);
 }
 
 // before, after: Explicit source status fields used by this presentation.
@@ -149,7 +162,10 @@ const char *catalog_status_caption(const LUNASHELL::OpenRouterCatalogStatus &sta
 }
 } // namespace
 
-// view, font, now_us, content: See the public presenter contract.
+// view: Display-owned catalog and layout storage.
+// font: Native body font for model rows, prices and status details.
+// now_us: Monotonic time for the age of observed prices.
+// content: Receives the completed production presenter.
 // Exception: Preserves source/typography errors, including a refresh-generation race.
 esp_err_t prepare_prices_view(PricesView &view, const CODY2D::MonoFont &font,
     int64_t now_us, SceneContent &content)
@@ -205,7 +221,23 @@ esp_err_t prepare_prices_view(PricesView &view, const CODY2D::MonoFont &font,
     view.lines = {};
     view.rows = {};
 
-    auto error = prepare_caption(font, old ? "OpenRouter OLD USD/M" : "OpenRouter USD/M",
+    const bool unsupported = !status.valid && status.last_error == ESP_ERR_NOT_SUPPORTED;
+    const bool empty_catalog = status.valid && status.count == 0 && status.last_error == ESP_OK &&
+        status.stage == LUNASHELL::OpenRouterCatalogStage::Ready;
+    if (unsupported || empty_catalog) {
+        const char *message = unsupported ? "Prices unavailable here" : "No models listed";
+        const CODY2D::TextSpan text{message, static_cast<uint16_t>(std::strlen(message))};
+        const auto &face = Typography::system();
+        uint32_t width = 0;
+        auto error = CODY2D::measure_text_width(face, text, width);
+        if (error != ESP_OK) return error;
+        if (width > 320U) return ESP_ERR_INVALID_SIZE;
+        error = CODY2D::prepare_text_line(face, text,
+            {static_cast<int16_t>((466U - width) / 2U), 203}, UI::Palette::text, view.lines[0]);
+        return error == ESP_OK ? finish_view(view, font, content) : error;
+    }
+
+    auto error = prepare_caption(font, old ? "OpenRouter OLD" : "OpenRouter",
         126, old ? UI::Palette::warning : UI::Palette::muted, view, 0);
     if (error != ESP_OK) return error;
     const bool checked_only = selected_quote && !selected_quote->quote_available;
@@ -238,17 +270,7 @@ esp_err_t prepare_prices_view(PricesView &view, const CODY2D::MonoFont &font,
         const auto &quote = view.quotes[view.selected];
         error = prepare_caption(font, model_label(quote.id), 182, UI::Palette::cyan, view, 2);
         char text[48]{};
-        const double input = quote.input_usd_per_token * 1000000.0;
-        const double output = quote.output_usd_per_token * 1000000.0;
-        if (quote.quote_available && quote.input_valid && quote.output_valid &&
-            std::isfinite(input) && std::isfinite(output) &&
-            input >= 0 && output >= 0) {
-            // The tilde discloses the rounded three-significant-digit range; cached input is separate.
-            std::snprintf(text, sizeof(text), "I/O ~$%.3g-%.3g", std::min(input, output), std::max(input, output));
-        } else {
-            std::snprintf(text, sizeof(text), "I/O range: N/A");
-        }
-        if (error == ESP_OK) error = prepare_caption(font, text, 210, UI::Palette::cyan, view, 3);
+        if (error == ESP_OK) error = prepare_caption(font, "USD per million tokens", 210, UI::Palette::cyan, view, 3);
         format_price(quote.input_usd_per_token, quote.input_valid, text, sizeof(text), "Input");
         if (error == ESP_OK) error = prepare_caption(font, text, 238, UI::Palette::text, view, 4);
         format_price(quote.output_usd_per_token, quote.output_valid, text, sizeof(text), "Output");
@@ -308,22 +330,28 @@ esp_err_t prepare_prices_view(PricesView &view, const CODY2D::MonoFont &font,
             unsigned(view.page + 1U), unsigned(pages));
         if (error == ESP_OK) error = prepare_caption(font, page_text, 366, UI::Palette::muted, view, 2);
     }
-    if (error != ESP_OK) return error;
-    ++view.revision;
-    view.font = &font;
-    view.prepared = true;
-    return attach(view, content);
+    return error == ESP_OK ? finish_view(view, font, content) : error;
 }
 
-// view, direction: Change page only within the current published list.
-// Exception: None; out-of-range swipes are ignored.
-bool prices_move_page(PricesView &view, int direction)
+// view: Current catalog presentation and its observed page count.
+// direction: Minus one for previous, plus one for next page.
+// Exception: None. Returns false outside a populated listing or at a page boundary.
+bool prices_can_move_page(const PricesView &view, int direction)
 {
-    if (!view.prepared || view.detail || (direction != -1 && direction != 1)) return false;
+    if (!view.prepared || view.detail || !view.status.valid || !view.row_count ||
+        (direction != -1 && direction != 1)) return false;
     const int pages = (view.status.count + PricesView::kRows - 1U) / PricesView::kRows;
     const int next = static_cast<int>(view.page) + direction;
-    if (next < 0 || next >= pages) return false;
-    view.page = static_cast<uint16_t>(next);
+    return next >= 0 && next < pages;
+}
+
+// view: Current retired catalog view.
+// direction: Minus one for previous, plus one for next page.
+// Exception: None. Returns false outside a populated listing or at a page boundary.
+bool prices_move_page(PricesView &view, int direction)
+{
+    if (!prices_can_move_page(view, direction)) return false;
+    view.page = static_cast<uint16_t>(static_cast<int>(view.page) + direction);
     view.selected = 0;
     view.prepared = false;
     return true;

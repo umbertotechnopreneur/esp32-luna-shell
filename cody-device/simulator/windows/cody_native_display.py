@@ -39,7 +39,7 @@ class StudioWorkerReceipt(ctypes.Structure):
     _fields_ = [("abi", ctypes.c_uint32), ("frame_revision", ctypes.c_uint32),
                 ("requested_ms", ctypes.c_uint32), ("frame_at_ms", ctypes.c_uint32),
                 ("tick_count", ctypes.c_uint32), ("target", ctypes.c_char * 48),
-                ("scenario_revision", ctypes.c_char * 65)]
+                ("scenario_revision", ctypes.c_char * 65), ("notification_id", ctypes.c_char * 33)]
 
 
 # identity: Same-frame native receipt copied under the display owner's lock.
@@ -153,7 +153,13 @@ def completed_studio_worker_frame():
                 "scenario_revision": receipt.scenario_revision.decode("ascii"),
                 "requested_ms": receipt.requested_ms, "frame_at_ms": receipt.frame_at_ms,
                 "tick_count": receipt.tick_count, "frame_revision": receipt.frame_revision}
-    if (observed["abi"] != 1 or observed["frame_revision"] != decoded["revision"] or
+    notification = decoded["target"] in ("cody.notifications.reaction", "cody.notifications.detail")
+    if notification:
+        key = receipt.notification_id.decode("ascii")
+        if len(key) != 32 or any(ch not in "0123456789abcdef" for ch in key):
+            raise ValueError("Invalid native notification identity")
+        observed["notification_id"] = key
+    if (observed["abi"] != (2 if notification else 1) or observed["frame_revision"] != decoded["revision"] or
             observed["target"] != decoded["target"] or observed["scenario_revision"] != decoded["scenario_revision"] or
             observed["frame_at_ms"] != decoded["at_ms"] or observed["frame_at_ms"] > observed["requested_ms"] or
             observed["tick_count"] == 0):

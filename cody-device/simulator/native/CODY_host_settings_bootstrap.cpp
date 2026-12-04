@@ -11,6 +11,10 @@
 #include "LUNASHELL_platform.h"
 #include "CODY_host_bsp_display.hpp"
 #include "esp_timer.h"
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#include "LUNASHELL_tts.hpp"
+#include "esp_log.h"
+#endif
 extern "C" esp_err_t cody_host_audio_prepare();
 extern "C" esp_err_t CODY_companion_start();
 extern "C" esp_err_t CODY_companion_boot_completed();
@@ -82,6 +86,12 @@ CODY_HOST_SETTINGS_API esp_err_t cody_host_device_bootstrap(const char *root, co
     // An unavailable host device is optional. The real companion start will
     // initialize its own settings exactly once and retain any audio failure.
     report->audio_backend = cody_host_audio_prepare();
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+    if (report->audio_backend == ESP_OK) {
+        const auto speech = LUNASHELL::initialize_speech();
+        if (speech != ESP_OK) ESP_LOGE("CodyHostBoot", "Speech initialization failed: %s", esp_err_to_name(speech));
+    }
+#endif
     return ESP_OK;
 }
 
@@ -102,6 +112,20 @@ CODY_HOST_SETTINGS_API esp_err_t cody_host_studio_clock_initialize()
 namespace {
 std::atomic<bool> s_studio_boot_seeded{false};
 std::atomic<bool> s_host_device_start_attempted{false};
+}
+
+// No parameters: resume the physical first-run tour at its optional PC connection step.
+// Exception: Preserves native settings errors and refuses to change an already running simulator.
+CODY_HOST_SETTINGS_API esp_err_t cody_host_seed_codex_choice()
+{
+    if (!LUNASHELL::UserSettingsService::instance().isInitialized() ||
+        s_host_device_start_attempted.load(std::memory_order_acquire)) return ESP_ERR_INVALID_STATE;
+    auto error = CODY::persist_first_boot(false);
+    if (error == ESP_OK) error = CODY::persist_birth_intro_pending(false);
+    if (error == ESP_OK) error = CODY::persist_first_boot_music_pending(false);
+    if (error == ESP_OK) error = CODY::persist_onboarding_tour_step(
+        static_cast<uint32_t>(CODY::OnboardingTourStep::Project));
+    return error;
 }
 
 // No parameters: seed an isolated boot replay before the firmware owner starts.

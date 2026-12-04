@@ -8,7 +8,14 @@
 #include "LUNASHELL_voice_input.hpp"
 #include "LUNASHELL_logger.h"
 #include "esp_timer.h"
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+#include "CODY_host_audio_codec.hpp"
+#include "CODY_settings.hpp"
+#include "LUNASHELL_clock.hpp"
+extern "C" esp_err_t cody_host_audio_test_playback(CodyHostAudioPlaybackProbe *, std::size_t);
+#endif
 
+#include <array>
 #include <mutex>
 #include <cstring>
 
@@ -39,11 +46,20 @@ LUNASHELL::CodexAccountSnapshot s_studio_account{};
 bool s_studio_statistics = false;
 // A scenario-owned service read failure, retired on every subsequent publication.
 esp_err_t s_studio_event_read_error = ESP_OK;
-// The N01 fixture projects an unavailable inbox without erasing any host observation.
-bool s_studio_unavailable_inbox = false;
+// Studio inbox observations never overwrite live notifications.
+LUNASHELL::CodexInboxSnapshot s_studio_inbox{};
+bool s_studio_inbox_active = false;
+bool s_notice_source_active = false;
+bool s_notice_selected = false;
 // Static voice projections are host-owned and never overwrite live observations.
 LUNASHELL::VoiceSnapshot s_studio_voice{};
 bool s_studio_voice_active = false;
+// Fictional catalog used only when a navigation worker explicitly requests it.
+constexpr std::array<const char *, 4> kStudioPriceModels{
+    "studio/alpha", "studio/bravo", "studio/charlie", "studio/delta",
+};
+constexpr uint32_t kStudioPriceGeneration = 1;
+int64_t s_studio_price_observed_us = 0;
 
 // target: Named static native voice presenter destination.
 // phase: Receives the declared phase only when the target is recognized.
@@ -54,7 +70,9 @@ bool studio_voice_target(const char *target, LUNASHELL::VoiceInputPhase &phase)
     static constexpr Entry entries[]{
         {"cody.voice.preparing", LUNASHELL::VoiceInputPhase::Preparing},
         {"cody.voice.listening", LUNASHELL::VoiceInputPhase::Listening},
-        {"cody.voice.sending", LUNASHELL::VoiceInputPhase::Sending}};
+        {"cody.voice.sending", LUNASHELL::VoiceInputPhase::Sending},
+        {"cody.voice.delivered", LUNASHELL::VoiceInputPhase::Delivered},
+        {"cody.voice.failed", LUNASHELL::VoiceInputPhase::Failed}};
     for (const auto &entry : entries) {
         if (std::strcmp(target, entry.target) == 0) { phase = entry.phase; return true; }
     }
@@ -67,7 +85,7 @@ bool studio_counter_target(const char *target)
 {
     static constexpr const char *targets[]{"cody.dashboard.today", "cody.dashboard.seven-days",
         "cody.dashboard.token-history", "cody.dashboard.credits", "cody.dashboard.account", "cody.dashboard.context",
-        "cody.activity.current-turn"};
+        "cody.activity.current-turn", "cody.activity.cody-now"};
     for (const auto *candidate : targets) if (std::strcmp(target, candidate) == 0) return true;
     return false;
 }
@@ -79,13 +97,150 @@ const char *studio_static_codex_outcome(const char *target)
     struct Entry { const char *target; const char *outcome; };
     static constexpr Entry entries[]{
         {"cody.codex.pair-pc", "pairing"}, {"cody.codex.committed", "committed"},
-        {"cody.codex.discovering", "discovering"}, {"cody.codex.connected", "ready"}};
+        {"cody.codex.discovering", "discovering"}, {"cody.codex.connected", "ready"},
+        {"cody.setup.startup-reconnect", "discovering"}};
     for (const auto &entry : entries) if (std::strcmp(target, entry.target) == 0) return entry.outcome;
     return nullptr;
 }
+
+// link: Existing synthetic association whose peer has now sent READY and app presence.
+// now: Positive monotonic receipt time in this host process.
+// Exception: No exceptions; this fixture has no selected chat or active turn.
+void set_studio_pc_ready(LUNASHELL::CodexLinkSnapshot &link, int64_t now)
+{
+    link.state = LUNASHELL::CodexLinkState::Connected;
+    link.ready_at_us = link.changed_at_us = now;
+    link.pc_time_state = LUNASHELL::PcTimeSyncState::Applied;
+    std::strcpy(link.peer_ip_address, "192.0.2.1");
+    link.app_presence.state = LUNASHELL::CodexAppPresenceState::Open;
+    link.app_presence.data_valid = true;
+    link.app_presence.last_error = ESP_OK;
+    link.app_presence.received_at_us = now;
+    link.app_presence.sequence = 1;
+}
+
+// fixture: Explicit state of the inbox supplied by the simulated paired PC.
+// now: Monotonic observation time for the inbox and its link.
+// Exception: None. The caller validates the selected fixture and Wi-Fi first.
+void set_studio_inbox(CodyHostStudioInbox fixture, int64_t now)
+{
+    s_studio_inbox = {};
+    if (fixture == CodyHostStudioInbox::Unavailable) return;
+    auto &link = s_snapshot.radios.codex_link;
+    LUNASHELL::snapshot_detail::mark_sample_success(link, now);
+    link.attempt_id = 1;
+    link.retained_link_present = true;
+    std::strcpy(link.device_id, "000000000001");
+    std::strcpy(link.paired_pc_id, "11111111111111111111111111111111");
+    set_studio_pc_ready(link, now);
+    LUNASHELL::snapshot_detail::mark_sample_success(s_studio_inbox, now);
+    if (fixture == CodyHostStudioInbox::Empty) return;
+
+    using Kind = LUNASHELL::CodexEventKind;
+    static constexpr LUNASHELL::CodexInboxRow rows[]{
+        {Kind::ReplyReady, "00000000000000000000000000000001", "Reply ready", "Studio chat"},
+        {Kind::ChecksPassed, "00000000000000000000000000000002", "Checks passed", "Studio project"},
+        {Kind::Question, "00000000000000000000000000000003", "Answer needed", "Studio review"},
+    };
+    static_assert(sizeof(rows) == sizeof(s_studio_inbox.rows));
+    s_studio_inbox.count = s_studio_inbox.total = LUNASHELL::kCodexInboxRows;
+    std::memcpy(s_studio_inbox.rows, rows, sizeof(rows));
+}
+}
+
+// expected_attempt: Retained discovery attempt from the prepared synthetic waiting fixture.
+// Exception: Rejects stale, unrelated or repeated READY before mutating the canonical host snapshot.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_confirm_pc(uint32_t expected_attempt)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto now = esp_timer_get_time();
+    const auto &wifi = s_snapshot.radios.wifi;
+    auto &link = s_snapshot.radios.codex_link;
+    if (!s_seeded || !wifi.connection_state_valid || !wifi.connected || !wifi.ip_acquired ||
+        !link.data_valid || link.data_stale || link.last_error != ESP_OK ||
+        link.state != LUNASHELL::CodexLinkState::Discovering || !link.retained_link_present ||
+        expected_attempt == 0 || link.attempt_id != expected_attempt || now <= link.changed_at_us)
+        return ESP_ERR_INVALID_STATE;
+    LUNASHELL::snapshot_detail::mark_sample_success(link, now);
+    set_studio_pc_ready(link, now);
+    ++s_snapshot.sequence;
+    return ESP_OK;
 }
 
 namespace CODY::host_onboarding {
+// No parameters. Prime an empty, connected PC inbox before a separate publication.
+// Exception: Rejects a missing host or network and refuses to replace an active fixture.
+esp_err_t prepare_notice_source()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto now = esp_timer_get_time();
+    const auto &wifi = s_snapshot.radios.wifi;
+    if (!s_seeded || s_notice_source_active || now <= 0 ||
+        !wifi.data_valid || wifi.data_stale || wifi.last_error != ESP_OK ||
+        !wifi.connection_state_valid || !wifi.connected || !wifi.ip_acquired || !wifi.ip_address[0] ||
+        s_snapshot.codex_event.kind != LUNASHELL::CodexEventKind::None) return ESP_ERR_INVALID_STATE;
+    set_studio_inbox(CodyHostStudioInbox::Empty, now);
+    s_studio_inbox_active = true;
+    s_notice_source_active = true;
+    s_notice_selected = false;
+    LUNASHELL::snapshot_detail::mark_sample_success(s_snapshot.codex_event, now);
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// No parameters. Publish the PC event and its unread summary under the same snapshot lock.
+// Exception: Rejects an unprepared source, lost peer lease or duplicate without changing either record.
+esp_err_t publish_notice()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto now = esp_timer_get_time();
+    auto &event = s_snapshot.codex_event;
+    const auto &link = s_snapshot.radios.codex_link;
+    if (!s_notice_source_active || event.kind != LUNASHELL::CodexEventKind::None ||
+        !LUNASHELL::codex_presence::ready_current(link, now) ||
+        !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
+    LUNASHELL::snapshot_detail::mark_sample_success(event, now);
+    event.kind = LUNASHELL::CodexEventKind::Notice;
+    event.state = LUNASHELL::CodexEventState::Pending;
+    event.severity = LUNASHELL::CodexEventSeverity::Information;
+    ++event.revision;
+    std::strcpy(event.request_id, kStudioNoticeId);
+    std::strcpy(event.title, "Sketch is ready");
+    std::strcpy(event.origin_title, "Design notes");
+    std::strcpy(event.body, "Your new sketch is ready to review.");
+    auto &row = s_studio_inbox.rows[0];
+    row.kind = event.kind;
+    std::strcpy(row.request_id, event.request_id);
+    std::strcpy(row.label, event.title);
+    std::strcpy(row.title, event.origin_title);
+    std::strcpy(row.preview, event.body);
+    s_studio_inbox.count = s_studio_inbox.total = 1;
+    LUNASHELL::snapshot_detail::mark_sample_success(s_studio_inbox, now);
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// request_id: Requested stable identity provided by the original notification-selection path.
+// Exception: Rejects missing data, unknown identity, expired peer or a non-pending event.
+esp_err_t select_studio_notice(const char *request_id)
+{
+    if (!request_id || !request_id[0]) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_notice_source_active) return ESP_ERR_NOT_SUPPORTED;
+    auto &event = s_snapshot.codex_event;
+    const auto now = esp_timer_get_time();
+    const auto &link = s_snapshot.radios.codex_link;
+    if (event.state != LUNASHELL::CodexEventState::Pending || !s_studio_inbox.count ||
+        std::strcmp(event.request_id, request_id) != 0 ||
+        std::strcmp(s_studio_inbox.rows[0].request_id, request_id) != 0) return ESP_ERR_NOT_FOUND;
+    if (!LUNASHELL::codex_presence::ready_current(link, now) ||
+        !LUNASHELL::codex_presence::is_open(link.app_presence, now)) return ESP_ERR_INVALID_STATE;
+    ++event.revision;
+    ++s_snapshot.sequence;
+    s_notice_selected = true;
+    return ESP_OK;
+}
+
 // request: Explicit Settings, animation, counter or static Codex-link observation input.
 // Exception: Returns invalid argument or unavailable clock without changing observations.
 esp_err_t validate_studio_case(const CodyHostStudioCase &request)
@@ -105,7 +260,11 @@ esp_err_t validate_studio_case(const CodyHostStudioCase &request)
     const char *static_codex_outcome = studio_static_codex_outcome(identity.target);
     const bool studio_event = CODY::host_studio_events::is_target(identity.target);
     const bool studio_provisioning_debug = std::strcmp(identity.target, "cody.provisioning.debug") == 0;
-    if (studio_event || studio_provisioning_debug) {
+    const bool observed_inbox = request.inbox != CodyHostStudioInbox::Unavailable;
+    if (observed_inbox && (std::strcmp(identity.target, "cody.activity.events") != 0 ||
+        (request.inbox != CodyHostStudioInbox::Empty && request.inbox != CodyHostStudioInbox::Populated)))
+        return ESP_ERR_INVALID_ARG;
+    if (studio_event || studio_provisioning_debug || observed_inbox) {
         LUNASHELL::HardwareStatus hardware{};
         const auto error = LUNASHELL::DeviceSnapshotService::instance().readHardwareStatus(hardware);
         if (error != ESP_OK) return error;
@@ -183,6 +342,8 @@ esp_err_t publish_studio_case(const CodyHostStudioCase &request)
         !CODY::host_studio_events::fill(target, now, staged_event))
         return ESP_ERR_INVALID_STATE;
     s_studio_event_read_error = studio_event ? event_definition->observation_error : ESP_OK;
+    s_notice_source_active = false;
+    s_notice_selected = false;
     s_studio_statistics = false;
     s_studio_weekly = {};
     s_studio_account = {};
@@ -191,7 +352,8 @@ esp_err_t publish_studio_case(const CodyHostStudioCase &request)
     s_snapshot.radios.codex_link = {};
     // A preceding event never survives another Studio scenario's publication.
     s_snapshot.codex_event = {};
-    s_studio_unavailable_inbox = std::strcmp(target, "cody.activity.events") == 0;
+    s_studio_inbox_active = std::strcmp(target, "cody.activity.events") == 0;
+    set_studio_inbox(request.inbox, now);
     s_studio_voice = {};
     LUNASHELL::VoiceInputPhase studio_voice_phase{};
     s_studio_voice_active = studio_voice_target(target, studio_voice_phase);
@@ -207,8 +369,20 @@ esp_err_t publish_studio_case(const CodyHostStudioCase &request)
             std::memcpy(input.destination_title, "Synthetic chat", sizeof("Synthetic chat"));
             input.capturing_started_at_us = now;
         }
-        if (studio_voice_phase == LUNASHELL::VoiceInputPhase::Sending)
+        const bool delivered = studio_voice_phase == LUNASHELL::VoiceInputPhase::Delivered;
+        const bool rejected = studio_voice_phase == LUNASHELL::VoiceInputPhase::Failed;
+        if (studio_voice_phase == LUNASHELL::VoiceInputPhase::Sending || delivered || rejected)
             input.captured_samples = 16000;
+        if (delivered || rejected) {
+            std::strcpy(input.destination_title, "Design notes");
+            input.end_sent = true;
+            input.acknowledged_samples = input.captured_samples;
+        }
+        if (rejected) {
+            // The production owner publishes these together on an authenticated rejection.
+            input.error = ESP_ERR_NOT_ALLOWED;
+            input.failure = LUNASHELL::VoiceInputFailure::PcRejected;
+        }
     }
     s_wifi_scan = {};
     s_wifi_scan_available = false;
@@ -300,20 +474,13 @@ esp_err_t publish_studio_case(const CodyHostStudioCase &request)
         if (ready) {
             // Explicit synthetic READY/app lease, not a transport acknowledgement
             // or an inferred selected chat. No ACTIVITY or TECH fact is supplied.
-            link.ready_at_us = now;
-            link.pc_time_state = LUNASHELL::PcTimeSyncState::Applied;
-            std::strcpy(link.peer_ip_address, "192.0.2.1");
-            link.app_presence.state = LUNASHELL::CodexAppPresenceState::Open;
-            link.app_presence.data_valid = true;
-            link.app_presence.last_error = ESP_OK;
-            link.app_presence.received_at_us = now;
-            link.app_presence.sequence = 1;
+            set_studio_pc_ready(link, now);
         }
     }
     // Studio has no saved-credential or live-BLE base inputs. Retire the
     // preceding case's explicitly supplied setup context before publishing this
     // case; no acquisition, advertising or connection operation is started.
-    s_snapshot.radios.wifi.credentials_configured = false;
+    s_snapshot.radios.wifi.credentials_configured = std::strcmp(target, "cody.setup.startup-reconnect") == 0;
     s_snapshot.radios.ble = {};
     if (std::strcmp(target, "cody.setup.wifi-guide") == 0 ||
         std::strcmp(target, "cody.setup.bluetooth-instructions") == 0 ||
@@ -457,14 +624,85 @@ esp_err_t read_playback(LUNASHELL::PlaybackSnapshot &observation)
 }
 } // namespace CODY::host_onboarding
 
-#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
-// No parameters: publish the host AFE's explicitly unavailable, stopped state
-// for an isolated live replay. This is not a physical microphone observation.
-// Exception: Refuses to overwrite any supplied or active voice observation.
-CODY_HOST_SENSOR_API esp_err_t cody_host_studio_seed_voice_stopped()
+// No parameters. Set up the fixed synthetic PC source for an isolated replay.
+// Exception: Propagates preparation errors without changing device UI state.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_prepare_notice_source()
 {
-    if (cody_host_manual_time_us.load(std::memory_order_acquire) != 1000000 ||
-        LUNASHELL_voice_afe_running() || LUNASHELL_voice_afe_capture_active()) return ESP_ERR_INVALID_STATE;
+    return CODY::host_onboarding::prepare_notice_source();
+}
+
+// No parameters. Publish a fixed, fictional host catalog through the native snapshot owner.
+// Exception: Rejects an unseeded host or a second publication in the same worker.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_prepare_price_catalog()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto now = esp_timer_get_time();
+    if (!s_seeded || s_studio_price_observed_us != 0 || now <= 0) return ESP_ERR_INVALID_STATE;
+    s_studio_price_observed_us = now;
+    return ESP_OK;
+}
+
+// No parameters. Publish a synthetic running build on the isolated notice fixture's PC.
+// Exception: Refuses to replace a real or previously published activity observation.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_running_build()
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    auto &link = s_snapshot.radios.codex_link;
+    auto &activity = link.activity;
+    const auto now = esp_timer_get_time();
+    if (!s_notice_source_active || activity.data_valid || now <= 0 ||
+        !LUNASHELL::codex_presence::ready_current(link, now)) return ESP_ERR_INVALID_STATE;
+    LUNASHELL::snapshot_detail::mark_sample_success(activity, now);
+    activity.state = LUNASHELL::CodexActivityState::Running;
+    activity.revision = 1;
+    std::strcpy(activity.chat_id, "9a9956af621a87dfbbcf7d2846e52a0704f925b3c60f44477cd7cde5fcd4042a");
+    std::strcpy(activity.title, "Cody build and review");
+    activity.title_state = LUNASHELL::CodexChatTitleState::Current;
+    activity.title_error = ESP_OK;
+    std::strcpy(activity.description, ".\\scripts\\device.ps1 build -Profile cody-companion -BuildMode Debug -Jobs 4");
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// request_id: Writable receipt for the ID emitted by the simulated PC.
+// capacity: Allocated ASCII buffer size including the terminator.
+// Exception: Validates the output before publishing and preserves source-owner errors.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_publish_notice(char *request_id, size_t capacity)
+{
+    if (!request_id || capacity < sizeof(CODY::host_onboarding::kStudioNoticeId)) return ESP_ERR_INVALID_ARG;
+    const auto error = CODY::host_onboarding::publish_notice();
+    if (error == ESP_OK) std::memcpy(request_id, CODY::host_onboarding::kStudioNoticeId,
+        sizeof(CODY::host_onboarding::kStudioNoticeId));
+    return error;
+}
+
+// request_id: Receives the retained event ID or an empty string before arrival.
+// capacity: Size of the writable ID buffer including its terminator.
+// unread: Receives membership of the exact pending event in the source inbox.
+// selected: Receives whether the native selection owner admitted that ID.
+// Exception: Refuses invalid buffers and non-replay sources without publishing a partial receipt.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_read_notice(char *request_id, size_t capacity,
+    uint8_t *unread, uint8_t *selected)
+{
+    if (!request_id || capacity < sizeof(s_snapshot.codex_event.request_id) || !unread || !selected)
+        return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_notice_source_active) return ESP_ERR_INVALID_STATE;
+    const auto &event = s_snapshot.codex_event;
+    std::memcpy(request_id, event.request_id, sizeof(event.request_id));
+    *unread = s_studio_inbox.count == 1 && s_studio_inbox.total == 1 &&
+        event.state == LUNASHELL::CodexEventState::Pending &&
+        std::strcmp(s_studio_inbox.rows[0].request_id, request_id) == 0;
+    *selected = s_notice_selected;
+    return ESP_OK;
+}
+
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+// No parameters: publish the isolated host's explicitly unavailable, stopped AFE.
+// Exception: Refuses to overwrite any supplied or active voice observation.
+static esp_err_t seed_stopped_host_voice()
+{
+    if (LUNASHELL_voice_afe_running() || LUNASHELL_voice_afe_capture_active()) return ESP_ERR_INVALID_STATE;
     std::lock_guard<std::mutex> lock(s_mutex);
     if (!s_seeded) return ESP_ERR_NOT_FOUND;
     auto &voice = s_snapshot.voice;
@@ -479,6 +717,52 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_seed_voice_stopped()
         voice.last_attempt_at_us != now || voice.input.phase != LUNASHELL::VoiceInputPhase::Idle)
         return ESP_ERR_INVALID_STATE;
     return ESP_OK;
+}
+
+// No parameters: prepare explicit voice state for a static Studio replay.
+// Exception: Refuses non-Studio clocks or a conflicting voice observation.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_seed_voice_stopped()
+{
+    if (cody_host_manual_time_us.load(std::memory_order_acquire) != 1000000) return ESP_ERR_INVALID_STATE;
+    return seed_stopped_host_voice();
+}
+
+// quiet: Expected current policy of the explicit simulated civil time, either zero or one.
+// Exception: Requires live time and an initialized output route; preserves original errors.
+CODY_HOST_SENSOR_API esp_err_t cody_host_studio_prepare_notice_audio(uint32_t quiet)
+{
+    if (quiet > 1) return ESP_ERR_INVALID_ARG;
+    if (cody_host_manual_time_us.load(std::memory_order_acquire) != 0) return ESP_ERR_INVALID_STATE;
+    CodyHostAudioPlaybackProbe playback{};
+    auto error = cody_host_audio_test_playback(&playback, sizeof(playback));
+    if (error != ESP_OK) return error;
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    LUNASHELL::VoiceSnapshot voice{};
+    error = snapshots.readVoiceObservation(voice);
+    if (error == ESP_OK && voice.last_attempt_at_us == 0) error = seed_stopped_host_voice();
+    if (error == ESP_OK) error = CODY::persist_companion_preference(CODY::PreferenceId::Sounds, 1);
+    if (error == ESP_OK) error = CODY::persist_companion_preference(CODY::PreferenceId::EventCody, 1);
+    if (error == ESP_OK) error = CODY::persist_companion_preference(CODY::PreferenceId::CounterMode, 0);
+    LUNASHELL::CodyOptionsObservation options{};
+    if (error == ESP_OK) error = snapshots.readCodyOptionsObservation(options);
+    LUNASHELL::CodyEventVisualObservation visual{};
+    if (error == ESP_OK) error = snapshots.readCodyEventVisualObservation(visual);
+    if (error != ESP_OK) return error;
+    if (!options.preferences.data_valid || !options.preferences.sounds_enabled || !visual.valid || !visual.enabled)
+        return ESP_ERR_INVALID_STATE;
+
+    LUNASHELL::ClockPreferences preferences{};
+    error = LUNASHELL::read_clock_preferences(preferences);
+    if (error != ESP_OK) return error;
+    preferences.quiet_hours_enabled = true;
+    preferences.quiet_start_minute = 22 * 60;
+    preferences.quiet_end_minute = 7 * 60;
+    error = LUNASHELL::configure_clock_preferences(preferences);
+    LUNASHELL::ClockSnapshot clock{};
+    if (error == ESP_OK) error = snapshots.readClockObservation(clock);
+    if (error != ESP_OK) return error;
+    const auto expected = quiet ? LUNASHELL::ClockCuePolicy::QuietHours : LUNASHELL::ClockCuePolicy::Allowed;
+    return LUNASHELL::clock_cue_policy(clock) == expected ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 // level: Bounded synthetic PCM mean used only by an isolated host regression worker.
 // Exception: Rejects active AFE, nonstatic clocks and invalid levels before mutating the host owner.
@@ -538,6 +822,22 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_battery_refresh(int percent)
     battery.battery_present = true;
     battery.level_percent_valid = true;
     battery.level_percent = percent;
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// charging: Explicit host fixture transition, 0 for discharging and 1 for charging.
+// Exception: Rejects an invalid input or absent battery measurement before publication.
+CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_battery_set_charging(int charging)
+{
+    if (charging != 0 && charging != 1) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    auto &battery = s_snapshot.battery;
+    if (!s_seeded || !battery.battery_present || !battery.level_percent_valid) return ESP_ERR_INVALID_STATE;
+    battery.usb_present = charging != 0;
+    battery.vbus_good = charging != 0;
+    std::strcpy(battery.power_state, charging != 0 ? "charging" : "discharging");
+    LUNASHELL::snapshot_detail::mark_sample_success(battery, esp_timer_get_time());
     ++s_snapshot.sequence;
     return ESP_OK;
 }
@@ -657,8 +957,49 @@ esp_err_t DeviceSnapshotService::readCodexDomainObservation(const CODY::Domain::
 esp_err_t DeviceSnapshotService::readCodexSelection(CODY::Domain::ChatId &) const { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t DeviceSnapshotService::saveCodexSelection(const CODY::Domain::ChatId &) { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t DeviceSnapshotService::readCodexRecovery(CodexRecoveryObservation &) const { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t DeviceSnapshotService::readOpenRouterCatalogStatus(OpenRouterCatalogStatus &) const { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t DeviceSnapshotService::readOpenRouterCatalogPage(uint32_t, size_t, OpenRouterModelQuote *, size_t, size_t &) const { return ESP_ERR_NOT_SUPPORTED; }
+// status: Receives the explicit simulated catalog availability and generation.
+// Exception: Returns unsupported unless the isolated navigation worker opted in.
+esp_err_t DeviceSnapshotService::readOpenRouterCatalogStatus(OpenRouterCatalogStatus &status) const
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_studio_price_observed_us == 0) return ESP_ERR_NOT_SUPPORTED;
+    status = {};
+    status.generation = kStudioPriceGeneration;
+    status.count = static_cast<uint16_t>(kStudioPriceModels.size());
+    status.valid = true;
+    status.fetched_monotonic_us = s_studio_price_observed_us;
+    status.last_error = ESP_OK;
+    status.stage = OpenRouterCatalogStage::Ready;
+    return ESP_OK;
+}
+
+// generation: Exact host catalog version, or zero for its current version.
+// offset: First synthetic model to read.
+// output: Caller-owned storage for the bounded quote page.
+// capacity: Number of quote slots supplied by the caller.
+// written: Number of quote slots this read populated.
+// Exception: Preserves unsupported state and rejects invalid versions or bounds.
+esp_err_t DeviceSnapshotService::readOpenRouterCatalogPage(uint32_t generation, size_t offset,
+    OpenRouterModelQuote *output, size_t capacity, size_t &written) const
+{
+    written = 0;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_studio_price_observed_us == 0) return ESP_ERR_NOT_SUPPORTED;
+    if (generation != 0 && generation != kStudioPriceGeneration) return ESP_ERR_INVALID_STATE;
+    if ((!output && capacity) || capacity > kOpenRouterCatalogPageMax || offset > kStudioPriceModels.size())
+        return ESP_ERR_INVALID_ARG;
+    for (; written < capacity && offset + written < kStudioPriceModels.size(); ++written) {
+        auto &quote = output[written];
+        quote = {};
+        std::strcpy(quote.id, kStudioPriceModels[offset + written]);
+        quote.quote_available = quote.input_valid = quote.output_valid = true;
+        quote.input_usd_per_token = 0.000001;
+        quote.output_usd_per_token = 0.000002;
+        quote.fetched_monotonic_us = s_studio_price_observed_us;
+        quote.last_error = ESP_OK;
+    }
+    return ESP_OK;
+}
 
 // observation: Receives one coherent connectivity projection from the canonical snapshot.
 // Exception: An unseeded owner leaves the destination untouched.
@@ -844,11 +1185,12 @@ esp_err_t DeviceSnapshotService::method(type &output) const { \
     output = (expression); return ESP_OK; \
 }
 CODY_HOST_SNAPSHOT_READ(readCodexInboxObservation, CodexInboxSnapshot,
-    s_studio_unavailable_inbox ? CodexInboxSnapshot{} : s_snapshot.codex_inbox)
+    s_studio_inbox_active ? s_studio_inbox : s_snapshot.codex_inbox)
 CODY_HOST_SNAPSHOT_READ(readDisplayFrameObservation, DisplayFrameSnapshot, s_snapshot.ui.rendering)
 CODY_HOST_SNAPSHOT_READ(readPowerState, PowerManagementSnapshot, s_snapshot.power)
 CODY_HOST_SNAPSHOT_READ(readCodyIdleObservation, CodyIdleObservation, s_snapshot.cody_idle)
-CODY_HOST_SNAPSHOT_READ(readCodyEventVisualObservation, CodyEventVisualObservation, s_snapshot.cody_event_visual)
+CODY_HOST_SNAPSHOT_READ(readCodyEventVisualObservation, CodyEventVisualObservation,
+    (s_notice_source_active ? CodyEventVisualObservation{true, true, ESP_OK} : s_snapshot.cody_event_visual))
 CODY_HOST_SNAPSHOT_READ(readCodyParallaxObservation, CodyParallaxObservation, s_snapshot.cody_parallax)
 CODY_HOST_SNAPSHOT_READ(readCodyCharacterThemeObservation, CodyCharacterThemeObservation, s_snapshot.cody_character_theme)
 #undef CODY_HOST_SNAPSHOT_READ
@@ -887,6 +1229,23 @@ esp_err_t DeviceSnapshotService::readClockObservation(ClockSnapshot &clock) cons
     clock = copy;
     return ESP_OK;
 }
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+esp_err_t DeviceSnapshotService::readSpeechObservation(SpeechObservation &observation) const
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_seeded) return ESP_ERR_NOT_FOUND;
+    const auto now = esp_timer_get_time();
+    observation.clock = s_snapshot.clock;
+    observation.storage = s_snapshot.storage;
+    observation.speech = s_snapshot.speech;
+    observation.operating_state = s_snapshot.power.state;
+    age_measured_sample(observation.clock, now, measured_sample_ttl_us(s_snapshot));
+    age_storage_sample(observation.storage, now);
+    return ESP_OK;
+}
+
+#endif
 
 // observation: Receives settings, orientation and brightness from one snapshot.
 // Exception: An unseeded owner leaves the destination untouched.

@@ -1,4 +1,5 @@
 #include "CODY_technical_panels.hpp"
+#include "CODY_screen_resources.hpp"
 #include "CODY_theme_generated.hpp"
 #include "CODY2D_controls.hpp"
 #include "CODY_cost_badge.hpp"
@@ -434,7 +435,7 @@ esp_err_t prepare_companion_panel(CompanionPanel panel, const PanelInputs &input
     for (uint8_t row = 0; row < kDetailRows; ++row) { presentation.lines[row].color = kMuted; }
     format_compaction(inputs, presentation);
     if (panel == CompanionPanel::Activity) {
-        std::strcpy(presentation.title, "Activity");
+        std::strcpy(presentation.title, ScreenText::kActivity);
         append_detail(presentation, font, inputs.project, "", kWhite);
         if (motion == nullptr) { append_detail(presentation, font, inputs.branch, "branch: "); }
         if (inputs.activity == PanelValueState::Current && inputs.phase != LUNASHELL::CodexActivityState::None) {

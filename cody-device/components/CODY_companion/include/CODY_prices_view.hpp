@@ -38,6 +38,11 @@ struct PricesView {
 esp_err_t prepare_prices_view(PricesView &view, const CODY2D::MonoFont &font,
     int64_t now_us, SceneContent &content);
 
+// view: Current catalog presentation and its observed page count.
+// direction: Minus one for previous, plus one for next page.
+// Exception: None. Returns false outside a populated listing or at a page boundary.
+bool prices_can_move_page(const PricesView &view, int direction);
+
 // view: Current retired catalog view.
 // direction: Minus one for previous, plus one for next page.
 // Exception: Returns false at a boundary or outside the listing.

@@ -1,16 +1,26 @@
 #include "CODY_screensaver.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <limits>
+#include "CODY_typography.hpp"
+#include "CODY_ui_components.hpp"
+#include "LUNASHELL_clock.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "esp_log.h"
 
 namespace CODY {
 namespace {
-constexpr int16_t kOrigin = 73;
-constexpr uint16_t kExtent = 320;
+constexpr int16_t kGlobeLeft = 105;
+constexpr int16_t kGlobeTop = 47;
+constexpr uint16_t kExtent = 256;
+constexpr CODY2D::Rect kDateBounds{43, 305, 380, 38};
+constexpr CODY2D::Rect kTimeBounds{133, 347, 200, 50};
+constexpr std::array<const char *, 7> kWeekdays{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+constexpr std::array<const char *, 12> kMonths{"January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December"};
 constexpr int kSubpixel = 16;
-constexpr unsigned kScale = 5;
+constexpr unsigned kScale = 4;
 static_assert(kExtent == (ScreensaverPresentation::kGrid - 1U) * kScale,
     "The display extent must exactly repeat the grid cells");
 constexpr std::array<int8_t, 32> kWave{
@@ -103,14 +113,19 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     if (state == nullptr || strip.pixels == nullptr || strip.stride < strip.width ||
         strip.height == 0 || static_cast<size_t>(strip.stride) * strip.height > strip.pixel_capacity ||
         !CODY2D::valid_rgb565_byte_order(strip.byte_order)) return ESP_ERR_INVALID_ARG;
-    const auto &pixels = static_cast<const ScreensaverPresentation *>(state)->pixels;
-    const int top = std::max<int>(first_row, kOrigin);
-    const int bottom = std::min<int>(first_row + strip.height, kOrigin + kExtent);
-    const int left = std::max<int>(first_column, kOrigin);
-    const int right = std::min<int>(first_column + strip.width, kOrigin + kExtent);
+    const auto &view = *static_cast<const ScreensaverPresentation *>(state);
+    const auto &pixels = view.pixels;
+    auto error = CODY2D::draw_text_rows(view.date_line, view.date_line.text.length, strip, first_row, first_column);
+    if (error == ESP_OK && view.time_line.valid)
+        error = CODY2D::draw_text_rows(view.time_line, view.time_line.text.length, strip, first_row, first_column);
+    if (error != ESP_OK) return error;
+    const int top = std::max<int>(first_row, kGlobeTop);
+    const int bottom = std::min<int>(first_row + strip.height, kGlobeTop + kExtent);
+    const int left = std::max<int>(first_column, kGlobeLeft);
+    const int right = std::min<int>(first_column + strip.width, kGlobeLeft + kExtent);
     if (top >= bottom || left >= right) return ESP_OK;
     for (int y = top; y < bottom; ++y) {
-        const unsigned dy = static_cast<unsigned>(y - kOrigin);
+        const unsigned dy = static_cast<unsigned>(y - kGlobeTop);
         const size_t source_row = (dy / kScale) * ScreensaverPresentation::kGrid;
         auto *destination = strip.pixels + static_cast<size_t>(y - first_row) * strip.stride + (left - first_column);
         // Reuse the expanded row when a tile contains multiple rows of one grid cell.
@@ -119,7 +134,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
             continue;
         }
         for (int x = left; x < right;) {
-            const unsigned dx = static_cast<unsigned>(x - kOrigin);
+            const unsigned dx = static_cast<unsigned>(x - kGlobeLeft);
             const int run = std::min<int>(right - x, kScale - dx % kScale);
             const auto color = CODY2D::rgb565_native_to_stored(pixels[source_row + dx / kScale], strip.byte_order);
             std::fill_n(destination + (x - left), run, color);
@@ -127,6 +142,40 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
         }
     }
     return ESP_OK;
+}
+
+// clock: Canonical local calendar from the snapshot owner.
+// Exception: None. Impossible dates and stale or unavailable readings share the empty clock state.
+bool has_local_time(const LUNASHELL::ClockSnapshot &clock)
+{
+    if (!LUNASHELL::clock_observation_current(clock) || clock.local_year < 2020 || clock.local_year > 9999 ||
+        clock.local_month < 1 || clock.local_month > 12 || clock.local_weekday >= kWeekdays.size() ||
+        clock.local_minute >= 1440 || clock.local_second >= 60) return false;
+    constexpr uint8_t days[]{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = clock.local_year % 4 == 0 && (clock.local_year % 100 != 0 || clock.local_year % 400 == 0);
+    return clock.local_day >= 1 && clock.local_day <= days[clock.local_month - 1] + (clock.local_month == 2 && leap);
+}
+
+// clock: Calendar fields already projected through the configured time zone.
+// available: Whether those fields are current and within the supported local calendar.
+// view: Persistent label text and prepared glyphs borrowed until retirement.
+// Exception: Propagates glyph or formatting errors without substituting a plausible date or time.
+esp_err_t prepare_readout(const LUNASHELL::ClockSnapshot &clock, bool available, ScreensaverPresentation &view)
+{
+    const char *date = "Time unavailable";
+    view.time_line = {};
+    if (available) {
+        const int length = std::snprintf(view.date.data(), view.date.size(), "%s %u %s", kWeekdays[clock.local_weekday],
+            static_cast<unsigned>(clock.local_day), kMonths[clock.local_month - 1]);
+        if (length <= 0 || static_cast<size_t>(length) >= view.date.size()) return ESP_ERR_INVALID_SIZE;
+        date = view.date.data();
+        if (std::snprintf(view.time.data(), view.time.size(), "%02u:%02u", static_cast<unsigned>(clock.local_minute / 60),
+                static_cast<unsigned>(clock.local_minute % 60)) != 5) return ESP_ERR_INVALID_SIZE;
+        const auto error = UI::prepare_text(Typography::monospace_large(), view.time.data(), kTimeBounds,
+            Theme::text_bright, view.time_line, view.time.size() - 1);
+        if (error != ESP_OK) return error;
+    }
+    return UI::prepare_text(Typography::system(), date, kDateBounds, Theme::text_bright, view.date_line, view.date.size() - 1);
 }
 } // namespace
 
@@ -174,21 +223,37 @@ void update_screensaver(ScreensaverModel &model, bool eligible, int64_t last_int
 }
 
 // model: Immutable animation phase, supplied by the device model.
-// presentation: Persistent small grid; unchanged ticks reuse it without raster preparation.
-// content: Receives fixed globe bounds, including all previous and next animation positions.
+// clock: Aged calendar from the same model; missing hardware observations have an empty clock.
+// presentation: Persistent grid and readout; each is prepared only when its visible values change.
+// content: Receives bounds including the globe and both readout rows.
 // Exception: Returns invalid state or revision exhaustion, without dynamic allocation.
-esp_err_t prepare_screensaver(const ScreensaverModel &model, ScreensaverPresentation &presentation, SceneContent &content)
+esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::ClockSnapshot &clock,
+    ScreensaverPresentation &presentation, SceneContent &content)
 {
     if (model.phase != ScreensaverPhase::Visible) return ESP_ERR_INVALID_STATE;
-    if (!presentation.valid || presentation.frame != model.frame) {
+    const bool available = has_local_time(clock);
+    const bool readout_changed = !presentation.valid || (available ?
+        (presentation.minute != clock.local_minute || presentation.month != clock.local_month ||
+         presentation.day != clock.local_day || presentation.weekday != clock.local_weekday) :
+        presentation.minute != 1440);
+    const bool globe_changed = !presentation.valid || presentation.frame != model.frame;
+    if (readout_changed || globe_changed) {
         if (presentation.revision == std::numeric_limits<uint32_t>::max()) return ESP_ERR_INVALID_STATE;
-        paint_grid(model.frame, presentation.pixels);
+        if (readout_changed) {
+            const auto error = prepare_readout(clock, available, presentation);
+            if (error != ESP_OK) return error;
+            presentation.minute = available ? clock.local_minute : 1440;
+            presentation.month = clock.local_month;
+            presentation.day = clock.local_day;
+            presentation.weekday = clock.local_weekday;
+        }
+        if (globe_changed) paint_grid(model.frame, presentation.pixels);
         presentation.frame = model.frame;
         presentation.valid = true;
         ++presentation.revision;
     }
     content = {};
-    content.bounds = {kOrigin, kOrigin, kOrigin + kExtent, kOrigin + kExtent};
+    content.bounds = {43, kGlobeTop, 423, kTimeBounds.y + kTimeBounds.height};
     content.state = &presentation;
     content.revision = presentation.revision;
     content.draw_rows = draw_rows;

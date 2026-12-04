@@ -596,7 +596,7 @@
     {
       "id": "ui-v1:guide-project",
       "inventory_id": "S21",
-      "title": "Project guide",
+      "title": "Cody on GitHub",
       "native_target": "cody.guide.project",
       "controller": "prepare_guide_presentation / native display owner",
       "availability": "runtime-full",
@@ -765,7 +765,7 @@
     {
       "id": "atlas-v1:10",
       "inventory_id": "P01",
-      "title": "Settings",
+      "title": "Preferences",
       "native_target": "cody.settings.menu",
       "controller": "prepare_options_content / native display owner",
       "availability": "runtime-full",
@@ -1148,7 +1148,7 @@
     {
       "id": "widget-v1:Reset=1",
       "inventory_id": "W02",
-      "title": "Reset countdown",
+      "title": "Weekly limit reset",
       "native_target": "cody.dashboard.reset",
       "controller": "prepare_device_dashboard / native display owner",
       "availability": "runtime-full",
@@ -1646,7 +1646,7 @@
     {
       "id": "next-v1:104",
       "inventory_id": "C04",
-      "title": "Tool calls",
+      "title": "Tool activity",
       "native_target": "cody.codex.calls",
       "controller": "prepare_codex_browser / native display owner",
       "availability": "presenter-isolated",
@@ -1940,7 +1940,7 @@
     {
       "id": "ui-v1:options-preferences",
       "inventory_id": "P02",
-      "title": "Settings menu - page 2",
+      "title": "Device & help",
       "native_target": "cody.settings.preferences",
       "controller": "prepare_studio_scene / native display owner",
       "availability": "runtime-full",
@@ -2030,7 +2030,7 @@
     {
       "id": "ui-v1:options-device",
       "inventory_id": "P03",
-      "title": "Settings menu - page 3",
+      "title": "Extras",
       "native_target": "cody.settings.device",
       "controller": "prepare_studio_scene / native display owner",
       "availability": "runtime-full",
@@ -2366,7 +2366,7 @@
     {
       "id": "ui-v1:behavior-more",
       "inventory_id": "P08",
-      "title": "Behavior - more",
+      "title": "Wake & idle",
       "native_target": "cody.settings.behavior-more",
       "controller": "prepare_studio_scene / native display owner",
       "availability": "runtime-full",
@@ -2456,7 +2456,7 @@
     {
       "id": "ui-v1:behavior-settings",
       "inventory_id": "P09",
-      "title": "Behavior - more settings",
+      "title": "Alerts & voice",
       "native_target": "cody.settings.behavior-settings",
       "controller": "prepare_studio_scene / native display owner",
       "availability": "runtime-full",
@@ -2765,7 +2765,7 @@
     {
       "id": "ui-v1:synth-voice",
       "inventory_id": "P14",
-      "title": "Synth Voice",
+      "title": "Read aloud",
       "native_target": "cody.settings.synth-voice",
       "controller": "prepare_studio_scene / native display owner",
       "availability": "runtime-full",
@@ -3952,11 +3952,15 @@
       "id": "atlas-v1:42",
       "inventory_id": "S06",
       "title": "Offline / network recovery",
+      "native_target": "cody.setup.network-wait",
       "controller": "prepare_studio_scene / native display owner",
-      "availability": "unsupported",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
       "group": "Setup and guidance",
-      "verification": "Native frame acquired and repeatable; excluded from current supported coverage after visual review",
-      "variants": [],
+      "verification": "Direct native recovery presentation with a simulated disconnected Wi-Fi observation; device acceptance pending",
+      "variants": [
+        "default"
+      ],
       "profiles": [
         "cody-companion"
       ],
@@ -3964,6 +3968,20 @@
         "native-display",
         "settings"
       ],
+      "scenario": "cody-studio-s06.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
       "source": "cody-device/components/CODY_companion/src/scenes/CODY_onboarding.cpp",
       "symbol": "prepare_studio_scene",
       "dependencies": [
@@ -3982,8 +4000,19 @@
         "Native capture fixtures retain owner defaults beyond explicit common and page inputs; Sounds and Counter mode are off",
         "No real network provisioning, account request or paired-device operation is performed"
       ],
-      "suite": "deferred",
-      "reason": "Deferred after native visual review: the network-recovery page has overlapping mascot/title content and needs a separate production layout review"
+      "suite": "extension",
+      "controls": [],
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store"
+      }
     },
     {
       "id": "ui-v1:info-system",
@@ -5377,7 +5406,7 @@
     {
       "id": "next-v1:105",
       "inventory_id": "C05",
-      "title": "Active calls",
+      "title": "Active tools",
       "native_target": "cody.codex.active",
       "controller": "prepare_codex_browser / native display owner",
       "availability": "presenter-isolated",
@@ -6327,7 +6356,7 @@
         "Direct preparation uses the production C/C++ owner and renderer; this static sample does not execute the corresponding service operation",
         "Native capture fixtures retain owner defaults beyond explicit common and page inputs; Sounds and Counter mode are off",
         "No real network scan, credential write, provisioning, account request or paired-device operation is performed",
-        "The native secret-entry draft is empty; no credential is provided or submitted"
+        "The native password field starts empty. This static fixture does not provide or submit a credential."
       ],
       "controls": [],
       "suite": "extension",
@@ -6374,7 +6403,7 @@
         "password_draft": {
           "value": "",
           "capacity": 64,
-          "secret": true
+          "display": "plain-text"
         }
       }
     },
@@ -7887,6 +7916,11 @@
                 "minimum": 0,
                 "maximum": 9223372036854775807
               },
+              "credit_reference_milliunits": {
+                "type": "int",
+                "minimum": 0,
+                "maximum": 9223372036854775807
+              },
               "reset_vouchers": {
                 "type": "int",
                 "minimum": 0,
@@ -7941,6 +7975,14 @@
             "credit_milliunits"
           ],
           "label": "Credit Milliunits"
+        },
+        {
+          "path": [
+            "services",
+            "statistics",
+            "credit_reference_milliunits"
+          ],
+          "label": "Credit Reference Milliunits"
         },
         {
           "path": [
@@ -8762,6 +8804,203 @@
         "showcase_seed": 0,
         "manual_pose": false,
         "character_theme": 0
+      }
+    },
+    {
+      "id": "ui-v1:boot-menu",
+      "inventory_id": "H02",
+      "title": "BOOT menu",
+      "native_target": "cody.home.boot-menu",
+      "controller": "prepare_current_view / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Home",
+      "verification": "Native static inspection contract. Physical BOOT and touch interaction require separate evidence.",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "synthetic-input"
+      ],
+      "scenario": "cody-studio-h02.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/include/CODY_boot_menu.hpp",
+      "symbol": "prepare_boot_menu",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "Dashboard route",
+        "BootMenuView"
+      ],
+      "time_control": "Controlled static menu on the dashboard at t=0.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": false,
+      "transient_error": false,
+      "limitations": [
+        "The native display owner opens the menu over the dashboard. Button timing, touch selection and return to the caller are outside this static sample."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store"
+      }
+    },
+    {
+      "id": "ui-v1:third-party",
+      "inventory_id": "P22",
+      "title": "Third party",
+      "native_target": "cody.settings.third-party",
+      "controller": "prepare_third_party_view / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Settings",
+      "verification": "Native static inspection contract for the display layer reached from Extras.",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "synthetic-input"
+      ],
+      "scenario": "cody-studio-p22.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": "ui-v1:options-device",
+          "return_to": "ui-v1:options-device"
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/include/CODY_third_party_view.hpp",
+      "symbol": "prepare_third_party_view",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "Settings Extras",
+        "Compiled component notices"
+      ],
+      "time_control": "Controlled static sample over Extras at t=0.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": false,
+      "transient_error": false,
+      "limitations": [
+        "The sample lists the notices compiled into this profile. Opening the page reads no external documents.",
+        "Direct preparation checks the native layer above Extras. Button and swipe navigation are separate."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store"
+      }
+    },
+    {
+      "id": "ui-v1:model-prices",
+      "inventory_id": "P23",
+      "title": "Model prices",
+      "native_target": "cody.settings.model-prices",
+      "controller": "prepare_prices_view / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Settings",
+      "verification": "Native static inspection contract for the display layer reached from Extras.",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "synthetic-input"
+      ],
+      "scenario": "cody-studio-p23.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": "ui-v1:options-device",
+          "return_to": "ui-v1:options-device"
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_prices_view.cpp",
+      "symbol": "prepare_prices_view",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "Settings Extras",
+        "Native catalog status from DeviceSnapshotService"
+      ],
+      "time_control": "Controlled static sample over Extras at t=0.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": false,
+      "transient_error": false,
+      "limitations": [
+        "The Windows host price service returns ESP_ERR_NOT_SUPPORTED. This sample covers the unavailable list. It does not fetch prices or show a populated model or its detail.",
+        "Direct preparation checks the native layer above Extras. Button and swipe navigation are separate."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store"
       }
     },
     {
@@ -10702,7 +10941,9 @@
       "group": "Notifications and events",
       "verification": "Source implementation; native capture and physical acceptance pending",
       "variants": [
-        "default"
+        "default",
+        "empty",
+        "populated"
       ],
       "profiles": [
         "cody-companion"
@@ -10739,9 +10980,150 @@
       "hard_to_reach": true,
       "transient_error": false,
       "limitations": [
-        "Production native notification list with an empty or unavailable host inbox; populated rows, local/remote merge and paging have no synthetic fixture",
+        "Default displays unavailable sources. Empty and populated supply an explicitly empty local store and a current synthetic PC inbox",
         "Direct static preparation does not replay remote synchronization, acknowledgement or paging",
         "Capture acquisition and visual differences do not constitute human approval or physical acceptance"
+      ],
+      "controls": [],
+      "suite": "extension",
+      "variant_scenarios": {
+        "empty": "cody-studio-n01-empty.json",
+        "populated": "cody-studio-n01-populated.json"
+      },
+      "variant_contracts": {
+        "empty": {
+          "context": {
+            "selection": null,
+            "caller": null,
+            "return_to": null
+          },
+          "settings": {},
+          "page": {},
+          "services": {
+            "inbox": {
+              "type": "object",
+              "fields": {
+                "outcome": {
+                  "type": "str",
+                  "max_length": 5,
+                  "values": [
+                    "empty"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "populated": {
+          "context": {
+            "selection": null,
+            "caller": null,
+            "return_to": null
+          },
+          "settings": {},
+          "page": {},
+          "services": {
+            "inbox": {
+              "type": "object",
+              "fields": {
+                "outcome": {
+                  "type": "str",
+                  "max_length": 9,
+                  "values": [
+                    "populated"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store"
+      }
+    },
+    {
+      "id": "ui-v1:notification-reaction",
+      "inventory_id": "N12",
+      "title": "Cody reacts to a notification",
+      "native_target": "cody.notifications.reaction",
+      "controller": "Native display owner and retained notification",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Notifications and events",
+      "verification": "Synthetic native notification. Physical touch, network delivery and audio require separate evidence.",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "synthetic-input"
+      ],
+      "scenario": "cody-studio-n12.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp",
+      "symbol": "prepare_current_view",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "DeviceEffects",
+        "Retained Codex notice"
+      ],
+      "time_control": "Direct sample at t=0. The notification replay advances the running display worker.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only.",
+      "routes": [
+        {
+          "origin": "next-v1:16",
+          "destination": "ui-v1:notification-reaction",
+          "event": "New notification",
+          "condition": "A pending informational notice arrives while Cody is on Home and reactions are enabled",
+          "evidence": "source-analysis",
+          "component": "CODY::DeviceUi",
+          "function": "update_and_draw",
+          "replay": false,
+          "source": "cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp"
+        },
+        {
+          "origin": "ui-v1:notification-reaction",
+          "destination": "ui-v1:notification-detail",
+          "event": "Tap Cody",
+          "condition": "The reaction for the retained notice is visible and its frame has retired",
+          "evidence": "source-analysis",
+          "component": "CODY::DeviceUi",
+          "function": "sample_touch",
+          "replay": false,
+          "source": "cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp"
+        }
+      ],
+      "hard_to_reach": true,
+      "transient_error": false,
+      "limitations": [
+        "The synthetic PC source publishes one informational notice. No live PC connection or external notification is used.",
+        "The continuous Home-to-detail journey is available through the cody-notification-replay generator."
       ],
       "controls": [],
       "suite": "extension",
@@ -10754,7 +11136,87 @@
           "start_minute": 1320,
           "end_minute": 420
         },
-        "application": "Existing native settings owners in the isolated simulator NVS store"
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "cody_on_events": true,
+        "notification": {
+          "request_id": "00000000000000000000000000000012",
+          "title": "Sketch is ready",
+          "origin": "Design notes",
+          "body": "Your new sketch is ready to review."
+        }
+      }
+    },
+    {
+      "id": "ui-v1:notification-detail",
+      "inventory_id": "N02",
+      "title": "Notification detail",
+      "native_target": "cody.notifications.detail",
+      "controller": "Native display owner and retained notification",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Notifications and events",
+      "verification": "Synthetic native notification. Physical touch, network delivery and audio require separate evidence.",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "synthetic-input"
+      ],
+      "scenario": "cody-studio-n02.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_onboarding.cpp",
+      "symbol": "open_onboarding_notification",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "DeviceEffects",
+        "Retained Codex notice"
+      ],
+      "time_control": "Direct sample at t=0. The notification replay advances the running display worker.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only.",
+      "routes": [],
+      "hard_to_reach": true,
+      "transient_error": false,
+      "limitations": [
+        "The synthetic PC source publishes one informational notice. No live PC connection or external notification is used.",
+        "The continuous Home-to-detail journey is available through the cody-notification-replay generator."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "cody_on_events": true,
+        "notification": {
+          "request_id": "00000000000000000000000000000012",
+          "title": "Sketch is ready",
+          "origin": "Design notes",
+          "body": "Your new sketch is ready to review."
+        }
       }
     },
     {
@@ -10908,6 +11370,556 @@
         "application": "Existing native settings owners in the isolated simulator NVS store",
         "codex_link": "Canonical synthetic READY app lease, exact native owner-scoped identifiers"
       }
+    },
+    {
+      "id": "ui-v1:cody-now",
+      "inventory_family_id": "C07",
+      "title": "Cody now",
+      "native_target": "cody.activity.cody-now",
+      "controller": "prepare_cody_now / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Codex",
+      "verification": "Controlled native preparation; physical acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "settings"
+      ],
+      "scenario": "cody-studio-cody-now.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {
+          "codex_link": {
+            "type": "object",
+            "fields": {
+              "outcome": {
+                "type": "str",
+                "max_length": 5,
+                "values": [
+                  "ready"
+                ]
+              }
+            }
+          },
+          "statistics": {
+            "type": "object",
+            "fields": {
+              "source_age_ms": {
+                "type": "int",
+                "minimum": 0,
+                "maximum": 60000
+              },
+              "context_used_tokens": {
+                "type": "int",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "context_capacity_tokens": {
+                "type": "int",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "context_cumulative_tokens": {
+                "type": "int",
+                "minimum": 0,
+                "maximum": 18446744073709551615
+              },
+              "context_chat_title": {
+                "type": "str",
+                "max_length": 128
+              }
+            }
+          }
+        }
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_codex_panels.cpp",
+      "symbol": "prepare_cody_now",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "Native scene preparation",
+        "Canonical Codex READY app lease"
+      ],
+      "time_control": "Controlled first frame with an explicit synthetic chat and Working phase at t=0.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only.",
+      "routes": [],
+      "hard_to_reach": false,
+      "transient_error": false,
+      "limitations": [
+        "The static fixture uses a synthetic current chat and Working activity. Live plugin transitions and touch navigation are exercised separately."
+      ],
+      "controls": [
+        {
+          "path": [
+            "services",
+            "statistics",
+            "context_chat_title"
+          ],
+          "label": "Chat Title"
+        }
+      ],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "codex_link": "Canonical synthetic READY app lease for the selected chat"
+      }
+    },
+    {
+      "id": "ui-v1:startup-reconnect",
+      "inventory_id": "S05",
+      "title": "Reconnect at startup",
+      "native_target": "cody.setup.startup-reconnect",
+      "controller": "present_startup_wait / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Startup",
+      "verification": "Direct native Studio case with synthetic observations; hardware acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "settings"
+      ],
+      "scenario": "cody-studio-s05.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {
+          "codex_link": {
+            "type": "object",
+            "fields": {
+              "outcome": {
+                "type": "str",
+                "min_length": 1,
+                "max_length": 11,
+                "values": [
+                  "discovering"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_onboarding.cpp",
+      "symbol": "present_startup_wait",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "Native scene preparation",
+        "Host canonical connectivity adapter",
+        "Native onboarding controller",
+        "Canonical Codex link host owner"
+      ],
+      "time_control": "Controlled settled static sample at t=0; direct preparation does not replay asynchronous operations",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": true,
+      "transient_error": false,
+      "limitations": [
+        "Wi-Fi has reconnected to a saved network. PC discovery is a local synthetic observation."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "wifi_credentials_configured": true,
+        "codex_link": {
+          "attempt_id": 1,
+          "state": "Discovering",
+          "retained_link_present": true,
+          "app_presence": "unavailable",
+          "source_generation": "current host owner generation",
+          "device_id": "000000000001",
+          "paired_pc_id": "11111111111111111111111111111111"
+        }
+      }
+    },
+    {
+      "id": "atlas-v1:35A",
+      "inventory_id": "H04",
+      "title": "Display asleep",
+      "native_target": "cody.home.standby",
+      "controller": "prepare_studio_power_handoff / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Home and idle",
+      "verification": "Direct native Studio case with synthetic observations; hardware acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "settings"
+      ],
+      "scenario": "cody-studio-h04.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp",
+      "symbol": "prepare_studio_power_handoff",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "Native scene preparation",
+        "Original Muse renderer",
+        "PixelDemoView",
+        "Canonical character theme"
+      ],
+      "time_control": "The native worker retires Home, applies software standby and captures the selected power state.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": true,
+      "transient_error": false,
+      "limitations": [
+        "Uses the software standby command and retained Home route; the host does not power a physical panel."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "power_handoff": "standby"
+      }
+    },
+    {
+      "id": "atlas-v1:35B",
+      "inventory_id": null,
+      "title": "Home after wake",
+      "native_target": "cody.home.wake",
+      "controller": "prepare_studio_power_handoff / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Home and idle",
+      "verification": "Direct native Studio case with synthetic observations; hardware acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "settings"
+      ],
+      "scenario": "cody-studio-h04-wake.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp",
+      "symbol": "prepare_studio_power_handoff",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "UserSettingsService",
+        "Native scene preparation",
+        "Original Muse renderer",
+        "PixelDemoView",
+        "Canonical character theme"
+      ],
+      "time_control": "The native worker retires Home, applies software standby and captures the selected power state.",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": true,
+      "transient_error": false,
+      "limitations": [
+        "Uses the software standby command and retained Home route; the host does not power a physical panel."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "power_handoff": "woke-from-standby"
+      },
+      "inventory_family_id": "H04"
+    },
+    {
+      "id": "ui-v1:whatsapp-setup",
+      "inventory_id": "H09",
+      "title": "WhatsApp setup",
+      "native_target": "cody.setup.whatsapp",
+      "controller": "update_whatsapp_setup / native display owner",
+      "availability": "runtime-full",
+      "rendering_mode": "runtime-full",
+      "group": "Connections",
+      "verification": "Direct native Studio case with synthetic observations; hardware acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion"
+      ],
+      "features": [
+        "native-display",
+        "settings"
+      ],
+      "scenario": "cody-studio-h09.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": "atlas-v1:41",
+          "return_to": "atlas-v1:41"
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_onboarding.cpp",
+      "symbol": "update_whatsapp_setup",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "Native onboarding controller",
+        "WhatsApp snapshot",
+        "Native QR encoder"
+      ],
+      "time_control": "Controlled settled static sample at t=0; direct preparation does not replay asynchronous operations",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": false,
+      "transient_error": false,
+      "limitations": [
+        "Experimental firmware route. Studio supplies an inert synthetic pairing QR; no WhatsApp account or remote phone participates."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "whatsapp_state": "pairing",
+        "qr": "Inert synthetic local payload"
+      }
+    },
+    {
+      "id": "ui-v1:voice-delivered",
+      "inventory_id": "V04",
+      "title": "Dictation delivered",
+      "native_target": "cody.voice.delivered",
+      "controller": "prepare_device_voice / native display owner",
+      "availability": "profile-conditional",
+      "rendering_mode": "presenter-isolated",
+      "group": "Setup and guidance",
+      "verification": "Direct native Studio case with synthetic observations; hardware acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion-voice"
+      ],
+      "features": [
+        "native-display",
+        "settings",
+        "voice-input"
+      ],
+      "scenario": "cody-studio-voice-delivered.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_device_view.cpp",
+      "symbol": "prepare_device_voice",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "Native voice presenter"
+      ],
+      "time_control": "Controlled settled static sample at t=0; direct preparation does not replay asynchronous operations",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": true,
+      "transient_error": false,
+      "limitations": [
+        "The local host supplies the frozen destination and an explicit terminal voice result. No audio is recorded or sent."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "voice_phase": "delivered",
+        "microphone": "Unavailable host observation; no real PCM captured"
+      },
+      "required_capabilities": [
+        "voice-input"
+      ]
+    },
+    {
+      "id": "ui-v1:voice-failed",
+      "inventory_id": null,
+      "title": "Dictation failed",
+      "native_target": "cody.voice.failed",
+      "controller": "prepare_device_voice / native display owner",
+      "availability": "profile-conditional",
+      "rendering_mode": "presenter-isolated",
+      "group": "Setup and guidance",
+      "verification": "Direct native Studio case with synthetic observations; hardware acceptance pending",
+      "variants": [
+        "default"
+      ],
+      "profiles": [
+        "cody-companion-voice"
+      ],
+      "features": [
+        "native-display",
+        "settings",
+        "voice-input"
+      ],
+      "scenario": "cody-studio-voice-failed.json",
+      "capture_at_ms": [
+        0
+      ],
+      "scenario_contract": {
+        "context": {
+          "selection": null,
+          "caller": null,
+          "return_to": null
+        },
+        "settings": {},
+        "page": {},
+        "services": {}
+      },
+      "source": "cody-device/components/CODY_companion/src/scenes/CODY_device_view.cpp",
+      "symbol": "prepare_device_voice",
+      "dependencies": [
+        "DeviceSnapshotService",
+        "display-owner",
+        "Native voice presenter"
+      ],
+      "time_control": "Controlled settled static sample at t=0; direct preparation does not replay asynchronous operations",
+      "geometry_control": "Native logical raster before panel rotation; manual orientation 0/180 only. Auto-rotate preference is editable with synthetic gravity explicitly unavailable",
+      "routes": [],
+      "hard_to_reach": true,
+      "transient_error": true,
+      "limitations": [
+        "The local host supplies the frozen destination and an explicit terminal voice result. No audio is recorded or sent."
+      ],
+      "controls": [],
+      "suite": "extension",
+      "fixed_dependencies": {
+        "counter_mode": false,
+        "sounds_enabled": false,
+        "quiet_hours": {
+          "source": "fixed",
+          "enabled": false,
+          "start_minute": 1320,
+          "end_minute": 420
+        },
+        "application": "Existing native settings owners in the isolated simulator NVS store",
+        "voice_phase": "failed",
+        "microphone": "Unavailable host observation; no real PCM captured"
+      },
+      "required_capabilities": [
+        "voice-input"
+      ],
+      "inventory_family_id": "V04"
     }
   ]
 }

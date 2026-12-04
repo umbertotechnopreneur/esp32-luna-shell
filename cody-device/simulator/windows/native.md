@@ -1,3 +1,7 @@
+> **File name** `native.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\native.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/native.md`
+
 [Desktop simulators](README.md) / Live native device
 
 # Live native device
@@ -43,9 +47,13 @@ scenario returns a simulated timeout. BLE and Codex pairing scenarios are
 also synthetic: no real radio operation or network connection is performed.
 An unavailable native service remains unavailable, and bootstrap failures are
 reported rather than bypassed. `-DeviceScenario` selects a different explicit
-scenario. Preview-specific options select the separate
-[legacy previews](preview.md).
+scenario. The separate `simulator-preview` command opens the
+[artwork and CCP inspector](preview.md).
 
 Mouse input goes to the native touch owner. Press `b` for a short BOOT press,
 `B` for a long BOOT press, and `F12` to save the completed native frame.
 These keys belong to the live native window; the legacy preview has different controls.
+
+> **File name** `native.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\native.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/native.md`

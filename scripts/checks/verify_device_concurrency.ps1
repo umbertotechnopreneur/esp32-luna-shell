@@ -52,6 +52,14 @@ function Complete-FixtureCommand([hashtable]$Job, [bool]$Success) {
     return $output
 }
 
+# Path names the running fixture's log. The reader must allow its current writer on Windows.
+# Throws the original file access or hash error.
+function Get-LiveFixtureLogHash([string]$Path) {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+    finally { $stream.Dispose() }
+}
+
 foreach ($relative in @('scripts/device.ps1', 'scripts/common/Artifacts.ps1', 'scripts/common/Commands.ps1',
         'scripts/common/Errors.ps1', 'scripts/common/Console.ps1', 'scripts/common/Help.ps1', 'scripts/common/SerialPorts.ps1')) {
     Write-FixtureFile $relative ([IO.File]::ReadAllText((Join-Path $sourceRoot $relative)))
@@ -88,17 +96,24 @@ try {
     $generation = Start-FixtureCommand @('generate', '-Generator', 'fixture', '-PythonExecutable', $python)
     $null = Complete-FixtureCommand $generation $true
     if (-not (Test-Path (Join-Path $fixture 'artifacts/generator-completed'))) { throw 'Concurrent generator did not execute.' }
-    $logBefore = [IO.File]::ReadAllBytes((Join-Path $fixture 'artifacts/logs/simulator.log'))
+    $logPath = Join-Path $fixture 'artifacts/logs/simulator.log'
+    $logBefore = Get-LiveFixtureLogHash $logPath
     $conflict = Start-FixtureCommand @('generate', '-Generator', 'fixture', '-LogPath', 'artifacts/logs/simulator.log', '-PythonExecutable', $python)
     $rejection = Complete-FixtureCommand $conflict $false
     if ($rejection -notmatch 'already owned or unavailable') { throw "Wrong log rejection: $rejection" }
-    $logAfter = [IO.File]::ReadAllBytes((Join-Path $fixture 'artifacts/logs/simulator.log'))
-    if ([Convert]::ToBase64String($logBefore) -cne [Convert]::ToBase64String($logAfter)) { throw 'Rejected writer changed the live simulator log.' }
-    $captureConflict = Start-FixtureCommand @('simulator', '-Screen', 'rig', '-OutputPath', 'artifacts/logs/simulator.log', '-LogPath', 'artifacts/logs/capture.log', '-PythonExecutable', $python)
+    if ($logBefore -cne (Get-LiveFixtureLogHash $logPath)) { throw 'Rejected writer changed the live simulator log.' }
+    $invalidCapture = Start-FixtureCommand @('simulator', '-OutputPath', 'artifacts/forbidden.png', '-PythonExecutable', $python)
+    $rejection = Complete-FixtureCommand $invalidCapture $false
+    if ($rejection -notmatch 'belongs to simulator-preview' -or (Test-Path (Join-Path $fixture 'artifacts/forbidden.png'))) {
+        throw "Native simulator did not reject the preview capture at option validation: $rejection"
+    }
+    $previewWindow = Start-FixtureCommand @('simulator-preview', '-Ccp', '-PythonExecutable', $python)
+    $rejection = Complete-FixtureCommand $previewWindow $false
+    if ($rejection -notmatch 'simulator.lock') { throw "Wrong preview window rejection: $rejection" }
+    $captureConflict = Start-FixtureCommand @('simulator-preview', '-Screen', 'rig', '-OutputPath', 'artifacts/logs/simulator.log', '-LogPath', 'artifacts/logs/capture.log', '-PythonExecutable', $python)
     $rejection = Complete-FixtureCommand $captureConflict $false
     if ($rejection -notmatch 'already owned or unavailable') { throw "Wrong data-output rejection: $rejection" }
-    $logAfter = [IO.File]::ReadAllBytes((Join-Path $fixture 'artifacts/logs/simulator.log'))
-    if ([Convert]::ToBase64String($logBefore) -cne [Convert]::ToBase64String($logAfter)) { throw 'Rejected capture changed the live simulator log.' }
+    if ($logBefore -cne (Get-LiveFixtureLogHash $logPath)) { throw 'Rejected capture changed the live simulator log.' }
     $cleanup = Start-FixtureCommand @('clean-artifacts')
     $rejection = Complete-FixtureCommand $cleanup $false
     if ($rejection -notmatch 'simulator.lock') { throw "Wrong cleanup rejection: $rejection" }

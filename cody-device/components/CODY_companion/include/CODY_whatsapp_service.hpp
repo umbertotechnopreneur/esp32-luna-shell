@@ -19,6 +19,12 @@ struct WhatsAppObservation {
     char qr[kWhatsAppQrCapacity + 1]{};
 };
 
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+// active: Publish a frozen, non-authenticating pairing sample or clear the Studio owner.
+// Exception: None. This fixture cannot start the protocol or access a credential store.
+void set_studio_whatsapp_pairing(bool active);
+#endif
+
 // No parameters: Start a single experimental WhatsApp session.
 // Exception: Returns unavailable, busy, allocation, or task creation errors.
 esp_err_t start_whatsapp();

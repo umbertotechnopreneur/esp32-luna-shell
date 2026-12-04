@@ -1509,6 +1509,8 @@ StateAttention attention_view(const Bank &bank, QueryClock clock)
             // A terminal call ID cannot return to an active state. Its age
             // does not make the live active-call aggregate incomplete.
             if (terminal(row)) continue;
+            const auto *turn = find_row(bank, {EntityKind::Turn, row.parent});
+            if (turn && terminal(*turn)) continue;
             const auto fact = fact_view(bank, row.facts[1], clock);
             const auto state = static_cast<CallState>(row.facts[1].value);
             if (fact.availability != Availability::Known || fact.freshness != Freshness::Current ||
@@ -1534,9 +1536,10 @@ bool first_page(const StateCursor &cursor)
         cursor.chat == ChatId{} && cursor.turn == TurnId{};
 }
 
+// bank: Committed parent lifecycle evidence for active tool admission.
 // row: Candidate from the requested entity kind.
 // request: Identity scope and optional live-state filter for the page.
-bool in_scope(const Entity &row, const StateQuery &request)
+bool in_scope(const Bank &bank, const Entity &row, const StateQuery &request)
 {
     switch (request.kind) {
     case StateQueryKind::Chats:
@@ -1547,8 +1550,9 @@ bool in_scope(const Entity &row, const StateQuery &request)
         return row.parent == request.turn.value;
     case StateQueryKind::ActiveCalls: {
         const auto state = static_cast<CallState>(row.facts[1].value);
+        const auto *turn = find_row(bank, {EntityKind::Turn, row.parent});
         return row.facts[1].state == Availability::Known &&
-            (state == CallState::Queued || state == CallState::Running);
+            (state == CallState::Queued || state == CallState::Running) && turn && !terminal(*turn);
     }
     case StateQueryKind::PendingQuestions:
         return !terminal(row) &&
@@ -1577,7 +1581,7 @@ void copy_page(const Bank &bank, const StateQuery &request, EntityKind kind, Que
             return key < candidate.key;
         });
     for (; row != end && row->key.kind == kind; ++row) {
-        if (!in_scope(*row, request)) continue;
+        if (!in_scope(bank, *row, request)) continue;
         if (out.count == kStateQueryPageSize) {
             next = {bank.summary.source, bank.summary.epoch, bank.summary.revision, generation,
                     out.rows[out.count - 1].id.value, request.kind, request.chat, request.turn};
@@ -1711,7 +1715,7 @@ RejectCode StateStore::query(const StateQuery &request, uint64_t now_us, bool li
         if (cursor.kind != request.kind || cursor.chat != request.chat || cursor.turn != request.turn ||
             cursor.after == 0) return RejectCode::Malformed;
         const auto *anchor = find_row(bank, {kind, cursor.after});
-        if (!anchor || !in_scope(*anchor, request)) return RejectCode::MissingReference;
+        if (!anchor || !in_scope(bank, *anchor, request)) return RejectCode::MissingReference;
     }
 
     switch (kind) {

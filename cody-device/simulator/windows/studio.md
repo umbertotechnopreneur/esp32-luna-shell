@@ -1,11 +1,15 @@
+> **File name** `studio.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\studio.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/studio.md`
+
 [Desktop simulators](README.md) / Controlled Studio
 
 # Controlled Cody Studio
 
 The controlled Studio runner opens catalog destinations directly with isolated
 synthetic inputs. The phase C pilot contains S01 Branding, S02 Birth, S17 Guide:
-Buttons, P01 Settings, P04 Display, P12 Quiet hours editor, W02 Reset countdown,
-W04 Codex limits, S15 Provisioning error and C04 Tool calls. Nine cases use the
+Buttons, P01 Settings, P04 Display, P12 Quiet hours editor, W02 Weekly limit reset,
+W04 Codex limits, S15 Provisioning error and C04 Tool activity. Nine cases use the
 full native runtime; C04 uses the production C++ browser presenter with a typed,
 synthetic query owner. It does not establish domain transport/reducer acceptance.
 Current validation evidence belongs in [done.md](../../../done.md);
@@ -14,7 +18,7 @@ The approved Studio mockup defines
 the host hierarchy and expanders; it does not replace device captions, icons,
 settings or renderer geometry.
 
-Public commands (run each only with the approval required by `AGENTS.md`):
+Use the public console for runtime preparation, captures and checks. [Repository working agreements](../../../AGENTS.md)
 
 ```powershell
 pwsh -NoProfile -File ./scripts/device.ps1 check -Check cody-studio
@@ -87,7 +91,62 @@ tap to reveal controls and retire that intermediate frame, before the guide
 arrow or About swipe. The destination frame and route receipt retire together;
 other declared paths remain source analysis.
 
+## Live Codex on Windows
+
+Studio keeps account observations and selected-chat observations separate.
+Account totals describe the signed-in account. Context usage and the current
+action describe the selected chat.
+
+Open the live window from the repository root. Its page picker covers weekly reset (W02), account limits (W04), the selected chat's context (W03), daily account tokens (W05), current action (C07), active tools (C05) and Cody now (C08).
+
+Run `./scripts/device.ps1 check -Check cody-quota-expiry` for native captures of
+the final weekly flip, independent short and weekly expiry, and explicit
+renewed limits with controlled account samples.
+
+```powershell
+.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Combined -StudioCase W04
+.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Combined -StudioCase All -StudioCapture
+.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase C07
+.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Plugin -StudioCase C08
+.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Session -LiveCodexThread $threadId -StudioCase W03
+.\scripts\device.ps1 simulator -LiveCodex -LiveCodexSource Session -StudioCase All -StudioCapture
+```
+
+**Plugin** reads the running Cody plugin's authenticated local `studio/telemetry` service. Use C07 and C05 in this mode to verify activity from real installed hooks. Open a local chat that loads the plugin. If Codex marks a hook **modified**, review its definition in the native `/hooks` menu and authorize it there. Send a prompt in the chat so the plugin has activity to follow. The window reports when the plugin connection is unavailable. [Install and review hooks](../../../cody-desktop/plugins/cody-codex-plugin/README.md#install-and-review-hooks)
+
+**Cody now** reacts to current hook activity and compaction. After compaction,
+the context counters wait for the next measurement. The synthetic
+`cody-codex-replay` check passes an explicit image count and small preview
+frames to the native presenter. Live Studio does not receive the desktop
+client's grouped image results or previews.
+
+**Session** reads the selected chat's local journal. Set `$threadId` to the chat UUID or launch from a Codex chat to use its inherited `CODEX_THREAD_ID`. The journal can provide context, activity, active tools and reported limit windows. Remaining context needs fresh usage and a known chat limit. Activity can show the executable and recognized verb for an active shell call, including the relative `device.ps1 build` command with public build options. Desktop tool scripts with dynamic or multiple calls show their tool name.
+
+**Combined** shows the plugin connection and reads context, title, action and tools from the selected chat's local journal. After a plugin completion event for compaction in the same chat and turn, it waits for a newer context measurement from that journal. For weekly limits, short limits and today's UTC token total, it uses the open plugin's current data where available. For each missing group it reads the signed-in Codex account through the official app-server, with plugins and MCP disabled, at most once per minute. The window and manifest identify each account group's source and age, including when the plugin disconnects.
+
+Studio advances the age of each observation while a source refresh is pending. Action, active tools and context usage each need an observed age under 120 seconds. Weekly and short limits expire after 90 seconds or at their own reset time, whichever comes first. Today's total expires after 90 seconds or at midnight UTC. Missing or expired figures show as unavailable, and a current zero remains visible.
+
+Press **F12** to save the current native frame after its freshness check. Each capture writes 466 × 466 PNGs and a manifest beneath `artifacts/simulator/studio/live-codex/`. The manifest records whether each requested page has current data. **All** captures the seven pages from one observation and the command succeeds when at least one requested page has current data. The normal Studio catalog uses labeled, repeatable synthetic scenarios.
+
 ## Animation and audio
+
+Interactive Windows playback uses the firmware's C/C++ audio owner, mixer, eSpeak
+NG synthesis engine and embedded English voice data. Cody's audio calls reach the
+native WinMM output through the host codec adapter. Sounds, volume, quiet hours
+and cancellation use the firmware policy. The current Windows build uses the
+English flash speech profile.
+
+Run the Read aloud journey with `./scripts/device.ps1 check -Check
+cody-connection-navigation -ToolArguments '--test-voice'` to observe the native
+speech state and the PCM delivered to the host codec boundary. Use
+`--test-voice-host-output` to run the same journey through WinMM with an active
+Windows playback device. The first run captures the actual firmware audio in a
+WAV file when it fits in the probe buffer.
+
+Run `./scripts/device.ps1 check -Check cody-connection-navigation
+-ToolArguments '--event-playback'` to replay PC READY, an incoming notice and a
+timed-out PC connection with Wi-Fi still up. The same native journey runs once
+with a PCM probe to save one WAV per event and once through Windows playback.
 
 Animation provides play, pause, step, speed and keyframe seek for S01 Branding
 and S02 Birth. Source sampling uses frame boundaries from the compiled native
@@ -130,15 +189,44 @@ The extended native contracts cover Settings pages and children, quiet-hours
 summary/editor, confirmation pages, first-run/connection choices, five About
 pages, diagnostics, the Device counter and all six Codex browser destinations.
 Only confirmation views are prepared; no restart or reset is executed. Browser
-pages use the production presenter and explicitly synthetic typed query owner;
-Pending questions currently renders its genuine unsupported-source/events
-handoff, not invented question content or reply acceptance. Remaining pages
-retain specific owner/dependency reasons. Retired, retained and planned entries
+pages use the production presenter with synthetic query inputs. For C06, the atlas selects the populated variant with three read-only question previews. The default scenario exercises a source without question-list support. In both variants, **Notifications** opens the separate flow for reading the full question and sending a reply. Remaining pages retain their individual availability reasons. Retired, retained and planned entries
 are classified separately as not applicable. Source-catalog counts include
 families and historical identities, not only unique active device screens.
-Offline recovery is deferred because its current native presenter overlaps the
-character and title. Project QR and guide captions retain their authored initial
+S06 opens the full native offline recovery screen directly with a simulated Wi-Fi
+disconnection. The character and title have separate areas. This fixture covers
+the resulting screen. A real Wi-Fi timeout and the transition into recovery
+require a separate exercise. Project QR and guide captions retain their authored initial
 viewport and any source layout limitations; acquisition alone is not approval.
+
+To watch Cody greet a paired PC, use `./scripts/device.ps1 generate -Generator cody-pc-connection-replay` with a current native build. The replay starts on **Waiting for PC** with Wi-Fi connected. It supplies a simulated PC confirmation to the same running session and saves the frames through the return to the normal screen. The PNG files and their capture times are under `artifacts/simulator/pc-connection-replay/`.
+
+Open **Preferences** (P01), **Device & help** (P02) and **Extras** (P03) to inspect
+their centered headings and settings rows. **Notifications** (N01) keeps Cody's portrait.
+Its `populated` scenario supplies PC notices to the native list.
+The `empty` scenario confirms both sources are empty and puts Cody in the
+center. The default scenario shows what happens when inbox data is unavailable.
+
+Run `./scripts/device.ps1 generate -Generator cody-notification-replay` with
+a current native build to follow one notice from Home to its detail and back. The host
+delivers **Sketch is ready** from **Design notes**. Cody reacts (N12), and one
+tap on Cody opens the same notice (N02). Back returns to Home and leaves the
+notice unread. Mark as read remains a separate action.
+The generator uses FFmpeg from PATH to save a silent MP4 under
+`artifacts/simulator/notification-replay/`. A ring marks the recorded touch
+position in the video. The original frames and their native notice identities
+are saved alongside it.
+Open N12 or N02 in Studio to inspect either screen on its own.
+
+Run `./scripts/device.ps1 check -Check cody-connection-navigation -ToolArguments '--notification-quiet-audio'`
+to exercise the same notice with the real native audio owner inside and outside
+quiet hours. The test sink measures PCM without playing sound through the PC.
+
+S05 opens the saved-network reconnect screen while Cody looks for the PC. H04 opens the actual blank standby surface. Select `atlas-v1:35B` to see Home restored after a software wake. H09 uses the experimental WhatsApp setup presenter and a local demonstration QR. V04 and `ui-v1:voice-failed` show the two final dictation outcomes, confirmed by the PC or rejected by the PC. H03 shows the active globe above its local calendar and time.
+
+Open **BOOT menu** (H02) to inspect Settings, Notifications, Counters, About and Codex. In Settings,
+**Third party** (P22) shows component notices from the compiled profile.
+**Model prices** (P23) demonstrates the state shown when the price service is
+unavailable. Both Settings cases use Extras as their parent.
 
 Statistics now includes Today, Last seven days, Token history, Credits, Account
 and Context with explicit typed source observations. Validity masks distinguish
@@ -279,3 +367,7 @@ the two intro cues and one authored Pet tap cue to the selected PC output and
 may make audible sound.
 Generated artifacts are retained. Cleanup remains manual and requires an
 explicit request.
+
+> **File name** `studio.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\studio.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/studio.md`

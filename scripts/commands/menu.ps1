@@ -48,7 +48,7 @@ function Edit-DeviceMenuSettings([hashtable]$Settings) {
     }
     $options = [ordered]@{
         '1' = @{ Emoji = '🔌'; Label = 'Serial port'; Description = $portDescription; Value = 'Port' }
-        '2' = @{ Emoji = '🔄'; Label = 'Screen rotation'; Description = [string]$Settings.Rotation; Value = 'Rotation' }
+        '2' = @{ Emoji = '🔄'; Label = 'Artwork preview rotation'; Description = [string]$Settings.Rotation; Value = 'Rotation' }
         '3' = @{ Emoji = '🐍'; Label = 'Host Python executable'; Description = $Settings.PythonExecutable; Value = 'PythonExecutable' }
         '4' = @{ Emoji = '🎯'; Label = 'Firmware profile'; Description = $Settings.Profile; Value = 'Profile' }
         '5' = @{ Emoji = '📋'; Label = 'Board YAML'; Description = $Settings.BoardConfig; Value = 'BoardConfig' }
@@ -151,8 +151,8 @@ function Show-DeviceMenu([System.Collections.IDictionary]$InitialSettings) {
         Write-Host "  Physical board: $($settings.Board)" -ForegroundColor Gray
         Write-Host '  Output: artifacts/    Opening the menu does not access hardware.' -ForegroundColor DarkGray
         $main = [ordered]@{
-            '1' = @{ Emoji = '🤖'; Label = 'Cody simulator'; Description = 'Rig, face, contour and debug overlay'; Value = 'simulator' }
-            '2' = @{ Emoji = '🌅'; Label = 'Boot previews'; Description = 'Sleep, waking, ready or PNG captures'; Value = 'boot' }
+            '1' = @{ Emoji = '🤖'; Label = 'Cody simulator'; Description = 'Explore the native device screens'; Value = 'simulator' }
+            '2' = @{ Emoji = '🌅'; Label = 'Boot artwork previews'; Description = 'Sleeping, waking and ready artwork'; Value = 'boot' }
             '3' = @{ Emoji = '🔧'; Label = 'Firmware and device'; Description = 'Configure, build, flash, serial and size'; Value = 'firmware' }
             '4' = @{ Emoji = '🧪'; Label = 'Checks'; Description = 'Run one explicitly selected check'; Value = 'check' }
             '5' = @{ Emoji = '🎨'; Label = 'Asset generators'; Description = 'Regenerate canonical source assets'; Value = 'generate' }
@@ -206,12 +206,12 @@ function Show-DeviceMenu([System.Collections.IDictionary]$InitialSettings) {
                     '1' = @{ Emoji = '💤'; Label = 'Sleeping'; Description = 'Start of boot'; Value = 'boot-sleep' }
                     '2' = @{ Emoji = '🌤️'; Label = 'Waking'; Description = 'Intermediate boot stage'; Value = 'boot-waking' }
                     '3' = @{ Emoji = '✅'; Label = 'Ready'; Description = 'Boot complete'; Value = 'boot-ready' }
-                    '4' = @{ Emoji = '📸'; Label = 'Capture all three'; Description = 'artifacts/simulator/*.png'; Value = 'boot-screens' }
+                    '4' = @{ Emoji = '📸'; Label = 'Capture all four'; Description = 'Branding, sleeping, waking and ready PNGs'; Value = 'boot-screens' }
                 }
                 $screenChoice = Select-DeviceMenuItem 'BOOT PREVIEWS' $boot
                 if (-not $screenChoice) { continue }
                 if ($screenChoice -eq 'boot-screens') { $selected = 'boot-screens' }
-                else { $selected = 'simulator'; $extra.Screen = $screenChoice }
+                else { $selected = 'simulator-preview'; $extra.Screen = $screenChoice }
             }
             if ($selected -eq 'firmware') {
                 $firmware = [ordered]@{}

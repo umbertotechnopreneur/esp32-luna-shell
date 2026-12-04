@@ -55,6 +55,7 @@ struct CodyHostStudioWorkerReceipt {
     uint32_t tick_count = 0;
     char target[48]{};
     char scenario_revision[65]{};
+    char notification_id[33]{};
 };
 
 struct CodyHostStudioWorkerRequest {
@@ -109,6 +110,7 @@ struct CodyHostStudioStatistics {
     uint32_t daily_valid_mask = 0;
     char credits_kind[16]{};
     int64_t credit_milliunits = 0;
+    int64_t credit_reference_milliunits = 0;
     uint32_t reset_vouchers = 0;
     char plan[25]{};
     char plan_label[25]{};
@@ -120,6 +122,8 @@ struct CodyHostStudioStatistics {
     uint64_t context_cumulative_tokens = 0;
     char context_chat_title[129]{};
 };
+
+enum class CodyHostStudioInbox : uint32_t { Unavailable, Empty, Populated };
 
 struct CodyHostStudioCase {
     uint32_t abi = 3;
@@ -156,6 +160,7 @@ struct CodyHostStudioCase {
     char domain_questions_outcome[16]{};
     uint32_t domain_question_count = 0;
     CodyHostStudioQuestion domain_questions[3]{};
+    CodyHostStudioInbox inbox = CodyHostStudioInbox::Unavailable;
 };
 
 #if defined(_WIN32)

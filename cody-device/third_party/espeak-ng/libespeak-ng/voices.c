@@ -27,7 +27,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(CODY_HOST_SIMULATOR) || !defined(_WIN32)
 #include <strings.h>
+#endif
 
 #if defined(_WIN32) || defined(_WIN64)
 #include <windows.h>

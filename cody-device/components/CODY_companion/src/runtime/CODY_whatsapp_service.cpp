@@ -2,6 +2,9 @@
 #include "CODY_notifications.hpp"
 
 #include <cstring>
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+#include <atomic>
+#endif
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
@@ -17,6 +20,22 @@
 #endif
 
 namespace CODY {
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+namespace {
+std::atomic<WhatsAppState> s_studio_whatsapp{WhatsAppState::Unavailable};
+// Match the density of the multi-field pairing payload while keeping the QR inert.
+constexpr char kStudioWhatsAppQr[] = "SIMULATED:CODY-STUDIO-WHATSAPP-PAIRING,"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,"
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=,"
+    "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=";
+static_assert(sizeof(kStudioWhatsAppQr) <= sizeof(WhatsAppObservation::qr));
+}
+
+void set_studio_whatsapp_pairing(bool active)
+{
+    s_studio_whatsapp.store(active ? WhatsAppState::Pairing : WhatsAppState::Unavailable);
+}
+#endif
 #if defined(CODY_WHATSAPP_EXPERIMENT) && CODY_WHATSAPP_EXPERIMENT
 namespace {
 constexpr uint32_t kStackBytes = 256U * 1024U;
@@ -236,6 +255,10 @@ esp_err_t stop_whatsapp()
     if (s_observation.revision != UINT32_MAX) ++s_observation.revision;
     portEXIT_CRITICAL(&s_lock);
     return ESP_FAIL;
+#elif defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+    auto expected = WhatsAppState::Pairing;
+    return s_studio_whatsapp.compare_exchange_strong(expected, WhatsAppState::Idle) ?
+        ESP_OK : ESP_ERR_NOT_SUPPORTED;
 #else
     return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -256,6 +279,14 @@ esp_err_t read_whatsapp(WhatsAppObservation &result)
     result = s_observation;
     portEXIT_CRITICAL(&s_lock);
     return result.error;
+#elif defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+    result = {};
+    result.state = s_studio_whatsapp.load();
+    if (result.state == WhatsAppState::Unavailable) return ESP_ERR_NOT_SUPPORTED;
+    result.running = result.state == WhatsAppState::Pairing;
+    result.revision = result.running ? 1 : 2;
+    if (result.running) std::memcpy(result.qr, kStudioWhatsAppQr, sizeof(kStudioWhatsAppQr));
+    return ESP_OK;
 #else
     result = {};
     return ESP_ERR_NOT_SUPPORTED;

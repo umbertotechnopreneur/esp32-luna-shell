@@ -80,6 +80,7 @@ class RigContractTests(unittest.TestCase):
     # self: Host context owning the authored circles and touch-only wall-clock policy.
     def test_rounded_debug_tools_start_hidden_above_safe_area(self):
         navigation = load_navigation(ROOT)
+        self.assertEqual(set(navigation["colors_rgb565"]), {"top", "bottom", "ink", "selected"})
         for control in navigation["controls"]:
             if control["id"] != "back":
                 self.assertEqual(control["shape"], "circle")

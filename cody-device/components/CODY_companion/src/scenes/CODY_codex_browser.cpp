@@ -8,11 +8,14 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "LUNASHELL_device_snapshot.hpp"
 #include "CODY_flat_menu.hpp"
+#include "CODY_menu_portrait.hpp"
 #include "CODY_page_marks.hpp"
 #include "CODY_screen_content.hpp"
+#include "CODY_screen_resources.hpp"
 #include "scene_data.hpp"
 
 namespace CODY {
@@ -29,6 +32,7 @@ using Domain::StateViewHealth;
 using LUNASHELL::DeviceSnapshotService;
 
 constexpr DamageRect kBounds{73, 73, 393, 393};
+constexpr DamageRect kHubBounds{73, 73, 393, 407};
 constexpr uint16_t kWhite = UI::Palette::text;
 constexpr uint16_t kMuted = UI::Palette::muted;
 constexpr uint16_t kAmber = UI::Palette::warning;
@@ -46,14 +50,15 @@ void copy(std::array<char, Size> &out, const char *text)
 }
 
 // route: Stable browser route identity.
+// Exception: None.
 const char *heading(Route route)
 {
     switch (route) {
-    case Route::Hub: return "Codex";
+    case Route::Hub: return ScreenText::kCodex;
     case Route::Chats: return "Chats";
     case Route::Turns: return "Turns";
-    case Route::Calls: return "Tool calls";
-    case Route::ActiveCalls: return "Active calls";
+    case Route::Calls: return "Tool activity";
+    case Route::ActiveCalls: return "Active tools";
     case Route::PendingQuestions: return "Pending questions";
     default: return "";
     }
@@ -127,11 +132,18 @@ const char *outcome(Domain::Outcome value)
     }
 }
 
-// category: Native glyph selected only from the explicit domain category.
-Icon tool_icon(Domain::ToolCategory category)
+// category: Native category supplying the generic fallback.
+// name: Exact native identity supplying a provider icon when recognized.
+Icon tool_icon(Domain::ToolCategory category, std::string_view name)
 {
+    constexpr std::string_view drive = "mcp__codex_apps__google_drive_";
+    constexpr std::string_view github = "mcp__codex_apps__github_";
+    if (name.starts_with(drive) && name.size() > drive.size()) return Icon::Drive;
+    if (name.starts_with(github) && name.size() > github.size()) return Icon::Branch;
+    if (name == "view_image" || name == "functions.view_image" || name == "image_gen.imagegen" ||
+        name == "image_gen__imagegen") return Icon::Image;
     switch (category) {
-    case Domain::ToolCategory::Command: return Icon::ChevronRight;
+    case Domain::ToolCategory::Command: return Icon::Terminal;
     case Domain::ToolCategory::FileRead: return Icon::PlanAccount;
     case Domain::ToolCategory::FileEdit: return Icon::Orientation;
     case Domain::ToolCategory::Search: return Icon::Qr;
@@ -203,18 +215,23 @@ esp_err_t read_chat(CodexBrowser &browser, Domain::ChatId chat)
 }
 
 // browser: Display-owned projection of the hub controls and optional Resume action.
+// Exception: None. Query failures are shown in the page.
 void read_hub(CodexBrowser &browser)
 {
     auto &draft = browser.draft;
-    draft.count = 3;
-    set_row(draft.rows[0], "Chats", "Browse chats and turns", Icon::PlanAccount, kCyan, {Action::Chats});
-    set_row(draft.rows[1], "Active calls", "Inspect tool activity", Icon::Motion, kMint, {Action::ActiveCalls});
-    set_row(draft.rows[2], "Notifications", "Questions and updates", Icon::Clock, kAmber,
+    draft.count = 4;
+    set_row(draft.rows[0], ScreenText::kCodyNow, "See what Cody is doing", Icon::Motion, kMint, {Action::CodyNow});
+    set_row(draft.rows[1], "Chats", "Browse your chats", Icon::PlanAccount, kCyan, {Action::Chats});
+    set_row(draft.rows[2], "Active tools", "See tools in progress", Icon::Motion, kMint, {Action::ActiveCalls});
+    set_row(draft.rows[3], ScreenText::kNotifications, "Questions and updates", Icon::Clock, kAmber,
         {Action::Events});
 
     auto &service = DeviceSnapshotService::instance();
     const auto summary_error = service.readCodexDomainObservation({}, browser.observation);
-    if (summary_error != ESP_OK) {
+    if (summary_error == ESP_ERR_TIMEOUT ||
+        (summary_error == ESP_OK && browser.observation.health == StateViewHealth::Unavailable)) {
+        copy(draft.note, "Codex unavailable");
+    } else if (summary_error != ESP_OK) {
         show_error(draft.note, summary_error);
     } else if (browser.observation.health == StateViewHealth::Historical) {
         copy(draft.note, "Historical summary");
@@ -223,15 +240,15 @@ void read_hub(CodexBrowser &browser)
     } else {
         const auto &attention = browser.observation.attention;
         if (attention.questions_complete) {
-            auto &detail = draft.rows[2].detail;
-            std::snprintf(detail.data(), detail.size(), "%lu pending questions",
-                static_cast<unsigned long>(attention.pending_questions));
+            auto &detail = draft.rows[3].detail;
+            std::snprintf(detail.data(), detail.size(), "%lu pending question%s",
+                static_cast<unsigned long>(attention.pending_questions), attention.pending_questions == 1 ? "" : "s");
         }
         if (attention.calls_complete) {
-            std::snprintf(draft.rows[1].detail.data(), draft.rows[1].detail.size(), "%lu active calls",
+            std::snprintf(draft.rows[2].detail.data(), draft.rows[2].detail.size(), "%lu in progress",
                 static_cast<unsigned long>(attention.active_calls));
         } else {
-            copy(draft.rows[1].detail, "Activity incomplete");
+            copy(draft.rows[2].detail, "Activity incomplete");
         }
         // Counts only describe current turns; incomplete coverage cannot prove zero.
         if (attention.turns_complete) {
@@ -330,6 +347,7 @@ void project_turns(CodexBrowserPage &draft, const Domain::StateTurnPage &source,
 
 // draft: Bounded visual projection owned by the display worker.
 // source: Copied tool rows and their referenced definitions.
+// Exception: No exceptions; source freshness controls which status details can be shown.
 void project_calls(CodexBrowserPage &draft, const Domain::StateCallPage &source)
 {
     draft.count = source.count;
@@ -338,15 +356,18 @@ void project_calls(CodexBrowserPage &draft, const Domain::StateCallPage &source)
         const auto *note = state_note(row.state.fact);
         const auto *label = row.label.fact.availability == Availability::Known && row.label.value[0] != '\0'
             ? row.label.value.data() : row.original_name.data();
+        const char *state = call_state(row.state.value);
         auto &visual = draft.rows[index];
-        set_row(visual, label[0] ? label : "Unknown tool", note ? note : call_state(row.state.value),
-            tool_icon(row.category.fact.availability == Availability::Known ? row.category.value : Domain::ToolCategory::Unknown),
+        set_row(visual, label[0] ? label : "Unknown tool", note ? note : state,
+            tool_icon(row.category.fact.availability == Availability::Known ? row.category.value : Domain::ToolCategory::Unknown,
+                row.original_name.data()),
             note ? kAmber : kCyan);
-        append_stale_state(visual, row.state.fact, call_state(row.state.value));
+        append_stale_state(visual, row.state.fact, state);
+        const char *result = outcome(row.outcome.value);
         if (!note && row.outcome.fact.availability == Availability::Known &&
-            row.outcome.fact.freshness == Freshness::Current && row.outcome.value != Domain::Outcome::Unknown) {
-            std::snprintf(visual.detail.data(), visual.detail.size(), "%s / %s",
-                call_state(row.state.value), outcome(row.outcome.value));
+            row.outcome.fact.freshness == Freshness::Current && row.outcome.value != Domain::Outcome::Unknown &&
+            std::strcmp(state, result) != 0) {
+            std::snprintf(visual.detail.data(), visual.detail.size(), "%s / %s", state, result);
         }
     }
 }
@@ -394,6 +415,7 @@ void project_questions(CodexBrowserPage &draft, const Domain::StateQuestionPage 
 
 // browser: Current scope, page trail, and caller-owned query scratch.
 // now_us: Monotonic display-owner time for the temporary saved confirmation.
+// Exception: None. An unavailable query leaves its actual status on the page.
 void read_page(CodexBrowser &browser, int64_t now_us)
 {
     auto &service = DeviceSnapshotService::instance();
@@ -436,7 +458,7 @@ void read_page(CodexBrowser &browser, int64_t now_us)
     if (error != ESP_OK) {
         if (browser.route == Route::PendingQuestions && error == ESP_ERR_NOT_SUPPORTED) {
             // The signed inbox can still serve questions without state-v1 question coverage.
-            copy(draft.note, "Use events for questions");
+            copy(draft.note, "Open Notifications to reply");
         } else if (error == ESP_ERR_NOT_FOUND && (browser.route == Route::Turns || browser.route == Route::Calls)) {
             copy(draft.note, "Selection unavailable");
         } else {
@@ -493,7 +515,7 @@ void read_page(CodexBrowser &browser, int64_t now_us)
         copy(draft.note, "Coverage incomplete");
     } else if (draft.count == 0) {
         const char *empty = "No records";
-        if (browser.route == Route::ActiveCalls) empty = "No observed active calls";
+        if (browser.route == Route::ActiveCalls) empty = "No active tools reported";
         if (browser.route == Route::PendingQuestions) empty = "No pending questions";
         copy(draft.note, empty);
     } else if (parent[0] && header_generation == result.generation) {
@@ -546,9 +568,10 @@ bool same_page(const CodexBrowserPage &left, const CodexBrowserPage &right)
 // slot: Exact safe rectangle for the text line.
 // color: Native RGB565 ink.
 // centered: True for headings/footer rather than row titles.
+// compact: Optional smaller face used only if it preserves the entire caption.
 // Exception: Preserves native font/layout error.
 esp_err_t add_line(CodexBrowser &browser, const char *text, const CODY2D::MonoFont &font,
-                   CODY2D::Rect slot, uint16_t color, bool centered)
+                   CODY2D::Rect slot, uint16_t color, bool centered, const CODY2D::MonoFont *compact = nullptr)
 {
     if (!text[0]) return ESP_OK;
     if (browser.line_count == browser.lines.size() || slot.height < font.height ||
@@ -562,11 +585,23 @@ esp_err_t add_line(CodexBrowser &browser, const char *text, const CODY2D::MonoFo
         ++browser.line_count;
         return ESP_OK;
     }
-    const auto error = FlatMenuRow::prepare_label(font, text, slot, color,
+    const auto *face = &font;
+    if (compact != nullptr && compact->height <= slot.height) {
+        const CODY2D::TextSpan full{text, static_cast<uint16_t>(std::strlen(text))};
+        uint32_t full_width = 0;
+        auto error = CODY2D::measure_text_width(font, full, full_width);
+        if (error != ESP_OK) return error;
+        if (full_width > slot.width) {
+            error = CODY2D::measure_text_width(*compact, full, full_width);
+            if (error != ESP_OK) return error;
+            if (full_width <= slot.width) face = compact;
+        }
+    }
+    const auto error = FlatMenuRow::prepare_label(*face, text, slot, color,
         prepared.text.data(), prepared.text.size(), prepared.line);
     if (error != ESP_OK) return error;
     uint32_t width = 0;
-    const auto measured = CODY2D::measure_text_width(font, prepared.line.text, width);
+    const auto measured = CODY2D::measure_text_width(*face, prepared.line.text, width);
     if (measured != ESP_OK) return measured;
     if (width > slot.width) return ESP_ERR_INVALID_SIZE;
     const auto x = slot.x + (centered ? (slot.width - width) / 2U : 0U);
@@ -621,41 +656,40 @@ esp_err_t prepare_layout(CodexBrowser &browser)
     browser.actions = {};
     browser.paging_hint = {};
     const auto &page = browser.page;
+    const bool hub = browser.route == Route::Hub;
     auto error = add_line(browser, heading(browser.route), SceneData::title_font, {73, 89, 320, 44}, kWhite, true);
-    if (error == ESP_OK) error = add_line(browser, page.note.data(), SceneData::body_font,
-        {73, 136, 320, 26}, browser.bookmark_pulse ? kCyan : kMuted, true);
+    if (error == ESP_OK) error = add_line(browser, page.note.data(), Typography::secondary(),
+        {73, 136, 320, static_cast<uint16_t>(hub ? 21 : 26)}, browser.bookmark_pulse ? kCyan : kMuted, true);
     for (uint8_t index = 0; error == ESP_OK && index < page.count; ++index) {
-        const auto y = static_cast<uint16_t>(168 + index * 60);
+        const auto y = static_cast<uint16_t>(hub ? 158 + index * 50 : 168 + index * 60);
         const auto &row = page.rows[index];
         auto &control = browser.controls[index];
-        control.bounds = {93, y, 280, 56};
+        control.bounds = {93, y, 280, static_cast<uint16_t>(hub ? 49 : 56)};
         control.top_color = Theme::controls_browser_row_top;
         control.bottom_color = Theme::controls_browser_row_bottom;
         control.corner_radius = 16;
         control.border_color = Theme::controls_browser_row_border;
         control.icon = row.icon;
-        control.icon_center = {120, static_cast<int16_t>(y + 28)};
+        control.icon_center = {120, static_cast<int16_t>(y + (hub ? 24 : 28))};
         control.icon_color = row.color;
         browser.actions[index] = row.control;
-        const CODY2D::Rect label_bounds{141, static_cast<uint16_t>(y + 3), 218, 25};
-        const CODY2D::MonoFont *label_face = &Typography::monospace();
-        if (row.label[0] != '\0')
-            error = Typography::label_font(row.label.data(), label_bounds, *label_face, label_face);
-        if (error == ESP_OK) error = add_line(browser, row.label.data(), *label_face, label_bounds, kWhite, false);
-        if (error == ESP_OK) error = add_line(browser, row.detail.data(), SceneData::body_font,
-            {141, static_cast<uint16_t>(y + 28), 218, 25}, row.color, false);
+        const CODY2D::Rect label_bounds{141, static_cast<uint16_t>(y + (hub ? 0 : 3)), 218, 25};
+        error = add_line(browser, row.label.data(), Typography::system(), label_bounds, kWhite, false,
+            &Typography::secondary());
+        if (error == ESP_OK) error = add_line(browser, row.detail.data(), Typography::secondary(),
+            {141, static_cast<uint16_t>(y + (hub ? 24 : 28)), 218, 25}, kMuted, false);
     }
     if (error != ESP_OK) return error;
     if (browser.route == Route::Hub) {
         const bool resume = page.resume.valid();
-        const CODY2D::Rect statistics = resume ? CODY2D::Rect{91, 350, 138, 42} : CODY2D::Rect{113, 350, 240, 42};
-        error = add_button(browser, 3, statistics, {Action::Statistics}, "Statistics", Icon::Statistics);
+        const CODY2D::Rect statistics = resume ? CODY2D::Rect{91, 362, 138, 42} : CODY2D::Rect{113, 362, 240, 42};
+        error = add_button(browser, 4, statistics, {Action::Statistics}, "Statistics", Icon::Statistics);
         if (error == ESP_OK && resume) {
-            error = add_button(browser, 5, {237, 350, 138, 42}, {Action::Resume, page.resume.value}, "Saved", Icon::Check);
+            error = add_button(browser, 5, {237, 362, 138, 42}, {Action::Resume, page.resume.value}, "Saved", Icon::Check);
         }
     } else if (browser.route == Route::PendingQuestions) {
         // Canonical previews are read-only; Notifications opens the signed detail.
-        error = add_button(browser, 3, {113, 350, 240, 42}, {Action::Events}, "Notifications");
+        error = add_button(browser, 3, {113, 350, 240, 42}, {Action::Events}, ScreenText::kNotifications);
         if (error == ESP_OK && browser.navigation_pulse) browser.controls[3].caption.color = kCyan;
     } else if (browser.route == Route::Turns) {
         // This opens the PC-followed chat, which can differ from the local bookmark.
@@ -687,6 +721,10 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t row, uint
     auto error = FlatMenu::draw(browser.controls.data(), browser.controls.size(), browser.page.count,
         strip, row, column);
     if (error != ESP_OK) return error;
+    if (browser.route == Route::Hub) {
+        error = draw_menu_portrait_rows(menu_portrait_bounds(browser.lines[0].line.text), strip, row, column);
+        if (error != ESP_OK) return error;
+    }
     for (uint8_t index = 0; index < browser.line_count; ++index) {
         const auto &line = browser.lines[index].line;
         if (index == 1 && browser.page.note[0] != '\0') {
@@ -733,6 +771,22 @@ void choose_chat(CodexBrowser &browser, Domain::ChatId chat, bool bookmark)
     if (bookmark && browser.selection_error == ESP_OK) browser.saving_bookmark = chat;
 }
 
+// browser: Fully prepared native browser layout.
+// content: Receives its heading, raster and control revision.
+// Returns the original screen attachment error.
+esp_err_t attach_browser_content(CodexBrowser &browser, SceneContent &content)
+{
+    ScreenHeader header{};
+    header.title = browser.lines[0].line.text;
+    constexpr CODY2D::Rect list_title{73, 89, 320, 44};
+    header.title_bounds = browser.route == Route::Hub ? menu_portrait_heading_bounds(header.title) : list_title;
+    const auto error = ScreenContent::attach(content, browser.route == Route::Hub ? kHubBounds : kBounds,
+        &browser, browser.revision, draw_rows, header);
+    if (error != ESP_OK) return error;
+    content.control_revision = browser.revision;
+    return ESP_OK;
+}
+
 } // namespace
 
 // browser: Display-owned navigation, fresh entry from the native Tools page.
@@ -752,6 +806,7 @@ void back_codex_browser(CodexBrowser &browser)
     case Route::Hub: browser.route = Route::Closed; break;
     case Route::Chats:
     case Route::ActiveCalls:
+    case Route::CodyNow:
     case Route::PendingQuestions: browser.route = Route::Hub; break;
     case Route::Turns: browser.route = browser.turns_parent; break;
     case Route::Calls: browser.route = Route::Turns; break;
@@ -768,6 +823,10 @@ void back_codex_browser(CodexBrowser &browser)
 esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneContent &content)
 {
     if (browser.route == Route::Closed) return ESP_ERR_INVALID_STATE;
+    if (browser.route == Route::Hub) {
+        const auto error = prepare_menu_portrait();
+        if (error != ESP_OK) return error;
+    }
     if (browser.refresh_at_us == 0 || now_us >= browser.refresh_at_us || browser.drawn_route != browser.route) {
         browser.refresh_at_us = now_us + kRefreshUs;
         if ((browser.route == Route::PendingQuestions || browser.route == Route::Turns) &&
@@ -807,13 +866,7 @@ esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneCont
             if (++browser.revision == 0) ++browser.revision;
         }
     }
-    ScreenHeader header{};
-    header.title = browser.lines[0].line.text;
-    header.title_bounds = {73, 89, 320, 44};
-    const auto error = ScreenContent::attach(content, kBounds, &browser, browser.revision, draw_rows, header);
-    if (error != ESP_OK) return error;
-    content.control_revision = browser.revision;
-    return ESP_OK;
+    return attach_browser_content(browser, content);
 }
 
 // browser: Captured panel used by the last successfully retired frame.
@@ -835,6 +888,9 @@ CodexBrowserDestination activate_codex_browser(CodexBrowser &browser, CodexBrows
     browser.refresh_at_us = 0;
     browser.selection_error = ESP_OK;
     switch (control.action) {
+    case Action::CodyNow:
+        browser.route = Route::CodyNow;
+        break;
     case Action::Chats:
         browser.route = Route::Chats;
         browser.chats.reset();
@@ -899,5 +955,29 @@ CodexBrowserDestination activate_codex_browser(CodexBrowser &browser, CodexBrows
     }
     return Destination::None;
 }
+
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+// Arguments and returned errors follow the declaration in CODY_codex_browser.hpp.
+esp_err_t prepare_observed_tools(CodexBrowser &browser, const char *const *names, const Icon *icons,
+    int count, SceneContent &content)
+{
+    if (count < -1 || count > 256 || (count > 0 && (!names || !icons))) return ESP_ERR_INVALID_ARG;
+    browser.route = Route::ActiveCalls;
+    browser.page = {};
+    for (int i = 0; i < std::min(count, 3); ++i) {
+        if (!names[i] || !names[i][0]) return ESP_ERR_INVALID_ARG;
+        set_row(browser.page.rows[i], names[i], "Running", icons[i], kMint, {});
+        ++browser.page.count;
+    }
+    if (count < 0) copy(browser.page.note, "Tool list unavailable");
+    else if (count == 0) copy(browser.page.note, "No active tools reported");
+    else if (count > 3) std::snprintf(browser.page.note.data(), browser.page.note.size(), "Showing 3 of %d active tools", count);
+    const esp_err_t err = prepare_layout(browser);
+    if (err != ESP_OK) return err;
+    browser.drawn_route = browser.route;
+    ++browser.revision;
+    return attach_browser_content(browser, content);
+}
+#endif
 
 } // namespace CODY

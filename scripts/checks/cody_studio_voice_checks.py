@@ -14,13 +14,14 @@ from cody_studio_catalog import entry_for
 from cody_studio_scenario import default_scenario, scenario_revision, validate_scenario
 
 OUTPUT = ROOT / "artifacts/simulator/studio/voice-checks"
-CASES = {"V01": "cody.voice.preparing", "V02": "cody.voice.listening", "V03": "cody.voice.sending"}
+CASES = {"V01": "cody.voice.preparing", "V02": "cody.voice.listening", "V03": "cody.voice.sending",
+         "V04": "cody.voice.delivered", "ui-v1:voice-failed": "cody.voice.failed"}
 
 
 class VoiceContractTests(unittest.TestCase):
     """Static voice views require the compiled feature and no service action."""
 
-    # self: Three distinct inventory identities and native host target strings.
+    # self: Distinct voice phase identities and native host target strings.
     # Raises AssertionError for a fake service or an unavailable-feature fallback.
     def test_voice_scenarios_are_static_and_capability_conditioned(self):
         from cody_studio_runner import StudioRunner
@@ -63,7 +64,7 @@ class VoiceNativeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-8000:] + result.stdout[-2000:])
         summary = json.loads(result.stdout.splitlines()[-1])
         self.assertEqual(summary["repeated_cases"], sorted(CASES))
-        self.assertEqual(summary["p04_restorations"], 6)
+        self.assertEqual(summary["p04_restorations"], len(CASES) * 2)
         self.assertTrue(summary["microphone_isolation_and_restore"])
         self.assertIn("not independently observed", summary["operation_evidence"])
 
@@ -124,7 +125,8 @@ def run_worker(directory):
             runner.prepare(scenario)
             metadata = runner.capture().metadata
             receipt = metadata["frame_identity"]
-            if (metadata["id"] != entry_for(identity)["id"] or metadata["inventory_id"] != identity or
+            entry = entry_for(identity)
+            if (metadata["id"] != entry["id"] or metadata["inventory_id"] != entry["inventory_id"] or
                     metadata["rendering_mode"] != "presenter-isolated" or receipt["target"] != target or
                     receipt["rendering_mode"] != "presenter-isolated" or
                     receipt["scenario_revision"] != scenario_revision(scenario) or

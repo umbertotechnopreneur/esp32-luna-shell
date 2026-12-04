@@ -26,15 +26,15 @@ struct OptionsPageDefinition {
 };
 
 inline constexpr OptionsPageDefinition kOptionsPages[]{
-    {OptionsPage::Menu, "Settings", OptionsPage::None, OptionsPage::MenuMore},
-    {OptionsPage::MenuMore, "Settings", OptionsPage::Menu, OptionsPage::MenuMaintenance},
-    {OptionsPage::MenuMaintenance, "Settings", OptionsPage::MenuMore, OptionsPage::None},
+    {OptionsPage::Menu, "Preferences", OptionsPage::None, OptionsPage::MenuMore},
+    {OptionsPage::MenuMore, "Device & help", OptionsPage::Menu, OptionsPage::MenuMaintenance},
+    {OptionsPage::MenuMaintenance, "Extras", OptionsPage::MenuMore, OptionsPage::None},
     {OptionsPage::Display, "Display", OptionsPage::Menu, OptionsPage::DisplayRings},
     {OptionsPage::DisplayRings, "Display & time", OptionsPage::Display, OptionsPage::Time},
     {OptionsPage::Time, "Time", OptionsPage::DisplayRings, OptionsPage::None},
     {OptionsPage::Behavior, "Behavior", OptionsPage::Menu, OptionsPage::BehaviorMore},
-    {OptionsPage::BehaviorMore, "Behavior", OptionsPage::Behavior, OptionsPage::BehaviorMoreSettings},
-    {OptionsPage::BehaviorMoreSettings, "Behavior", OptionsPage::BehaviorMore, OptionsPage::None},
+    {OptionsPage::BehaviorMore, "Wake & idle", OptionsPage::Behavior, OptionsPage::BehaviorMoreSettings},
+    {OptionsPage::BehaviorMoreSettings, "Alerts & voice", OptionsPage::BehaviorMore, OptionsPage::None},
     {OptionsPage::Alarms, "Alarms", OptionsPage::BehaviorMoreSettings, OptionsPage::None},
     {OptionsPage::IdleOptions, "Idle display", OptionsPage::BehaviorMore, OptionsPage::None},
     {OptionsPage::CodyOptions, "Personalization", OptionsPage::Menu, OptionsPage::None},
@@ -47,12 +47,12 @@ inline constexpr OptionsPageDefinition kOptionsPages[]{
     {OptionsPage::ResetConfirm, "Factory reset", OptionsPage::MenuMore, OptionsPage::None},
     {OptionsPage::ResetPending, "Resetting...", OptionsPage::None, OptionsPage::None},
     {OptionsPage::ResetFailed, "Reset failed", OptionsPage::MenuMore, OptionsPage::None},
-    {OptionsPage::SynthVoice, "Synth Voice", OptionsPage::BehaviorMoreSettings, OptionsPage::None},
+    {OptionsPage::SynthVoice, "Read aloud", OptionsPage::BehaviorMoreSettings, OptionsPage::None},
     {OptionsPage::GuideButtons, "Buttons", OptionsPage::MenuMore, OptionsPage::GuideTouch, OnboardingTourStep::Buttons, 1},
     {OptionsPage::GuideTouch, "Touch", OptionsPage::GuideButtons, OptionsPage::GuideSofia, OnboardingTourStep::Touch, 2},
     {OptionsPage::GuideSofia, "Meet Sofia", OptionsPage::GuideTouch, OptionsPage::GuideOffline, OnboardingTourStep::Sofia, 3},
     {OptionsPage::GuideOffline, "Offline", OptionsPage::GuideSofia, OptionsPage::GuideProject, OnboardingTourStep::Offline, 4},
-    {OptionsPage::GuideProject, "GitHub: swipe next", OptionsPage::GuideOffline, OptionsPage::GuideThanks, OnboardingTourStep::Project, 5},
+    {OptionsPage::GuideProject, "Cody on GitHub", OptionsPage::GuideOffline, OptionsPage::GuideThanks, OnboardingTourStep::Project, 5},
     {OptionsPage::GuideThanks, "All set!", OptionsPage::GuideProject, OptionsPage::None, OnboardingTourStep::Thanks, 6},
 };
 inline constexpr uint8_t kOnboardingTourPages = 6;

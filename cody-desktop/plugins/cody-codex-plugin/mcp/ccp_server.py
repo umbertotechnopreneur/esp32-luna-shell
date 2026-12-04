@@ -70,7 +70,7 @@ ACCOUNT_DETAILS_FIELDS = ("short_reset", "short_remaining", "short_minutes", "an
 SUBSCRIPTION_FIELDS = ("plan_label", "plan_icon", "plan_price")
 VOUCHER_FIELDS = ("series", "available", "expiries", "age")
 PBKDF2_ITERATIONS = 50_000
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = "0.7.2"
 LIVENESS_TIMEOUT_SECONDS = 10.0
 PC_ALERT_CAPABILITY_WAIT_SECONDS = 1.6
 MAX_PREVIOUS_AUDIO_NONCES = 8
@@ -1367,6 +1367,13 @@ class CompanionResponder:
             # existing questions, pairing or other MCP clients. Retain its cause.
             self.app_presence_error = error
             self._report_rejection("app presence publication", str(error))
+
+    # Returns the shared account reader's source-aged sample only for a genuine open Codex transport.
+    # No parameters. A pending first refresh yields an empty account observation.
+    def current_account_observation(self) -> AccountObservation | None:
+        if self.app_presence.snapshot().state != AppState.OPEN:
+            return None
+        return self._account_usage.request()
 
     # self: Current owner providing structured source evidence and optional send failure.
     def app_presence_status(self) -> dict[str, Any]:

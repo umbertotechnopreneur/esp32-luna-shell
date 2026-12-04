@@ -8,6 +8,7 @@ from typing import Any
 
 MAX_TOOL_LABEL_LENGTH = 192
 MAX_TOOL_ID_LENGTH = 256
+TOOL_DISPLAY_KINDS = ("generic", "terminal", "edit", "drive", "github", "image")
 
 # Exact native IDs and their documented functions namespace are supported. An
 # unrelated server ending in the same name does not inherit a native label.
@@ -124,6 +125,22 @@ _MCP_SERVERS = {
     "node_repl": "JavaScript",
     "dataAnalyticsWidgets": "Data analytics",
 }
+
+# tool_name: Complete native tool identity, never a display label or command argument.
+# command: The invocation was independently classified as a shell call.
+# Returns the bounded display kind shared with native Studio.
+def tool_display_kind(tool_name: str, *, command: bool = False) -> str:
+    if command:
+        return "terminal"
+    if tool_name in ("apply_patch", "functions.apply_patch"):
+        return "edit"
+    if tool_name in ("view_image", "functions.view_image", "image_gen.imagegen", "image_gen__imagegen"):
+        return "image"
+    if tool_name.startswith("mcp__codex_apps__google_drive_") and len(tool_name) > len("mcp__codex_apps__google_drive_"):
+        return "drive"
+    if tool_name.startswith("mcp__codex_apps__github_") and len(tool_name) > len("mcp__codex_apps__github_"):
+        return "github"
+    return "generic"
 
 
 # identity: Validated complete printable-ASCII identity or one parsed component.

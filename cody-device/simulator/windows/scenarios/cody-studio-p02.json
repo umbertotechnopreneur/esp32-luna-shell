@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "p02-options-preferences-default",
-  "title": "P02 Settings menu - page 2 - synthetic controlled sample",
+  "title": "P02 Device & help - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

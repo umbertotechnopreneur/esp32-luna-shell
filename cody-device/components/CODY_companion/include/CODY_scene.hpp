@@ -126,6 +126,10 @@ struct SceneContent {
     esp_err_t (*draw_rows)(const void *state, CODY2D::Surface strip,
                           uint16_t first_row, uint16_t first_column) = nullptr;
     StyledTitle heading{};
+    // Optional stable, non-overlapping horizontal bands. Their union's exact bounding
+    // box is bounds for invalidation. The renderer admits pixels only within each band.
+    const DamageRect *body_bands = nullptr;
+    uint8_t body_band_count = 0;
 };
 
 // content: Prepared screen content with an optional heading.

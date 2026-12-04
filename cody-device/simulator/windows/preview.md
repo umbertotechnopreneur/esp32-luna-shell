@@ -1,3 +1,7 @@
+> **File name** `preview.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\preview.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/preview.md`
+
 [Desktop simulators](README.md) / Preview tools
 
 # Preview tools and CCP
@@ -10,17 +14,17 @@ window does not expose all controls described here.
 Run preview commands from the repository root through the public console:
 
 ```powershell
-.\scripts\device.ps1 simulator -Screen greeting
-.\scripts\device.ps1 simulator -Screen boot-waking -Rotation 180
-.\scripts\device.ps1 simulator -Screen boot-vibeware -AtMs 1500 -OutputPath artifacts/simulator/boot.png
+.\scripts\device.ps1 simulator-preview -Screen greeting
+.\scripts\device.ps1 simulator-preview -Screen boot-waking -Rotation 180
+.\scripts\device.ps1 simulator-preview -Screen boot-vibeware -AtMs 1500 -OutputPath artifacts/simulator/boot.png
 .\scripts\device.ps1 boot-screens
-.\scripts\device.ps1 simulator -Screen question-flow -AtMs 8000 -OutputPath artifacts/simulator/cody-questions.png
+.\scripts\device.ps1 simulator-preview -Screen question-flow -AtMs 8000 -OutputPath artifacts/simulator/cody-questions.png
 ```
 
 ## Legacy device preview
 
-The explicit legacy CCP route (`simulator -Ccp`) opens this device preview.
-The default `simulator` command opens the [live native window](native.md).
+The explicit legacy CCP route (`simulator-preview -Ccp`) opens this device preview.
+For Cody's firmware UI and screenshots, use the [live native window](native.md).
 
 In this legacy preview, the VibeWare floppy plays once, followed by the native
 Muse showcase. **BOOT / Home** returns Home;
@@ -61,8 +65,7 @@ and orientation choices affect this preview session. Menu labels remain on one
 line and are ellipsized when they do not fit their row.
 
 **About** contains **System**, **Memory** and **Firmware**, followed by the
-VibeWare logo and a QR linking to the GitHub repository. A tap on the QR returns
-to VibeWare; there is no Open link action. System identifies its uptime as
+VibeWare logo and a QR linking to the GitHub repository. In this historical Python preview a tap on the QR returns to VibeWare. In the native simulator, a tap reveals the controls and a swipe right returns to VibeWare. System identifies its uptime as
 **Studio uptime**. The current loopback source has no physical CPU/RAM or
 firmware metadata: those sections show unavailable states, without host
 measurements or invented numeric bars.
@@ -195,7 +198,7 @@ palette values. Hardware timing and audio remain physical acceptance gates.
 ## Connect the simulator to CCP
 
 ```powershell
-.\scripts\device.ps1 simulator -Ccp
+.\scripts\device.ps1 simulator-preview -Ccp
 ```
 
 `-Ccp` opens a real UDP endpoint restricted to `127.0.0.1:42117`.
@@ -241,7 +244,7 @@ settings and associations and leaves simulated Wi-Fi unconfigured.
 To resume, select **Toggle simulated Wi-Fi** from the host **Simulated link**
 menu and pair again. The old PC record remains separate.
 
-`-Ccp -ActivityPreview` opens the legacy artwork inspector and its **CCP** panel.
+The legacy artwork inspector includes a **CCP** panel.
 The panel's explicitly synthetic activity, model prices, character and lower
 technical panels are artwork study inputs. They stay separate from the active
 endpoint and physical firmware.
@@ -307,22 +310,7 @@ Back and the status region remain reserved: if a symbol does not fit, the result
 is `BLOCKED_BY_LAYOUT`, without unexpectedly shrinking or moving it.
 The complete contract is in [personality icons](../../../docs/cody/personality-icons.md).
 
-Three studies remain separate for the cloud's appearance:
-
-| Option | Study |
-| --- | --- |
-| `-CloudJellyStudy` | Pearl scanline approach, interactive or PNG/GIF; the face follows the body. |
-| `-CloudMaterialStudy` | Host volume study with static capture. |
-| `-CloudPngMeshStudy` | Texture and triangular mesh; `-MeshOverlay` displays the topology. |
-
-Select one material at a time. PNG is preferable for assessing colors;
-GIF follows a fixed synthetic timeline rather than sensor replay.
-
-```powershell
-.\scripts\device.ps1 simulator -CloudJellyStudy
-.\scripts\device.ps1 simulator -Screen greeting -CloudJellyStudy -AtMs 1500 -OutputPath artifacts/simulator/greeting.png
-.\scripts\device.ps1 simulator -CloudPngMeshStudy -MeshOverlay -OutputPath artifacts/simulator/cloud-mesh.gif
-```
+The retained cloud artwork studies explore a pearl scanline, a volume study and a textured mesh. Their PNG and GIF outputs illustrate materials and synthetic animation. For the current device UI use the [native simulator](README.md#use-the-simulator).
 
 ## Luna and Leg previews
 
@@ -363,7 +351,7 @@ dimmed, off and standby states.
 ## Host audio and inspection ownership
 
 The interactive legacy preview uses a host-only output owner. The public
-`device.ps1 simulator -Ccp` route compiles `cody_fake_audio.dll` on Windows or
+`device.ps1 simulator-preview -Ccp` route compiles `cody_fake_audio.dll` on Windows or
 `cody_fake_audio.so` on Linux. The explicit generator is
 `device.ps1 generate -Generator cody-simulator-audio`. Linux driver build
 directories end in `-linux` to separate their outputs from Windows.
@@ -422,3 +410,7 @@ separate Boot replay uses the native admission and dispatch owner as described
 in the [controlled Studio guide](studio.md#animation-and-audio). Existing personality and touch output are unchanged. Host
 playback is not evidence of the device speaker, codec, timing or acoustics. The
 opt-in bridge still requires a host build and target-platform validation.
+
+> **File name** `preview.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\preview.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/preview.md`

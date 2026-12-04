@@ -19,6 +19,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
+#if defined(CODY_HOST_SIMULATOR) && defined(_WIN32)
+#include "CODY_host_espeak_compat.h"
+#endif
 
 static const char root[] = "/luna-tts/espeak-ng-data";
 
@@ -79,7 +82,11 @@ FILE *luna_espeak_fopen(const char *path, const char *mode)
     void *data = espeak_mem_map(path, &size);
     if (data == NULL) return NULL;
     errno = 0;
+#if defined(CODY_HOST_SIMULATOR) && defined(_WIN32)
+    FILE *stream = cody_host_espeak_open_asset(data, (size_t)size);
+#else
     FILE *stream = fmemopen(data, (size_t)size, "rb");
+#endif
     if (stream == NULL) luna_espeak_fail(errno == 0 ? EIO : errno);
     return stream;
 }

@@ -25,6 +25,8 @@
 #include <iterator>
 #include "CODY2D_controls.hpp"
 #include "CODY_theme_generated.hpp"
+#include "CODY_typography.hpp"
+#include "CODY_ui_navigation.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "esp_err.h"
 
@@ -131,6 +133,8 @@ inline constexpr Bounds kReviewPanel{73, 191, 320, 134};
 inline constexpr uint16_t kReviewPanelRadius = 12;
 inline constexpr uint16_t kQuestionAccent = Theme::accent_question;
 
+enum class LineStyle : uint8_t { Default, Subject, Detail };
+
 struct Line {
     char text[64]{};
     uint16_t top = 0;
@@ -138,6 +142,7 @@ struct Line {
     bool delivery_pulse = false;
     bool pc_heading = false;
     bool chat_waiting = false;
+    LineStyle style = LineStyle::Default;
 };
 
 inline constexpr uint16_t kChatWaitingDotSize = 10;
@@ -165,6 +170,7 @@ inline esp_err_t draw_chat_waiting_dot(const CODY2D::TextLine &text, CODY2D::Sur
 inline uint16_t line_color(const Line &line, uint64_t elapsed_us)
 {
     if (line.pc_heading) { return Theme::events_pc_heading; }
+    if (line.style == LineStyle::Subject) { return Theme::text_bright; }
     if (!line.delivery_pulse) { return line.instant ? Theme::text_subdued : Theme::text_bright; }
     // A 1.6-second breathing cycle stays readable at its darkest point. Quantize
     // to 50 ms so unchanged colors do not request redundant content redraws.
@@ -175,6 +181,37 @@ inline uint16_t line_color(const Line &line, uint64_t elapsed_us)
     const uint16_t green = 20U + 16U * blend / 256U;
     const uint16_t blue = 22U + 9U * blend / 256U;
     return static_cast<uint16_t>((red << 11U) | (green << 5U) | blue);
+}
+
+// line: Canonically wrapped text with its authored style, position and optional waiting dot.
+// text: Retained character span; a firmware frame may own a different copy from the plan.
+// elapsed_us: Pausable scene time for the existing delivery pulse.
+// prepared: Receives the centered native text line after its slot and circular chord admit it.
+// Exception: Preserves glyph and preparation failures and rejects geometry outside the display.
+inline esp_err_t prepare_line(const Line &line, CODY2D::TextSpan text, uint64_t elapsed_us,
+                              CODY2D::TextLine &prepared)
+{
+    const uint16_t marker = line.chat_waiting ? kChatWaitingDotSpace : 0;
+    const uint16_t available = line.top >= 394 ? 268U : 300U;
+    const CODY2D::MonoFont *faces[]{&Typography::system(), &Typography::secondary(), &SceneData::body_font};
+    const size_t first = line.style == LineStyle::Subject ? 0 : line.style == LineStyle::Detail ? 1 : 2;
+    const CODY2D::MonoFont *font = nullptr;
+    uint32_t width = 0;
+    for (size_t i = first; i < std::size(faces); ++i) {
+        font = faces[i];
+        const auto error = CODY2D::measure_text_width(*font, text, width);
+        if (error != ESP_OK) return error;
+        if (width <= available) break;
+    }
+    const int group_width = static_cast<int>(width) + marker;
+    const int horizontal = (group_width + 1) / 2;
+    const int vertical = std::max(std::abs(static_cast<int>(line.top) - 233),
+        std::abs(static_cast<int>(line.top + font->height - 1U) - 233));
+    if (width > available || line.top + font->height > 419 || horizontal * horizontal + vertical * vertical > 233 * 233)
+        return ESP_ERR_INVALID_SIZE;
+    return CODY2D::prepare_text_line(*font, text,
+        {static_cast<int16_t>((466 - group_width) / 2 + marker), static_cast<int16_t>(line.top)},
+        line_color(line, elapsed_us), prepared);
 }
 struct Action {
     ActionId id = ActionId::None;
@@ -379,10 +416,11 @@ inline const char *scene_name(Route route)
 // pitch: Authored line spacing.
 // instant: Status lines excluded from narrative timing and sound.
 // words: Enables bounded word wrapping while retaining the allocated line count.
+// style: Distinguishes a subject or supporting detail independently of its reveal timing.
 // Exception: Returns INVALID_SIZE for text/viewport/capacity overflow.
 inline esp_err_t append_lines(Plan &plan, const char *text, uint16_t &top,
                              size_t capacity, uint16_t pitch = 26,
-                             bool instant = false, bool words = true)
+                             bool instant = false, bool words = true, LineStyle style = LineStyle::Default)
 {
     if (text == nullptr || capacity == 0 || capacity >= sizeof(Line::text)) {
         return ESP_ERR_INVALID_SIZE;
@@ -409,6 +447,7 @@ inline esp_err_t append_lines(Plan &plan, const char *text, uint16_t &top,
         line.text[count] = '\0';
         line.top = top;
         line.instant = instant;
+        line.style = style;
         top += pitch;
         offset += count;
         --remaining_lines;
@@ -493,6 +532,7 @@ inline esp_err_t prepare_text_page(Plan &plan, const char *const *sources, size_
                 line.top = 196U + (line_number % lines_per_page) * 26U;
                 // Review scrolling does not replay narration or typewriter audio.
                 line.instant = true;
+                line.style = index == 0 ? LineStyle::Subject : LineStyle::Detail;
             }
             ++line_number;
             offset += count;
@@ -531,6 +571,7 @@ inline esp_err_t append_list_hint(Plan &plan, const char *message)
     std::memcpy(line.text, message, length + 1U);
     line.top = 394;
     line.instant = true;
+    line.style = LineStyle::Detail;
     return ESP_OK;
 }
 
@@ -573,8 +614,10 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
     // instant: Excludes status text from narrative timing.
     // pitch: Existing logical line spacing.
     // words: Preserves word boundaries where the fixed line budget permits.
-    const auto text = [&](const char *value, bool instant = false, uint16_t pitch = 26, bool words = true) {
-        if (error == ESP_OK) { error = append_lines(plan, value, top, capacity, pitch, instant, words); }
+    // style: Chooses the native text role without changing reveal, scrolling or actions.
+    const auto text = [&](const char *value, bool instant = false, uint16_t pitch = 26, bool words = true,
+                          LineStyle style = LineStyle::Default) {
+        if (error == ESP_OK) { error = append_lines(plan, value, top, capacity, pitch, instant, words, style); }
     };
     char status[64]{};
     if (navigation.stage == EventStage::Notice && context.observation_error == ESP_OK &&
@@ -583,7 +626,8 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
         // One detail projection serves list selection and incoming notifications.
         // Origin remains separate from body, project and optional speech status.
         std::snprintf(plan.title, sizeof(plan.title), "%s", event.kind == Kind::ReplyReady ?
-            "Reply ready" : event.kind == Kind::Question ? "Answer needed" : event.title);
+            "Reply ready" : event.kind == Kind::Question ? "Answer needed" :
+            event.kind == Kind::ApprovalOnPc ? "Approval on PC" : event.title);
         plan.title_color = event.kind == Kind::Question ? kQuestionAccent : Theme::text_bright;
         if (context.ui_error != ESP_OK || event.last_error != ESP_OK) {
             std::snprintf(status, sizeof(status), "Error: 0x%08lX", static_cast<unsigned long>(
@@ -602,9 +646,10 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
         case LUNASHELL::CodexEventSeverity::None: break;
         }
         const char *sources[14]{origin,
-            std::strcmp(event.title, plan.title) != 0 && std::strcmp(event.title, event.body) != 0 ? event.title : "",
+            std::strcmp(event.title, plan.title) != 0 && std::strcmp(event.title, origin) != 0 ? event.title : "",
             std::strcmp(event.body, origin) != 0 && std::strcmp(event.body, event.title) != 0 ? event.body : "",
-            event.context, event.status, status, event.kind == Kind::ApprovalOnPc ? "Continue on your PC" : "",
+            event.context, event.status, status,
+            event.kind == Kind::ApprovalOnPc && event.body[0] == '\0' ? "Continue on your PC" : "",
             severity};
         for (uint8_t index = 0; index < event.failure_count; ++index) sources[8U + index] = event.failed_checks[index];
         error = prepare_text_page(plan, sources, 8U + event.failure_count, navigation.detail_page, capacity);
@@ -621,15 +666,16 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
                 context.ui_error == ESP_OK ? "Mark as read" : "Try again", context.online && !context.dismiss_admitted);
         }
     } else if (plan.route == Route::EventUnavailable) {
-        text("Update unavailable");
+        std::strcpy(plan.title, "Can't load update");
+        plan.title_color = kQuestionAccent;
         std::snprintf(status, sizeof(status), "Error: 0x%08lX", static_cast<unsigned long>(context.observation_error));
         text(status, true);
         add_action(plan, ActionId::Retry, "Try again", true);
     } else if (plan.route == Route::DecisionChoices27) {
         std::strcpy(plan.title, "Choose a reply");
         plan.title_color = kQuestionAccent;
-        text(event.title);
-        text(event.context, true);
+        text(event.title, false, 26, true, LineStyle::Subject);
+        text(event.context, true, 26, true, LineStyle::Detail);
         if (event.choice_count < 2 || event.choice_count > 3) { return ESP_ERR_INVALID_SIZE; }
         plan.page_count = (event.choice_count + 1U) / 2U;
         plan.page_index = navigation.choice_page;
@@ -648,9 +694,8 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
             action.card = action.row = true;
         }
         if (plan.scrollable) {
-            std::snprintf(status, sizeof(status), "Swipe %u/%u",
-                static_cast<unsigned>(plan.page_index + 1U), static_cast<unsigned>(plan.page_count));
-        } else { std::strcpy(status, "Tap to read reply"); }
+            std::strcpy(status, plan.page_index == 0 ? "Swipe up for more" : "Swipe down to go back");
+        } else { std::strcpy(status, "Tap a reply to review"); }
         if (error == ESP_OK) { error = append_list_hint(plan, context.online ? status : "Offline - read replies"); }
     } else if (plan.route == Route::DecisionQueue) {
         std::strcpy(plan.title, "Pending questions");
@@ -703,18 +748,21 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
             std::snprintf(status, sizeof(status), context.online ? "Send error: 0x%08lX" : "Offline: 0x%08lX",
                 static_cast<unsigned long>(context.ui_error));
             text(status, true);
-        } else {
-            if (plan.scrollable) {
-                std::snprintf(status, sizeof(status), "Tap or swipe %u/%u",
-                    static_cast<unsigned>(plan.page_index + 1U), static_cast<unsigned>(plan.page_count));
-            } else { std::strcpy(status, "Review before sending"); }
-            text(context.online ? status : "Offline - not sent", true);
+        } else if (!context.online) {
+            text("Offline - not sent", true);
+        } else if (plan.scrollable) {
+            std::snprintf(status, sizeof(status), "Tap or swipe %u/%u",
+                static_cast<unsigned>(plan.page_index + 1U), static_cast<unsigned>(plan.page_count));
+            text(status, true, 26, true, LineStyle::Detail);
         }
-        add_action(plan, context.ui_error == ESP_OK ? ActionId::Send : ActionId::Retry,
-            context.ui_error == ESP_OK ? "Send reply" : "Try again",
-            context.online && event.state == State::Pending && !context.reply_admitted, Tone::Positive);
-        plan.actions[plan.action_count - 1U].icon = context.ui_error == ESP_OK ?
-            CODY2D::ActionIcon::Arrow : CODY2D::ActionIcon::Retry;
+        // Earlier pages keep Back and paging so every part of the reply is shown before admission.
+        if (error == ESP_OK && plan.page_index + 1U == plan.page_count) {
+            add_action(plan, context.ui_error == ESP_OK ? ActionId::Send : ActionId::Retry,
+                context.ui_error == ESP_OK ? "Send reply" : "Try again",
+                context.online && event.state == State::Pending && !context.reply_admitted, Tone::Positive);
+            plan.actions[plan.action_count - 1U].icon = context.ui_error == ESP_OK ?
+                CODY2D::ActionIcon::Arrow : CODY2D::ActionIcon::Retry;
+        }
     } else if (plan.route == Route::CheckFailures24) {
         if (event.failure_count > 6 || navigation.failure_page > 1) { return ESP_ERR_INVALID_SIZE; }
         plan.page_index = navigation.failure_page;
@@ -730,9 +778,9 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
         text(!context.online ? "Offline - saved details" : event.failure_count > 3 ?
             "Swipe for more" : "Full details in Codex", true);
     } else if (plan.route == Route::DecisionWaiting) {
-        text(event.title);
-        text(!context.online ? "Offline - reply pending" : event.state == State::Received ?
-            "Reply reached your PC" : "Sending your reply");
+        text(event.title, false, 26, true, LineStyle::Subject);
+        if (!context.online) text("Offline - reply pending", true, 26, true, LineStyle::Detail);
+        else if (event.state == State::Received) text("Reply reached your PC", true, 26, true, LineStyle::Detail);
         // Keep the single delivery indicator below the question and transport
         // status. It is read-only and never enters the action or audio budget.
         top = 320;
@@ -746,9 +794,10 @@ inline esp_err_t prepare(const LUNASHELL::CodexEventSnapshot &event,
             text(status, true);
         }
     } else if (plan.route == Route::ReplySent31) {
-        text("Delivered to Codex");
+        std::strcpy(plan.title, "Delivered to Codex");
         const auto *choice = find_choice(event, event.selected_id);
-        if (choice != nullptr) { text(choice->label, true); }
+        if (choice != nullptr) { text(choice->label, true, 26, true, LineStyle::Subject); }
+        text(event.title, true, 26, true, LineStyle::Detail);
         if (context.ui_error != ESP_OK) {
             top = 326;
             std::snprintf(status, sizeof(status), "Done error: 0x%08lX", static_cast<unsigned long>(context.ui_error));
@@ -895,9 +944,12 @@ inline const Action *hit_action(const Plan &plan, bool controls_visible, float x
 // controls_visible: Complete narrative reveal gate shared with all event controls.
 // x: Logical horizontal touch coordinate.
 // y: Logical vertical touch coordinate.
+// Exception: None. Coordinates outside the logical panel are rejected.
 inline bool hit_back(const Plan &plan, bool controls_visible, float x, float y)
 {
-    return plan.back && controls_visible && contains({10, 203, 60, 60}, x, y, 30);
+    return x >= 0.f && x < 466.f && y >= 0.f && y < 466.f &&
+        UI::lateral_navigation_button(UI::NavigationDirection::Previous, plan.back && controls_visible)
+            .contains({static_cast<int16_t>(x), static_cast<int16_t>(y)});
 }
 
 // event: Retained immutable event used to validate semantic choice identity.
@@ -1020,7 +1072,10 @@ inline Effect release(const Plan &plan, Navigation &navigation, bool controls_vi
                       int start_x, int start_y, int end_x, int end_y, const Action *&action)
 {
     action = nullptr;
-    if (!controls_visible) { return Effect::None; }
+    if (!controls_visible ||
+        (plan.route == Route::DecisionConfirm27 && navigation.detail_page != plan.page_index)) {
+        return Effect::None;
+    }
     const int dx = end_x - start_x;
     const int dy = end_y - start_y;
     if (scroll(plan, navigation, controls_visible, dx, dy)) { return Effect::Render; }

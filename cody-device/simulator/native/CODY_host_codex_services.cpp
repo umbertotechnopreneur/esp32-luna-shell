@@ -138,9 +138,9 @@ extern "C" esp_err_t LUNASHELL_codex_link_copy_pairing_code(char *buffer, size_t
 }
 
 // request_id: Explicit event identity, never sent outside the simulation.
-// Exception: Returns unavailable until a host event owner is connected.
+// Exception: Preserves the simulated service's identity, availability and admission errors.
 extern "C" esp_err_t LUNASHELL_codex_event_select(const char *request_id)
-{ return request_id ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+{ return CODY::host_onboarding::select_studio_notice(request_id); }
 
 // request_id: Explicit event identity, never sent outside the simulation.
 // choice_id: Explicit selection, never transmitted to another process.
@@ -162,3 +162,25 @@ extern "C" esp_err_t LUNASHELL_codex_inbox_page(uint8_t offset)
 // Exception: Returns unavailable until a host inbox owner is connected.
 extern "C" esp_err_t LUNASHELL_codex_inbox_dismiss(const char *request_id)
 { return request_id ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG; }
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+extern "C" esp_err_t LUNASHELL_codex_clear_reply_speech(void)
+{
+    return LUNASHELL::snapshot_detail::apply_snapshot_mutation(
+        [](LUNASHELL::DeviceSnapshot &snapshot, void *) {
+            auto &event = snapshot.codex_event;
+            if (event.reply_speech[0] == '\0' && event.reply_segment_count == 0) return;
+            std::memset(event.reply_speech, 0, sizeof(event.reply_speech));
+            event.reply_segment_index = 0;
+            event.reply_segment_count = 0;
+            ++event.revision;
+        }, nullptr, LUNASHELL::snapshot_detail::SnapshotPublicationPolicy::Required);
+}
+
+// The Windows audio driver can finish a segment locally. The host event
+// adapter has no authenticated segmented reply transport to acknowledge it to.
+extern "C" esp_err_t LUNASHELL_codex_reply_speech_completed(const char *request_id, uint16_t)
+{
+    return request_id && strnlen(request_id, 33) == 32 ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_INVALID_ARG;
+}
+#endif

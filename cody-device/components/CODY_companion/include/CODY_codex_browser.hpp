@@ -12,9 +12,11 @@ namespace CODY {
 // Stable catalog identities in the next-v1 namespace, distinct from SceneId.
 enum class CodexBrowserRoute : uint8_t {
     Closed = 0, Hub = 101, Chats = 102, Turns = 103, Calls = 104, ActiveCalls = 105, PendingQuestions = 106,
+    CodyNow = 107,
 };
 enum class CodexBrowserAction : uint8_t {
     None, Chats, ActiveCalls, Events, Statistics, Resume, PreviousPage, NextPage, Chat, Turn, PendingQuestions, CurrentTurn,
+    CodyNow,
 };
 enum class CodexBrowserDestination : uint8_t { None, Statistics, Events, CurrentTurn };
 
@@ -35,7 +37,8 @@ struct CodexBrowserRow {
 };
 
 struct CodexBrowserPage {
-    std::array<CodexBrowserRow, 3> rows{};
+    // The hub has four shortcuts. Queried pages retain their three-row limit.
+    std::array<CodexBrowserRow, 4> rows{};
     std::array<char, 72> note{};
     Domain::SourceId source{};
     Domain::ChatId resume{};
@@ -78,7 +81,7 @@ struct CodexBrowser {
     Domain::StateQueryResult observation{};
     CodexBrowserPage page{};
     CodexBrowserPage draft{};
-    std::array<CodexBrowserLine, 8> lines{};
+    std::array<CodexBrowserLine, 10> lines{};
     CODY2D::TextLine paging_hint{};
     std::array<CODY2D::CapsuleControl, 6> controls{};
     std::array<CodexBrowserControl, 6> actions{};
@@ -114,5 +117,16 @@ CodexBrowserControl codex_browser_control_at(const CodexBrowser &browser, CODY2D
 // control: Matched retired control, checked against the live query before navigation.
 // Exception: Optional selection errors are displayed; a legacy destination is returned to its owner.
 CodexBrowserDestination activate_codex_browser(CodexBrowser &browser, CodexBrowserControl control);
+
+#if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
+// browser: Isolated host presenter; its native query service is never modified.
+// names: Bounded labels reported by the selected PC source.
+// icons: Matching semantic identities selected from observed provider or native tool kind.
+// count: Count of active calls, or -1 if coverage is unavailable.
+// content: Receives the production active-tools layout and raster callback.
+// Returns ESP_ERR_INVALID_ARG for malformed input or the original native layout error.
+esp_err_t prepare_observed_tools(CodexBrowser &browser, const char *const *names, const CODY2D::ActionIcon *icons,
+    int count, SceneContent &content);
+#endif
 
 } // namespace CODY

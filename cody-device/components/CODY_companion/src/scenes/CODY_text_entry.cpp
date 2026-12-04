@@ -1,104 +1,385 @@
 #include "CODY_text_entry.hpp"
-#include "CODY_title_style.hpp"
-#include "CODY_ui_components.hpp"
 #include "CODY_theme_generated.hpp"
+#include "CODY_typography.hpp"
+#include "CODY_ui_navigation.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace CODY {
 namespace {
 
-constexpr int64_t kMultiTapUs = 1000000;
-constexpr uint16_t kInk = Theme::text_default;
-constexpr const char *kLetters[] = {".-_@", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"};
-constexpr const char *kNumbers[] = {"01", "2", "3", "4", "5", "6", "7", "8", "9"};
-constexpr const char *kSymbols[] = {"!\"#$", "%&'(", ")*+,", "-./:", ";<=>", "?@[\\", "]^_`", "{|}~", "@_`"};
+using CODY2D::Rect;
+using CODY2D::TextSpan;
 
-// key: Stable index in the three-column, five-row keypad.
-// Returns a rectangle whose entire hit area fits the circular display.
-CODY2D::Rect key_bounds(uint8_t key)
+enum Key : uint8_t { Page = 13, Back, Case, Numbers, Symbols, Delete, Submit };
+static_assert(Submit + 1 == kTextEntryKeyCount);
+constexpr const char *kLower[] = {"abcdefghijklm", "nopqrstuvwxyz"};
+constexpr const char *kUpper[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ"};
+constexpr const char *kSymbols[] = {"!@#$%&*?-_.+", "()/[]{}<>=,;", "\"':\\^\x60~| "};
+constexpr char kDigits[] = "1234567890";
+constexpr Rect kField{80, 94, 306, 51};
+constexpr uint16_t kFieldTextX = 96;
+constexpr uint16_t kTextWidth = 270;
+// Each band itself fits inside the circular display, including its corners.
+constexpr DamageRect kBodyBands[] = {{80, 60, 386, 145}, {27, 151, 438, 319},
+    {49, 326, 416, 368}, {133, 380, 333, 431}};
+
+// entry: Display-owned mode and page to check before indexing immutable key maps.
+// Exception: None. Unknown modes or pages are rejected by the caller.
+bool valid_page(const TextEntry &entry)
 {
-    if (key >= 12) return {static_cast<uint16_t>(104 + (key - 12) * 88), 340, 82, 43};
-    return {static_cast<uint16_t>(73 + (key % 3) * 110),
-        static_cast<uint16_t>(160 + (key / 3) * 45), 100, 39};
+    switch (entry.mode) {
+    case TextEntryMode::Letters: return entry.page < 2;
+    case TextEntryMode::Numbers: return entry.page == 0;
+    case TextEntryMode::Symbols: return entry.page < 3;
+    }
+    return false;
 }
 
-// entry: Active input mode.
-// key: One of the nine character-group keys.
-// Returns an immutable printable ASCII group.
-const char *group_for(const TextEntry &entry, uint8_t key)
+// entry: Active mode, case and page, changed only by the keyboard owner.
+// Exception: None. Returned character bytes have static lifetime.
+const char *characters(const TextEntry &entry)
 {
-    if (entry.mode == TextEntryMode::Numbers) return kNumbers[key];
-    if (entry.mode == TextEntryMode::Symbols) return kSymbols[key];
-    return kLetters[key];
+    switch (entry.mode) {
+    case TextEntryMode::Letters: return entry.uppercase ? kUpper[entry.page] : kLower[entry.page];
+    case TextEntryMode::Numbers: return kDigits;
+    case TextEntryMode::Symbols: return kSymbols[entry.page];
+    }
+    return "";
 }
 
-// entry: Draft whose pending multi-tap character is now committed.
-void commit_pending(TextEntry &entry)
+// x: Nonnegative logical left edge.
+// y: Nonnegative logical top edge.
+// width: Horizontal extent in pixels.
+// height: Vertical extent in pixels.
+// Exception: None. Callers keep geometry within the panel.
+constexpr Rect box(int x, int y, int width, int height)
 {
-    entry.pending_key = -1;
-    entry.pending_index = 0;
+    return {static_cast<uint16_t>(x), static_cast<uint16_t>(y),
+        static_cast<uint16_t>(width), static_cast<uint16_t>(height)};
 }
 
-// font: Immutable native glyphs retained through frame retirement.
-// Exception: Returns the original font or glyph error without measuring secret text.
-esp_err_t validate_secret_font(const CODY2D::MonoFont &font)
+// A key has exactly one shape for rendering and touch. Absent character cells have no hit area.
+// entry: Current mode and page determine the visible cells.
+// key: Stable character or action index.
+// Exception: None. Inactive cells return empty bounds.
+Rect key_bounds(const TextEntry &entry, uint8_t key)
 {
-    // Probe every allowed byte, independently of the draft. The renderer logs
-    // rejected glyph bytes, so probing only the secret would disclose its content.
+    switch (key) {
+    case Back:    return {49, 326, 72, 42};
+    case Case:    return {127, 326, 70, 42};
+    case Numbers: return {200, 326, 62, 42};
+    case Symbols: return {265, 326, 64, 42};
+    case Delete:  return {335, 326, 81, 42};
+    case Submit:  return {133, 380, 200, 51};
+    case Page:    return entry.mode == TextEntryMode::Numbers ? Rect{} : Rect{355, 255, 77, 47};
+    }
+    if (key >= std::strlen(characters(entry))) return {};
+    if (entry.mode == TextEntryMode::Numbers) {
+        if (key == 9) return {177, 280, 111, 39};
+        return box(60 + 117 * (key % 3), 151 + 43 * (key / 3), 111, 39);
+    }
+    if (entry.mode == TextEntryMode::Letters) {
+        if (key < 5) return box(27 + 83 * key, 151, 79, 47);
+        if (key < 9) return box(51 + 92 * (key - 5), 203, 88, 47);
+        return box(39 + 79 * (key - 9), 255, 75, 47);
+    }
+    if (key < 8) return box(51 + 92 * (key % 4), 151 + 52 * (key / 4), 88, 47);
+    return box(39 + 79 * (key - 8), 255, 75, 47);
+}
+
+// key: Character or action index whose hit shape matches its visual corners.
+// Exception: None.
+uint16_t radius(uint8_t key)
+{
+    return key == Submit ? 20 : 11;
+}
+
+// bounds: Existing Back key slot in the keyboard action row.
+// Exception: None. The compact variant preserves the full key target.
+UI::NavigationButton keyboard_back_button(Rect bounds)
+{
+    return {bounds, UI::NavigationDirection::Previous, true, radius(Back)};
+}
+
+// entry: Active keyboard page.
+// point: Display-oriented touch coordinate.
+// Exception: None. Returns -1 for a gap or hidden key.
+int key_at(const TextEntry &entry, CODY2D::Point point)
+{
+    for (uint8_t key = 0; key < kTextEntryKeyCount; ++key) {
+        const auto bounds = key_bounds(entry, key);
+        if (bounds.width == 0) continue;
+        if (key == Back) {
+            if (keyboard_back_button(bounds).contains(point)) return key;
+            continue;
+        }
+        CODY2D::CapsuleControl control{bounds};
+        control.corner_radius = radius(key);
+        if (CODY2D::capsule_contains(control, point)) return key;
+    }
+    return -1;
+}
+
+// label: NUL-terminated static or frame-owned caption.
+// Exception: None. Returns a borrowed view.
+TextSpan span(const char *label)
+{
+    return {label, static_cast<uint16_t>(std::strlen(label))};
+}
+
+// entry: Active keyboard page.
+// key: Visible character or action index.
+// submit_label: Action text retained for the frame.
+// Exception: None. Delete uses an icon.
+TextSpan key_label(const TextEntry &entry, uint8_t key, const char *submit_label)
+{
+    switch (key) {
+    case Page:
+        if (entry.mode == TextEntryMode::Symbols) {
+            constexpr const char *next[] = {"2/3 >", "3/3 >", "1/3 >"};
+            return span(next[entry.page]);
+        }
+        if (entry.uppercase) return span(entry.page == 0 ? "N-Z >" : "A-M >");
+        return span(entry.page == 0 ? "n-z >" : "a-m >");
+    case Back: return {};
+    case Case: return span(entry.mode == TextEntryMode::Letters && entry.uppercase ? "abc" : "ABC");
+    case Numbers: return span("123");
+    case Symbols: return span("Sym");
+    case Delete: return {};
+    case Submit: return span(submit_label);
+    }
+    const char *character = characters(entry) + key;
+    return *character == ' ' ? span("Space") : TextSpan{character, 1};
+}
+
+// entry: Bounded display-owned draft to edit in place.
+// key: Released, visible key matched against the active page.
+// Exception: A full field returns Full and preserves the draft.
+TextEntryResult activate(TextEntry &entry, uint8_t key)
+{
+    switch (key) {
+    case Page:
+        entry.page = static_cast<uint8_t>((entry.page + 1) % (entry.mode == TextEntryMode::Symbols ? 3 : 2));
+        break;
+    case Back: return TextEntryResult::Cancel;
+    case Case:
+        entry.uppercase = entry.mode == TextEntryMode::Letters && !entry.uppercase;
+        if (entry.mode != TextEntryMode::Letters) entry.page = 0;
+        entry.mode = TextEntryMode::Letters;
+        break;
+    case Numbers:
+        entry.mode = TextEntryMode::Numbers;
+        entry.page = 0;
+        break;
+    case Symbols:
+        entry.mode = TextEntryMode::Symbols;
+        entry.page = 0;
+        break;
+    case Delete:
+        if (entry.length > 0) entry.text[--entry.length] = '\0';
+        break;
+    case Submit: return TextEntryResult::Submit;
+    default:
+        if (entry.length >= entry.limit) return TextEntryResult::Full;
+        entry.text[entry.length++] = characters(entry)[key];
+        entry.text[entry.length] = '\0';
+        break;
+    }
+    return TextEntryResult::Changed;
+}
+
+struct Palette {
+    uint16_t top, bottom, lip, border;
+};
+constexpr Palette kLetter{Theme::keyboard_key_top, Theme::keyboard_key_bottom,
+    Theme::keyboard_key_lip, Theme::keyboard_key_border};
+constexpr Palette kNavigation{Theme::keyboard_nav_top, Theme::keyboard_nav_bottom,
+    Theme::keyboard_nav_lip, Theme::keyboard_nav_border};
+constexpr Palette kPeach{Theme::keyboard_peach_top, Theme::keyboard_peach_bottom,
+    Theme::keyboard_peach_lip, Theme::keyboard_peach_border};
+constexpr Palette kConnect{Theme::keyboard_connect_top, Theme::keyboard_connect_bottom,
+    Theme::keyboard_connect_lip, Theme::keyboard_connect_border};
+
+// key: Visible control whose semantic role selects its colors.
+// Exception: None. The returned palette is immutable.
+const Palette &palette(uint8_t key)
+{
+    if (key == Delete) return kPeach;
+    if (key == Submit) return kConnect;
+    return key >= Page ? kNavigation : kLetter;
+}
+
+// font: Immutable native typeface.
+// text: Borrowed persistent caption.
+// bounds: Available space in display coordinates.
+// color: Native RGB565 foreground.
+// line: Prepared text retained by the caller.
+// Exception: Propagates native text errors and rejects a caption larger than its slot.
+esp_err_t centered_line(const CODY2D::MonoFont &font, TextSpan text, Rect bounds,
+    uint16_t color, CODY2D::TextLine &line)
+{
+    uint32_t width = 0;
+    const auto error = CODY2D::measure_text_width(font, text, width);
+    if (error != ESP_OK) return error;
+    if (width > bounds.width || font.height > bounds.height) return ESP_ERR_INVALID_SIZE;
+    return CODY2D::prepare_text_line(font, text,
+        {static_cast<int16_t>(bounds.x + (bounds.width - width) / 2),
+         static_cast<int16_t>(bounds.y + (bounds.height - font.height) / 2)}, color, line);
+}
+
+// entry: Validated local draft, read only by the display task.
+// view: Retains only full glyphs fitting in the field, plus the caret position.
+// Exception: Propagates font failures after checking printable ASCII independently of the secret.
+esp_err_t prepare_value(const TextEntry &entry, TextEntryView &view)
+{
+    const auto &font = Typography::system();
+    // The low-level font code reports unsupported glyphs. Check the whole allowed
+    // alphabet before asking it to measure any part of a user's password.
     static constexpr char printable[] =
         " !\"#$%&'()*+,-./0123456789:;<=>?@"
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`"
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\x60"
         "abcdefghijklmnopqrstuvwxyz{|}~";
-    static_assert(sizeof(printable) == 96, "Secret font validation covers printable ASCII");
+    static_assert(sizeof(printable) == 96);
     uint32_t width = 0;
-    return CODY2D::measure_text_width(font,
-        {printable, static_cast<uint16_t>(sizeof(printable) - 1U)}, width);
-}
-
-// font: Native glyphs retained by the caller.
-// text: Persistent nonempty ASCII text.
-// bounds: Full logical slot for the caption.
-// line: Receives centered native text.
-// Exception: Preserves measurement and glyph errors; rejects oversized captions.
-esp_err_t centered_line(const CODY2D::MonoFont &font, const char *text,
-    CODY2D::Rect bounds, CODY2D::TextLine &line)
-{
-    const auto length = std::strlen(text);
-    if (length == 0 || length > kTextEntryCapacity || font.height > bounds.height) return ESP_ERR_INVALID_SIZE;
-    CODY2D::TextSpan span{text, static_cast<uint16_t>(length)};
-    uint32_t width = 0;
-    const esp_err_t error = CODY2D::measure_text_width(font, span, width);
+    auto error = CODY2D::measure_text_width(font, span(printable), width);
     if (error != ESP_OK) return error;
-    if (width > bounds.width) return ESP_ERR_INVALID_SIZE;
-    return CODY2D::prepare_text_line(font, span,
-        {static_cast<int16_t>(bounds.x + (bounds.width - width) / 2),
-         static_cast<int16_t>(bounds.y + (bounds.height - font.height) / 2)}, kInk, line);
+    width = 0;
+    uint8_t start = entry.length;
+    while (start > 0) {
+        uint32_t advance = 0;
+        error = CODY2D::measure_text_width(font, {entry.text + start - 1, 1}, advance);
+        if (error != ESP_OK) return error;
+        if (width + advance > kTextWidth) break;
+        width += advance;
+        --start;
+    }
+    view.caret_x = static_cast<uint16_t>(kFieldTextX + width + 2);
+    const auto visible = static_cast<uint16_t>(entry.length - start);
+    if (visible == 0) return ESP_OK;
+    std::memcpy(view.visible_text, entry.text + start, visible);
+    return CODY2D::prepare_text_line(font, {view.visible_text, visible},
+        {kFieldTextX, static_cast<int16_t>(kField.y + (kField.height - font.height) / 2)},
+        Theme::keyboard_ink, view.value);
 }
 
-// state: Retained, immutable view until the frame is retired.
-// strip: Caller-owned native tile.
-// first_row: Tile origin in logical display coordinates.
-// first_column: Tile origin in logical display coordinates.
-// Exception: Returns the first native drawing error.
-esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
+// bounds: Logical rectangle to examine.
+// strip: Borrowed tile geometry.
+// row: Logical y origin of the tile.
+// column: Logical x origin of the tile.
+// Exception: None.
+bool intersects(Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    return bounds.x < column + strip.width && bounds.x + bounds.width > column &&
+        bounds.y < row + strip.height && bounds.y + bounds.height > row;
+}
+
+// area: Logical rectangle to paint.
+// ink: Native RGB565 foreground.
+// strip: Borrowed tile and its byte order.
+// row: Logical y origin of the tile.
+// column: Logical x origin of the tile.
+// Exception: Propagates native fill errors for the intersection.
+esp_err_t clipped_rect(Rect area, uint16_t ink, CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    if (!intersects(area, strip, row, column)) return ESP_OK;
+    const int left = std::max(area.x, column);
+    const int top = std::max(area.y, row);
+    const int right = std::min(area.x + area.width, column + strip.width);
+    const int bottom = std::min(area.y + area.height, row + strip.height);
+    return CODY2D::fill_rect(strip, box(left - column, top - row, right - left, bottom - top), ink);
+}
+
+// Native backspace outline with a cross inside, scaled to a 29x19 glyph.
+// strip: Borrowed tile and its byte order.
+// row: Logical y origin of the tile.
+// column: Logical x origin of the tile.
+// Exception: Preserves the first native drawing error.
+esp_err_t draw_delete(CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    constexpr int left = 361, top = 335, width = 29, height = 19;
+    for (int y = std::max<int>(top, row); y < std::min<int>(top + height, row + strip.height); ++y) {
+        const int dy = std::abs(y - (top + height / 2));
+        const int inset = dy;
+        const bool edge = dy >= 8;
+        auto error = clipped_rect(box(left + inset, y, edge ? width - inset : 3, 1),
+            Theme::keyboard_ink, strip, row, column);
+        if (error != ESP_OK) return error;
+        if (edge) continue;
+        error = clipped_rect(box(left + width - 2, y, 2, 1), Theme::keyboard_ink, strip, row, column);
+        if (error != ESP_OK) return error;
+        if (dy <= 4) {
+            error = clipped_rect(box(left + 17 - dy, y, 2, 1), Theme::keyboard_ink, strip, row, column);
+            if (error == ESP_OK) error = clipped_rect(box(left + 17 + dy, y, 2, 1),
+                Theme::keyboard_ink, strip, row, column);
+            if (error != ESP_OK) return error;
+        }
+    }
+    return ESP_OK;
+}
+
+// view: Prepared page geometry and captions, valid until frame retirement.
+// key: Index of the keycap to draw.
+// strip: Borrowed tile and its byte order.
+// row: Logical y origin of the tile.
+// column: Logical x origin of the tile.
+// Exception: Preserves native capsule or icon drawing errors.
+esp_err_t draw_key(const TextEntryView &view, uint8_t key, CODY2D::Surface strip,
+    uint16_t row, uint16_t column)
+{
+    auto bounds = view.key_bounds[key];
+    if (bounds.width == 0 || !intersects(bounds, strip, row, column)) return ESP_OK;
+    if (key == Back) {
+        return UI::draw_navigation_button(keyboard_back_button(bounds), strip, row, column, 255,
+            Theme::surface_canvas);
+    }
+    const bool active = key == view.active_mode_key;
+    const auto &colors = active ? kLetter : palette(key);
+    CODY2D::CapsuleControl control{bounds};
+    control.corner_radius = radius(key);
+    control.top_color = control.bottom_color = control.border_color = colors.lip;
+    auto error = CODY2D::draw_capsule_rows(control, strip, row, column);
+    if (error != ESP_OK) return error;
+    control.bounds.height -= 4;
+    control.top_color = colors.top;
+    control.bottom_color = colors.bottom;
+    control.border_color = active ? Theme::keyboard_key_lip : colors.border;
+    control.caption = view.captions[key];
+    error = CODY2D::draw_capsule_rows(control, strip, row, column);
+    if (error == ESP_OK && key == Delete) error = draw_delete(strip, row, column);
+    return error;
+}
+
+// state: Immutable TextEntryView borrowed from the display owner.
+// strip: Borrowed tile and its byte order.
+// row: Logical y origin of the tile.
+// column: Logical x origin of the tile.
+// Exception: Rejects missing state and propagates native drawing errors.
+esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t row, uint16_t column)
 {
     const auto *view = static_cast<const TextEntryView *>(state);
     if (view == nullptr || !view->valid) return ESP_ERR_INVALID_STATE;
-    esp_err_t error = ESP_OK;
-    if (view->subtitle.valid)
-        error = draw_styled_subtitle_line(view->subtitle, strip, first_row, first_column, view->subtitle.text.length);
-    if (error == ESP_OK) error = CODY2D::draw_capsule_rows(view->field, strip, first_row, first_column);
-    for (const auto &key : view->keys) {
-        if (error != ESP_OK) break;
-        error = UI::draw_text_action(key, strip, first_row, first_column);
+    auto error = CODY2D::draw_text_rows(view->title, view->title.text.length, strip, row, column);
+    if (error == ESP_OK && intersects(kField, strip, row, column)) {
+        CODY2D::CapsuleControl field{kField};
+        field.top_color = field.bottom_color = Theme::keyboard_field;
+        field.border_color = Theme::keyboard_field_border;
+        field.corner_radius = 13;
+        field.caption = view->value;
+        error = CODY2D::draw_capsule_rows(field, strip, row, column);
+        if (error == ESP_OK) error = clipped_rect({view->caret_x, 106, 2, 27}, Theme::keyboard_ink, strip, row, column);
     }
+    for (uint8_t key = 0; error == ESP_OK && key < kTextEntryKeyCount; ++key)
+        error = draw_key(*view, key, strip, row, column);
     return error;
 }
 
 } // namespace
 
-// entry: Caller-owned draft, including any secret that must be erased.
+// entry: Retired draft whose entire backing storage must be erased.
+// Exception: None.
 void clear_text_entry(TextEntry &entry)
 {
     volatile char *bytes = entry.text;
@@ -106,22 +387,20 @@ void clear_text_entry(TextEntry &entry)
     entry = {};
 }
 
-// entry: Caller-owned draft, cleared before reuse.
-// limit: Maximum ASCII bytes, from one to the bounded capacity.
-// secret: Whether to mask the field and expose Show/Hide.
-// Exception: Rejects a limit outside the supported range.
-esp_err_t begin_text_entry(TextEntry &entry, uint8_t limit, bool secret)
+// entry: Caller-owned draft erased before reuse.
+// limit: Maximum admitted printable bytes.
+// Exception: Rejects limits outside the supported 1 to 64 range.
+esp_err_t begin_text_entry(TextEntry &entry, uint8_t limit)
 {
     if (limit == 0 || limit > kTextEntryCapacity) return ESP_ERR_INVALID_ARG;
     clear_text_entry(entry);
     entry.limit = limit;
-    entry.secret = secret;
     return ESP_OK;
 }
 
-// entry: Active draft, modified only after the entire input has been validated.
-// text: NUL-terminated printable ASCII input, no longer than the configured limit.
-// Exception: Rejects non-printable, oversized or invalid input.
+// entry: Active draft replaced only after validation.
+// text: NUL-terminated printable ASCII, optionally aliasing the draft.
+// Exception: Rejects malformed input or text longer than the configured limit.
 esp_err_t set_text_entry_text(TextEntry &entry, const char *text)
 {
     if (text == nullptr || entry.limit == 0 || entry.limit > kTextEntryCapacity) return ESP_ERR_INVALID_ARG;
@@ -132,128 +411,51 @@ esp_err_t set_text_entry_text(TextEntry &entry, const char *text)
         ++length;
     }
     if (length > entry.limit) return ESP_ERR_INVALID_SIZE;
-    // memmove also supports a caller passing the draft's own buffer.
     std::memmove(entry.text, text, length);
     volatile char *remaining = entry.text + length;
     for (size_t i = length; i < sizeof(entry.text); ++i) *remaining++ = 0;
     entry.length = static_cast<uint8_t>(length);
-    commit_pending(entry);
     return ESP_OK;
 }
 
-// point: Oriented touch coordinate in the same space as the drawn keys.
-// Returns the matching key index, or -1.
-int text_entry_key_at(CODY2D::Point point)
-{
-    for (uint8_t i = 0; i < 15; ++i) {
-        CODY2D::CapsuleControl control{key_bounds(i)};
-        control.corner_radius = 12;
-        if (CODY2D::capsule_contains(control, point)) return i;
-    }
-    return -1;
-}
-
-// touch: Caller-owned contact state, discarded when the screen is hidden.
-// entry: Active draft for released-key activation.
-// point: Acquired coordinate in the current logical display orientation.
-// pressed: Current contact state.
-// pressed_edge: Whether this is the first pressed sample.
-// rotation: Current display-owner orientation.
-// now_us: Monotonic release timestamp.
-// result: Receives the resulting edit or explicit submit.
-// consumed: True for every sample belonging to a keypad gesture.
-// Exception: Preserves the key handler's input or clock error.
+// touch: Caller-owned tracking for the current contact.
+// entry: Active local draft.
+// point: Logical coordinate, valid only while pressed.
+// pressed: Hardware contact state.
+// pressed_edge: First sample of a new contact.
+// rotation: Current logical screen rotation.
+// result: Edit, cancellation or submission admitted on release.
+// consumed: True for an input gesture that started on a key.
+// Exception: Rejects an inactive or invalid draft.
 esp_err_t handle_text_entry_touch(TextEntryTouch &touch, TextEntry &entry, CODY2D::Point point,
-    bool pressed, bool pressed_edge, uint16_t rotation, int64_t now_us,
-    TextEntryResult &result, bool &consumed)
+    bool pressed, bool pressed_edge, uint16_t rotation, TextEntryResult &result, bool &consumed)
 {
     result = TextEntryResult::None;
     consumed = false;
+    if (entry.limit == 0 || entry.limit > kTextEntryCapacity || entry.length > entry.limit || !valid_page(entry))
+        return ESP_ERR_INVALID_STATE;
     if (pressed_edge) {
         touch = {};
-        const int key = text_entry_key_at(point);
+        const int key = key_at(entry, point);
         if (!pressed || key < 0) return ESP_OK;
-        touch.start = point;
-        touch.last = point;
-        touch.key = static_cast<int8_t>(key);
-        touch.rotation = rotation;
-        touch.active = true;
+        touch = {point, static_cast<int8_t>(key), rotation, true, false};
     }
     if (!touch.active) return ESP_OK;
     consumed = true;
-    if (touch.rotation != rotation) { touch = {}; return ESP_OK; }
+    if (rotation != touch.rotation) { touch = {}; return ESP_OK; }
     if (pressed) {
-        touch.last = point;
-        const int dx = point.x - touch.start.x;
-        const int dy = point.y - touch.start.y;
-        if (dx * dx + dy * dy > 12 * 12 || text_entry_key_at(point) != touch.key) touch.moved = true;
-        return ESP_OK;
-    }
-    const int key = touch.key;
-    const bool admitted = !touch.moved && text_entry_key_at(touch.last) == key;
-    touch = {};
-    return admitted ? activate_text_entry_key(entry, static_cast<uint8_t>(key), now_us, result) : ESP_OK;
-}
-
-// entry: Active bounded text draft.
-// key: Released key index, from zero through fourteen.
-// now_us: Monotonic touch-release timestamp.
-// result: Receives the visible change or explicit submission.
-// Exception: Rejects invalid draft, index or nonmonotonic timestamp.
-esp_err_t activate_text_entry_key(TextEntry &entry, uint8_t key, int64_t now_us, TextEntryResult &result)
-{
-    result = TextEntryResult::None;
-    if (key >= 15 || entry.limit == 0 || entry.limit > kTextEntryCapacity ||
-        entry.length > entry.limit || now_us < 0 || now_us < entry.last_tap_us) return ESP_ERR_INVALID_ARG;
-    if (key == 13 && !entry.secret) return ESP_OK;
-    if (key < 9) {
-        const char *group = group_for(entry, key);
-        const auto count = std::strlen(group);
-        const bool cycle = count > 1 && entry.pending_key == static_cast<int8_t>(key) && entry.length > 0 &&
-            now_us - entry.last_tap_us <= kMultiTapUs;
-        if (!cycle && entry.length == entry.limit) {
-            commit_pending(entry);
-            return ESP_OK;
-        }
-        entry.pending_index = cycle ? static_cast<uint8_t>((entry.pending_index + 1) % count) : 0;
-        char character = group[entry.pending_index];
-        if (entry.uppercase && character >= 'a' && character <= 'z') character -= 'a' - 'A';
-        if (!cycle) ++entry.length;
-        entry.text[entry.length - 1] = character;
-        entry.text[entry.length] = '\0';
-        if (count > 1) entry.pending_key = static_cast<int8_t>(key);
-        else commit_pending(entry);
+        const int dx = point.x - touch.start.x, dy = point.y - touch.start.y;
+        if (dx * dx + dy * dy > 12 * 12 || key_at(entry, point) != touch.key) touch.moved = true;
     } else {
-        commit_pending(entry);
-        switch (key) {
-        case 9:
-            if (entry.mode == TextEntryMode::Letters) entry.uppercase = !entry.uppercase;
-            else entry.mode = entry.mode == TextEntryMode::Numbers ? TextEntryMode::Symbols : TextEntryMode::Numbers;
-            break;
-        case 10:
-            if (entry.length < entry.limit) { entry.text[entry.length++] = ' '; entry.text[entry.length] = '\0'; }
-            break;
-        case 11:
-            if (entry.length > 0) entry.text[--entry.length] = '\0';
-            break;
-        case 12:
-            entry.mode = entry.mode == TextEntryMode::Letters ? TextEntryMode::Numbers : TextEntryMode::Letters;
-            break;
-        case 13:
-            if (entry.secret) entry.reveal = !entry.reveal;
-            break;
-        case 14:
-            result = TextEntryResult::Submit;
-            break;
-        default: break;
-        }
+        // Hardware only supplies coordinates while pressed.
+        if (!touch.moved) result = activate(entry, static_cast<uint8_t>(touch.key));
+        touch = {};
     }
-    entry.last_tap_us = now_us;
-    if (result == TextEntryResult::None) result = TextEntryResult::Changed;
     return ESP_OK;
 }
 
-// view: Retired view, including any temporarily revealed text.
+// view: Retired frame whose visible field storage must be erased.
+// Exception: None.
 void clear_text_entry_view(TextEntryView &view)
 {
     volatile char *bytes = view.visible_text;
@@ -261,97 +463,45 @@ void clear_text_entry_view(TextEntryView &view)
     view = {};
 }
 
-// entry: Active bounded draft, copied only into the retained field presentation.
-// title: Caller-owned ASCII heading retained through frame retirement.
-// placeholder: Optional caller-owned hint retained through frame retirement.
-// font: Caller-owned native font for all captions.
-// view: Persistent frame storage; previous frame must have retired.
-// content: Receives the renderer and its display damage envelope.
-// submit_label: Caller-owned caption for the submission key.
-// subtitle: Optional caller-owned instruction retained through frame retirement.
-// Exception: Returns original native layout errors or invalid state.
-esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, const char *placeholder,
-    const CODY2D::MonoFont &font, TextEntryView &view, SceneContent &content, const char *submit_label,
-    const char *subtitle)
+// entry: Active local draft, not retained by the renderer.
+// title: Caption retained through frame retirement.
+// submit_label: Submission caption retained through frame retirement.
+// view: Caller-owned storage for prepared geometry and the visible tail.
+// content: Receives the native draw callback and circle-safe bands.
+// Exception: Rejects malformed text and propagates the original font or layout error.
+esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, const char *submit_label,
+    TextEntryView &view, SceneContent &content)
 {
     content = {};
-    if (title == nullptr || entry.limit == 0 || entry.limit > kTextEntryCapacity || entry.length > entry.limit)
-        return ESP_ERR_INVALID_ARG;
-    for (uint8_t i = 0; i < entry.length; ++i) {
-        const auto byte = static_cast<unsigned char>(entry.text[i]);
-        if (byte < 32 || byte > 126) return ESP_ERR_INVALID_ARG;
-    }
-    if (entry.text[entry.length] != '\0') return ESP_ERR_INVALID_ARG;
-    const uint32_t revision = view.revision + 1;
-    clear_text_entry_view(view);
-    // A revealed secret may be measured/drawn only after every possible byte has
-    // been checked independently, including the font's per-glyph metrics.
-    esp_err_t error = entry.secret && entry.reveal && entry.length != 0 ? validate_secret_font(font) : ESP_OK;
-    StyledTitle heading{};
-    const size_t title_length = std::strlen(title);
-    if (error == ESP_OK && (title_length == 0 || title_length > kTextEntryCapacity)) error = ESP_ERR_INVALID_SIZE;
-    if (error == ESP_OK) error = prepare_styled_title({title, static_cast<uint16_t>(title_length)},
-        {104, 73, 258, 25}, heading, 3, true);
-    if (error == ESP_OK && subtitle != nullptr && subtitle[0] != '\0')
-        error = centered_line(font, subtitle, {83, 98, 300, 25}, view.subtitle);
-    view.field.bounds = {95, 125, 276, 31};
-    view.field.top_color = Theme::text_entry_field_top;
-    view.field.bottom_color = Theme::surface_pairing;
-    view.field.border_color = Theme::controls_content_primary_border;
-    view.field.corner_radius = 14;
+    if (title == nullptr || submit_label == nullptr || entry.limit == 0 || entry.limit > kTextEntryCapacity ||
+        entry.length > entry.limit || entry.text[entry.length] != '\0' || !valid_page(entry)) return ESP_ERR_INVALID_ARG;
     for (uint8_t i = 0; i < entry.length; ++i)
-        view.visible_text[i] = entry.secret && !entry.reveal ? '*' : entry.text[i];
-    const char *field_text = entry.length ? view.visible_text : (placeholder != nullptr ? placeholder : "");
-    // Show the tail of long input while keeping complete glyphs inside the field.
-    uint32_t width = 0;
-    while (error == ESP_OK) {
-        error = CODY2D::measure_text_width(font, {field_text, static_cast<uint16_t>(std::strlen(field_text))}, width);
-        if (error != ESP_OK || width <= 250 || *field_text == '\0') break;
-        ++field_text;
-    }
-    if (error == ESP_OK && *field_text != '\0') error = centered_line(font, field_text, view.field.bounds, view.field.caption);
-    for (uint8_t i = 0; error == ESP_OK && i < 15; ++i) {
-        const char *label = i < 9 ? group_for(entry, i) :
-            i == 9 ? (entry.mode == TextEntryMode::Letters ? "Shift" :
-                entry.mode == TextEntryMode::Numbers ? "#+=" : "123") :
-            i == 10 ? "Space" : i == 11 ? "Del" : i == 12 ?
-            (entry.mode == TextEntryMode::Letters ? "123" : "ABC") : i == 13 ?
-            (entry.secret ? (entry.reveal ? "Hide" : "Show") : " ") : submit_label;
-        if (label == nullptr || std::strlen(label) >= view.labels[i].size()) {
-            clear_text_entry_view(view);
-            return ESP_ERR_INVALID_SIZE;
-        }
-        auto &label_storage = view.labels[i];
-        std::strncpy(label_storage.data(), label, label_storage.size() - 1);
-        if (entry.mode == TextEntryMode::Letters && entry.uppercase && i < 9) {
-            for (char &c : label_storage) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-        }
-        auto &control = view.keys[i];
-        control.bounds = key_bounds(i);
-        control.corner_radius = 12;
-        control.top_color = i == 14 ? Theme::controls_content_primary_top : Theme::controls_content_secondary_top;
-        control.bottom_color = i == 14 ? Theme::controls_content_primary_bottom : Theme::controls_content_secondary_bottom;
-        control.border_color = i == 14 ? Theme::controls_content_primary_border : Theme::controls_content_secondary_border;
-        if (i == 9 && entry.mode == TextEntryMode::Letters && entry.uppercase) {
-            control.top_color = Theme::controls_content_primary_top;
-            control.bottom_color = Theme::controls_content_primary_bottom;
-            control.border_color = Theme::controls_content_primary_border;
-        }
-        control.enabled = i != 13 || entry.secret;
-        error = centered_line(font, label_storage.data(), control.bounds, control.caption);
-        if (error == ESP_OK && !control.enabled) control.caption.color = Theme::text_muted;
-        if (error == ESP_OK && i == 9 && entry.mode == TextEntryMode::Letters && entry.uppercase)
-            control.caption.color = Theme::secondary_bright;
+        if (entry.text[i] < ' ' || entry.text[i] > '~') return ESP_ERR_INVALID_ARG;
+    const auto revision = view.revision + 1;
+    clear_text_entry_view(view);
+    if (entry.mode == TextEntryMode::Numbers) view.active_mode_key = Numbers;
+    else if (entry.mode == TextEntryMode::Symbols) view.active_mode_key = Symbols;
+    else if (entry.uppercase) view.active_mode_key = Case;
+    auto error = centered_line(Typography::system(), span(title), {82, 60, 302, 32}, Theme::text_default, view.title);
+    if (error == ESP_OK) error = prepare_value(entry, view);
+    for (uint8_t key = 0; error == ESP_OK && key < kTextEntryKeyCount; ++key) {
+        auto bounds = key_bounds(entry, key);
+        view.key_bounds[key] = bounds;
+        if (bounds.width == 0 || key == Back || key == Delete) continue;
+        bounds.height -= 4;
+        const auto label = key_label(entry, key, submit_label);
+        const auto &font = key == Page ? Typography::secondary() : Typography::system();
+        error = centered_line(font, label, bounds, Theme::keyboard_ink, view.captions[key]);
     }
     if (error != ESP_OK) { clear_text_entry_view(view); return error; }
     view.revision = revision;
     view.valid = true;
-    content = {};
-    content.bounds = {73, 73, 393, 383};
+    content.bounds = {27, 60, 438, 431};
+    content.body_bands = kBodyBands;
+    content.body_band_count = sizeof(kBodyBands) / sizeof(kBodyBands[0]);
     content.state = &view;
     content.revision = revision;
     content.draw_rows = draw_rows;
-    content.heading = heading;
     return ESP_OK;
 }
 

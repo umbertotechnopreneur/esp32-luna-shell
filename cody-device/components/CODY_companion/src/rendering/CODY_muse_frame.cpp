@@ -116,7 +116,7 @@ void apply_emotion(MuseVisualStyle &style)
 // frame: Newly copied indexed avatar and its original state-dependent palettes.
 // theme_id: Stable character theme identity; Classic and unknown IDs preserve every pixel.
 // Exception: None; state glows, symbols, eyeshine and geometry are left intact.
-void apply_character_theme(PixelAvatarFrame &frame, uint8_t theme_id)
+void apply_muse_character_theme(PixelAvatarFrame &frame, uint8_t theme_id)
 {
     if (theme_id == 0 || theme_id >= kMuseCharacterThemes.size()) return;
     const auto &theme = muse_character_theme(theme_id);
@@ -142,8 +142,6 @@ void apply_character_theme(PixelAvatarFrame &frame, uint8_t theme_id)
     apply(MUSE_PX_BLUSH_DARK, theme.accent_rgb);
     apply(MUSE_PX_HEART, theme.accent_rgb);
 }
-
-}  // namespace
 
 // frame: Caller-owned output, independent of the display transfer buffer.
 // input: Pose, active/pose/reaction clocks, and optional audio energy.
@@ -221,7 +219,7 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
     };
     muse_pixel_render(&pose);
     muse_pixel_copy_frame(frame.cells.data(), frame.palette.data(), frame.dim_palette.data());
-    apply_character_theme(frame, input.style.character_theme);
+    apply_muse_character_theme(frame, input.style.character_theme);
     return PixelAvatarComposeStatus::Ok;
 }
 

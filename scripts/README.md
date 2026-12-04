@@ -1,3 +1,7 @@
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\scripts\README.md`<br>
+> **Path relative to the repository root** `scripts/README.md`
+
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
 
 # Development console
@@ -59,8 +63,7 @@ lists the exact names.
 .\scripts\device.ps1 build -BuildMode Release -Jobs 8
 .\scripts\device.ps1 flash -Port COM10 -BuildMode Release -Jobs 8
 .\scripts\device.ps1 simulator
-.\scripts\device.ps1 simulator -Screen boot-waking -Rotation 180
-.\scripts\device.ps1 simulator -Ccp
+.\scripts\device.ps1 simulator -StudioCase P04 -StudioCapture
 .\scripts\device.ps1 check -Check cody-native
 .\scripts\device.ps1 generate -Generator cody-rig
 .\scripts\device.ps1 size -SizeOutputFormat json2
@@ -162,7 +165,9 @@ the failed result before offering another operation.
 
 ## Simulator and CCP
 
-`simulator -Ccp` opens Cody Studio with its CCP panel and loopback CCP1 endpoint
+Use `simulator` to interact with the native firmware UI. Press F12 to capture a live frame. Use `simulator -StudioCase P04 -StudioCapture` for a controlled native capture of Display settings. [Native runtime preparation and controls](../cody-device/simulator/windows/README.md#use-the-simulator)
+
+The separate `simulator-preview -Ccp` command opens the legacy desktop inspector with its CCP panel and loopback CCP1 endpoint
 at `127.0.0.1:42117`. Discovery includes it only through explicit
 `include_simulator:true`; the default targets physical devices. Host network,
 pairing and activity remain labelled `SIMULATED` and do not reproduce every
@@ -258,8 +263,9 @@ execution host. [Remote integration](../docs/cody/runtime.md#remote-connections)
 
 ## PDF authoring
 
-The documentation index links published PDF artifacts; authoring operations
-remain explicit generators through this console:
+For a current screen atlas, capture the supported cases in native Studio and export the captured frames. Missing entries keep their reason in the export. [Native atlas export](../cody-device/simulator/windows/studio.md#generate-and-export-an-atlas)
+
+The older editorial documents have their own authoring command.
 
 ```powershell
 .\scripts\device.ps1 generate -Generator cody-current-docs -PythonExecutable '<installed-python>' -ToolArguments @('--pdftoppm', '<installed-pdftoppm>')
@@ -272,12 +278,7 @@ atlas directory and renders pages with the selected existing Poppler executable.
 Review images stay temporarily under `artifacts/docs/current/`; remove them after
 handoff. The current generator authors the maintained set directly.
 
-For an illustrated offline review of Cody navigation, run
-`./scripts/device.ps1 generate -Generator cody-navigation-review` with Pillow,
-ReportLab and pypdf available to the selected Python. It uses the Studio
-renderer and writes a review PDF under `artifacts/docs/navigation-review/`.
-The source route references, corrections and security records come from the
-maintained atlas.
+The historical `cody-navigation-review` generator combines Python-drawn dashboard and setup illustrations with native question presenters. Its output under `artifacts/docs/navigation-review/` preserves the editorial route references. Use Studio's native atlas for current visual comparisons.
 
 Maintain the current behavior in the PDF body and keep code history in Git.
 When needed, the final register preserves the dates, page and screen IDs, and
@@ -303,8 +304,7 @@ integration or firmware support.
 
 `-PythonExecutable` chooses host Python; `-PythonExe` chooses ESP-IDF Python.
 Host discovery prefers `artifacts/python/simulator/Scripts/python.exe`, then
-PATH. Cody tools require Pillow and PyYAML; opening a preview does not install
-them. `package-simulator` explicitly prepares/packages Luna; Cody runs from source.
+PATH. Cody's host tools require Pillow and PyYAML. Interactive windows also require Tk and Pillow ImageTk. [Native prerequisites on Windows and Linux](../cody-device/simulator/windows/README.md#host-requirements) `package-simulator` explicitly prepares/packages Luna; Cody runs from source.
 
 | Path | Responsibility |
 | --- | --- |
@@ -346,3 +346,7 @@ and `artifacts/reports/size.<format>`.
 ---
 
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\scripts\README.md`<br>
+> **Path relative to the repository root** `scripts/README.md`

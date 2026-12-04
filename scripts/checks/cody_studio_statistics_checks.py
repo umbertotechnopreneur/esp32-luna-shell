@@ -77,6 +77,7 @@ class StatisticsContractTests(unittest.TestCase):
         scalars = (("today", "daily_valid_mask", (True, -1, 256)),
                    ("today", "source_age_ms", (False, -1, 60001)),
                    ("credits", "credit_milliunits", (True, -1, 1 << 63)),
+                   ("credits", "credit_reference_milliunits", (True, -1, 1 << 63)),
                    ("context", "context_used_tokens", (True, -1, 1 << 32)),
                    ("context", "context_capacity_tokens", (False, 0, 1 << 32)))
         for name, field, proposals in scalars:
@@ -269,6 +270,23 @@ def run_worker(directory):
                 raise AssertionError(f"Semantic {name} edit captured a different target, scenario or renderer")
         if before.metadata["pixel_sha256"] == after.metadata["pixel_sha256"]:
             raise AssertionError(f"The real {name} renderer ignored its changed visible observation")
+        if name == "credits":
+            gauge = (141, 220, 324, 235)
+            with_reference = deepcopy(original)
+            runner.prepare(with_reference)
+            lights = runner.image.crop(gauge).tobytes()
+            large_balance = deepcopy(with_reference)
+            statistics = large_balance["services"]["statistics"]
+            statistics["credit_milliunits"] *= 100
+            statistics["credit_reference_milliunits"] *= 100
+            runner.prepare(large_balance)
+            if runner.image.crop(gauge).tobytes() != lights:
+                raise AssertionError("A large balance using the compact text fallback changed the credit lights")
+            with_reference["services"]["statistics"]["credit_reference_milliunits"] = 0
+            runner.prepare(with_reference)
+            if runner.image.crop(gauge).tobytes() == lights:
+                raise AssertionError("Credit lights stayed visible without a same-balance reference")
+            runner.capture()
         control = CONTROLS[index % len(CONTROLS)]
         runner.prepare(default_scenario(control))
         if runner.capture().metadata["pixel_sha256"] != controls[control]:

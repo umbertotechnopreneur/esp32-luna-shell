@@ -41,7 +41,7 @@ from cody_ccp_panel import CcpPanel, presentation
 from cody_ccp_event_view import EventView, paint_actions
 from cody_native_event_presentation import wrapped
 from cody_scene import ScenePainter
-from cody_native import NativeRig
+from cody_native import NativeCompanionPanel, NativeRig
 from scripts.common.cody_rig_contract import load_contract
 from PIL import Image
 
@@ -255,9 +255,9 @@ class SimulatorProtocolTests(unittest.TestCase):
     # self: Isolated synthetic hooks, authenticated packets and the actual native panel renderer.
     # Raises AssertionError for event loss, hidden counters, wrong compaction color or invented refresh.
     def test_hook_lifecycle_reaches_authenticated_native_panels(self):
-        from cody_simulator import CodyRenderer
         from cody_semantic_palette import device_rgb565
         from scripts.common.cody_rig_contract import contour_defaults
+        from scripts.common.cody_scene_contract import load_generated_scene_fonts
         owner = protocol.ActivityStore()
         source = Mock()
         owner._usage = source
@@ -276,8 +276,11 @@ class SimulatorProtocolTests(unittest.TestCase):
 
         observe("UserPromptSubmit", model="gpt-6-astra")
         self.exchange_presence(activity_owner=owner)
-        renderer = CodyRenderer()
-        native = renderer.require_native()
+        rig, palette = load_contract(ROOT)
+        native = NativeRig(ROOT, rig)
+        background = int(palette["entries"][rig["style"]["background"]]["rgb565"], 16)
+        font, _, _ = load_generated_scene_fonts(ROOT / "cody-device/assets/cody/scenes/generated")
+        body_font = font["body_font"]
         panel = CcpPanel.__new__(CcpPanel)
         output = ROOT / "artifacts/checks/cody-ccp-simulator"
         output.mkdir(parents=True, exist_ok=True)
@@ -285,22 +288,23 @@ class SimulatorProtocolTests(unittest.TestCase):
         # name: Fixed artifact caption identifying this synthetic event boundary.
         # compacting: Expected actual native heading color, independent of the working phase.
         # elapsed_us: Existing panel clock selecting its normal or token-detail page.
+        # page: Native panel showing either activity or the independent counters.
         # Raises AssertionError for a missing native title or incorrect orange priority.
-        def capture(name, compacting=False, elapsed_us=1000000):
+        def capture(name, compacting=False, elapsed_us=1000000, page=NativeCompanionPanel.MODEL_CONTEXT):
             snapshot = self.link.snapshot()
             observation = panel.panel_observation(snapshot)
-            scene = native.evaluate(renderer.rig["boot_channels"]["ready"],
-                native.companion_panel_transform(), {**contour_defaults(renderer.rig), "phase": 0.0})
-            native.prepare_companion_observation(scene, 2, observation, elapsed_us)
-            image = renderer.draw_scene(scene, debug=False, navigation_visible=False).convert("RGB")
+            scene = native.evaluate(rig["boot_channels"]["ready"],
+                native.companion_panel_transform(), {**contour_defaults(rig), "phase": 0.0})
+            native.prepare_companion_observation(scene, page.value, observation, elapsed_us)
+            image = native.draw(scene, debug=False, selected=None, paused=False,
+                navigation_visible=False, navigation_opacity=255, background=background)
             if elapsed_us == 9000000:
                 expected = Image.new("RGB", (466, 466), (0, 0, 0))
                 # The heading now uses the shared styled title; verify the actual
                 # data rows rather than comparing it to the old body-font title.
-                font = renderer.scene_painter.font["body_font"]
                 for row, label in enumerate(("Input 18000", "Output 432", "Total 247381")):
-                    width = (len(label) - 1) * font["advance"] + font["width"]
-                    renderer.scene_painter.paint_text(expected, label, 238 + row * 25,
+                    width = (len(label) - 1) * body_font["advance"] + body_font["width"]
+                    native.paint_text(expected, label, 238 + row * 25,
                         device_rgb565("firmware", "technical_panels", "muted"), body=True,
                         center_x=73 + (width + 1) // 2, max_width=320)
                 bounds = (73, 238, 393, 313)
@@ -314,38 +318,58 @@ class SimulatorProtocolTests(unittest.TestCase):
                 self.assertGreater(orange, 5)
             else:
                 self.assertEqual(orange, 0)
-            renderer.capture_sheet(image, "SIMULATED / event chain / " + name).save(output / (name + ".png"))
-            return snapshot
+            image.save(output / (name + ".png"))
+            return snapshot, image.crop((73, 215, 393, 380)).tobytes()
 
-        working = capture("event-working-tokens")
+        working, _ = capture("event-working-tokens")
+        activity_page = NativeCompanionPanel.RETIRED_ACTIVITY
+        thinking, thinking_pixels = capture("event-prompt-activity", page=activity_page)
+        self.assertEqual((thinking.phase, thinking.description), ("working", ""))
         self.assertEqual(working.technical.context_used, 18432)
         self.assertEqual(working.technical.input_tokens, 18000)
         self.assertEqual(working.technical.output_tokens, 432)
         self.assertEqual(working.technical.context_capacity, 196608)
         capture("event-input-output-details", elapsed_us=9000000)
+        observe("PreToolUse", tool_use_id="SIMULATED-shell", tool_name="exec_command")
+        self.deliver_events()
+        running, running_pixels = capture("event-shell-running", page=activity_page)
+        self.assertEqual(running.phase, "running")
+        self.assertTrue(running.description)
+        self.assertNotEqual(running_pixels, thinking_pixels)
+        observe("PostToolUse", tool_use_id="SIMULATED-shell")
+        self.deliver_events()
+        completed, completed_pixels = capture("event-shell-completed", page=activity_page)
+        self.assertEqual((completed.phase, completed.description), ("working", ""))
+        self.assertNotEqual(completed_pixels, running_pixels)
         observe("PreCompact", trigger="auto")
         observe("PreToolUse", tool_use_id="SIMULATED-tool", tool_name="exec_command")
         self.deliver_events()
-        compact = capture("event-compacting", compacting=True)
+        compact, _ = capture("event-compacting", compacting=True)
         self.assertEqual(compact.phase, "running")
         self.assertEqual(compact.technical.compaction.value, "active")
         observe("PostToolUse", tool_use_id="SIMULATED-tool")
         observe("PostCompact", trigger="auto")
         self.deliver_events()
-        refreshed = capture("event-refreshed-waiting-usage")
+        refreshed, _ = capture("event-refreshed-waiting-usage")
         self.assertEqual(refreshed.technical.compaction.value, "refreshed")
         self.assertIsNone(refreshed.technical.context_used)
         source.poll.return_value = ((sample, time.monotonic()), ("gpt-6-astra", "high", observed))
         observe("Stop")
         self.deliver_events()
-        ready = capture("event-reply-ready-tokens")
+        ready, ready_counters = capture("event-reply-ready-tokens")
+        _, ready_activity = capture("event-reply-ready-activity", page=activity_page)
         self.assertEqual(ready.phase, "ready")
         self.assertEqual(ready.technical.cumulative_tokens, 247381)
+        self.assertNotEqual(ready_activity, completed_pixels)
         self.now += simulated.PRESENCE_SECONDS + .1
         self.link.tick(self.send)
-        disconnected = self.link.snapshot()
+        disconnected, disconnected_activity = capture("event-disconnected-activity", page=activity_page)
+        _, disconnected_counters = capture("event-disconnected-counters")
         self.assertFalse(disconnected.activity_valid)
+        self.assertFalse(disconnected.technical_valid)
         self.assertEqual(presentation(disconnected, "")[1], "Connecting")
+        self.assertNotEqual(disconnected_activity, ready_activity)
+        self.assertNotEqual(disconnected_counters, ready_counters)
 
     # self: Restart after PAIR/PC persistence but before CONFIRM.
     # Raises AssertionError if another visible code is required or unauthenticated state is promoted.
@@ -1306,6 +1330,11 @@ class SimulatorProtocolTests(unittest.TestCase):
         point = self.action_center(actions, "open")
         view.press(point, snapshot, endpoint)
         view.release(point, snapshot, endpoint)
+        self.assertEqual(view.stage, "choices")
+        self.present_event_plan(view, snapshot)
+        self.assertTrue(view._back)
+        view.press((40, 233), snapshot, endpoint)
+        view.release((40, 233), snapshot, endpoint)
         self.assertEqual(view.stage, "questions")
         actions = self.present_event_plan(view, snapshot)
         self.assertEqual(len(actions), 2)

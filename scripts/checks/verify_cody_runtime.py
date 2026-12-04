@@ -190,8 +190,13 @@ def check_assets(settings):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler")
-    parser.add_argument("--storage", action="store_true",
-                        help="Run only the native SD observation freshness contract")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--storage", action="store_true",
+                           help="Run only the native SD observation freshness contract")
+    selection.add_argument("--event-ui", action="store_true",
+                           help="Run only the native event presentation and input contract")
+    selection.add_argument("--voice-admission", action="store_true",
+                           help="Run the native Test voice controls and speech admission contract")
     args = parser.parse_args(argv)
     if args.storage:
         from scripts.checks.cody_storage_contract import check_storage_observation
@@ -199,6 +204,12 @@ def main(argv=None):
         return
     output = ROOT / "artifacts/checks/cody-runtime"
     output.mkdir(parents=True, exist_ok=True)
+    if args.event_ui or args.voice_admission:
+        compiler = resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler()
+        check_event_ui(compiler, output, voice_admission=args.voice_admission)
+        if args.event_ui:
+            print("Native event UI and input contract passed.", flush=True)
+        return
     report = {"status": "failed", "hardware": "NOT ACCESSED", "firmware": "NOT BUILT"}
     try:
         settings = load_settings(ROOT / "cody-device/assets/cody/runtime.yaml")

@@ -221,18 +221,18 @@ def main():
         for item in report:
             if item["cases"][0]["errors"] or item["cases"][0]["hook_count"] != sum(expected.values()):
                 raise RuntimeError("Installed CCP did not expose all authored hooks without errors.")
-            discovered = Counter((hook.get("eventName"), hook.get("statusMessage"))
-                                 for entry in item["runtime"] for hook in entry["hooks"]
-                                 if hook.get("pluginId") == "cody-codex-plugin@cody-local")
+            ccp_hooks = [hook for entry in item["runtime"] for hook in entry["hooks"]
+                         if hook.get("pluginId") == "cody-codex-plugin@cody-local"]
+            if any(not (hook.get("statusMessage") or "").strip() for hook in ccp_hooks):
+                raise RuntimeError("An installed CCP hook has no readable review label.")
+            discovered = Counter((hook.get("eventName"), hook.get("statusMessage")) for hook in ccp_hooks)
             if discovered != expected:
                 raise RuntimeError("Runtime CCP hook identities differ from authored events/labels: "
                                    f"missing={dict(expected - discovered)}, "
                                    f"unexpected={dict(discovered - expected)}")
             if any(entry["errors"] for entry in item["runtime"]):
                 raise RuntimeError("The runtime reported a hook discovery error; see the report.")
-            if any(not (hook.get("statusMessage") or "").strip()
-                   for entry in item["runtime"] for hook in entry["hooks"]):
-                raise RuntimeError("An installed hook has no readable review label.")
+        print(f"CCP discovery verified {sum(expected.values())} authored hooks per executable without executing them.")
 
 
 if __name__ == "__main__":

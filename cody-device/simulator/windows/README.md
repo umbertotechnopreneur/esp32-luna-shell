@@ -1,56 +1,41 @@
-# Desktop simulators
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\README.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/README.md`
 
-Cody's desktop tools explore the 466 x 466 circular interface on Windows and
-Linux. **SIMULATED** and **SYNTHETIC** identify host inputs and previews, never
-physical device observations. The directory name `windows/` also contains the
-cross-platform Cody code; Luna packaging remains a separate Windows workflow.
+# Cody desktop simulator
 
-## Choose the right mode
+The simulator shows completed frames from the C++ code that draws Cody's circular display. Python handles the desktop window, input and capture. A simulated Wi-Fi network, battery or clock lets you try the interface without a device.
 
-Run commands from the repository root using [the public console](../../../scripts/README.md).
-Execution follows [AGENTS.md](../../../AGENTS.md).
+## Use the simulator
 
-| Task | Public command | Behavior and guide |
-| --- | --- | --- |
-| Explore the firmware UI interactively | `pwsh -NoProfile -File ./scripts/device.ps1 simulator` | Prepares the native device runtime and opens [live native frames](native.md). |
-| Inspect a particular screen with controlled inputs | `pwsh -NoProfile -File ./scripts/device.ps1 simulator -StudioCase P04` | Opens [controlled Studio](studio.md); requires a current runtime, with no implicit rebuild. |
-| Capture a controlled screen without a window | `pwsh -NoProfile -File ./scripts/device.ps1 simulator -StudioCase P04 -StudioCapture` | Saves native pixels and capture identity under `artifacts/simulator/studio/`. |
-| Exercise the simulated CCP endpoint | `pwsh -NoProfile -File ./scripts/device.ps1 simulator -Ccp` | Opens the [legacy CCP preview](preview.md#connect-the-simulator-to-ccp) with real loopback transport. |
-| Explore artwork or materials | `pwsh -NoProfile -File ./scripts/device.ps1 simulator -Screen greeting` | Opens the [artwork preview](preview.md), with its own controls. |
-| Explore Luna diagnostic pages | `pwsh -NoProfile -File ./scripts/device.ps1 simulator-luna` | Opens the separate [Luna preview](preview.md#luna-and-leg-previews). |
+From the repository root, run the following in PowerShell 7.
 
-`-StudioCase`, `-StudioScenario` and `-StudioCapture` select controlled Studio.
-`-Screen`, `-Rotation`, `-AtMs`, `-SafeGuide`, `-OutputPath` and `-Ccp` select the
-legacy preview route; they must not be mixed with Studio flags. Use
-`-DeviceScenario` for a live native scenario. These scenario formats are
-[not interchangeable](architecture.md#scenario-formats).
+| Task | Command |
+| --- | --- |
+| Open the firmware UI and use the mouse as a finger | `./scripts/device.ps1 simulator` |
+| Save the visible native frame in the live window | Press **F12** |
+| Inspect the Display settings screen | `./scripts/device.ps1 simulator -StudioCase P04` |
+| Save that frame without opening a window | `./scripts/device.ps1 simulator -StudioCase P04 -StudioCapture` |
 
-## Prerequisites
-
-Cody Studio runs from source on Windows and Linux with PowerShell 7, a native C++20
-compiler, Python with Tk and Pillow ImageTk, and PyYAML. The native runtime also
-requires the official `espressif/qrcode` source dependency, version `0.1.0~2`,
-restored under `cody-device/managed_components/espressif__qrcode` by the project's
-ESP-IDF dependency setup. Its manifest and component hash are already pinned in
-the companion's versioned dependency files; managed sources and built libraries
-are not committed. A source-only export needs this prerequisite before running
-the graphics generator. The legacy illustrated QR previews use optional
-ReportLab tooling; when it is absent those previews show QR unavailable.
-On Ubuntu, the host packages include `g++`, `python3-tk`, `python3-pil.imagetk`
-and `python3-yaml`. Use a graphical
-session for the interactive window. The native Boot replay uses ALSA `libasound`
-on Linux or WinMM on Windows; the legacy preview uses `aplay` from `alsa-utils`
-on Linux. The live native command prepares the device runtime before launch. Explicit
-legacy interactive previews prepare their graphics and host audio drivers;
-controlled Studio requires a separately prepared current device runtime.
-Static captures do not start audio.
-
-Prepare the controlled Studio runtime explicitly before first use or after a
-source change, with authorization for the generator command:
+The live command prepares the runtime before opening. Studio checks that its runtime matches the source. Prepare it before using Studio for the first time or after a source change, then capture a screen.
 
 ```powershell
-pwsh -NoProfile -File ./scripts/device.ps1 generate -Generator cody-simulator-graphics -ToolArguments '--device-runtime'
+./scripts/device.ps1 generate -Generator cody-simulator-graphics -ToolArguments '--device-runtime'
+./scripts/device.ps1 simulator -StudioCase P04 -StudioCapture
 ```
+
+In the live window, press **b** for a short BOOT press. Use `-DeviceScenario` with the live command for a different set of inputs. Studio accepts its own `-StudioScenario` files and saves its native pixels and capture identity under `artifacts/simulator/studio/`. A direct capture of a destination and reaching it by touch are separate checks. [Live controls](native.md) · [Studio cases and captures](studio.md) · [Scenario formats](architecture.md#scenario-formats)
+
+## Host requirements
+
+- **Windows x64.** Use PowerShell 7, x64 Python with Tk, Pillow including ImageTk, and PyYAML. The Windows native runtime was built here with LLVM `clang++` 23.1.7 targeting `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 14.44 and Windows SDK 10.0.26100. Make the compatible compiler available on `PATH` for the two commands above.
+- **Linux.** Use PowerShell 7, a host C++20 compiler and Python with Tk, Pillow ImageTk and PyYAML. Ubuntu provides `g++`, `python3-tk`, `python3-pil.imagetk` and `python3-yaml`. The interactive window needs a graphical session. Live audio uses ALSA on Linux and WinMM on Windows.
+- **Source dependency.** Both platforms need the pinned official `espressif/qrcode` release `0.1.0~2` restored under `cody-device/managed_components/espressif__qrcode`. The firmware and host renderer build their QR code from this source.
+- **Interpreter selection.** On Windows the console first checks `artifacts/python/simulator/Scripts/python.exe` and then `PATH`. Use `-PythonExecutable` to select an installed host interpreter explicitly. [Console reference](../../../scripts/README.md#host-tools-and-output-ownership)
+
+## Other development tools
+
+`simulator-preview` opens the older Python artwork and loopback CCP inspector. Run `./scripts/device.ps1 simulator-preview -Screen greeting` to study artwork or `./scripts/device.ps1 simulator-preview -Ccp` to exercise its endpoint. For visual reviews of Cody's product screens, use the native commands above. Luna has its own `simulator-luna` preview. [Preview tools](preview.md)
 
 ## Find the details
 
@@ -80,3 +65,7 @@ explicit request.
 [Privacy](https://umbertogiacobbi.biz/privacy/?utm_source=github&utm_medium=referral&utm_campaign=esp32-luna-shell&utm_content=simulator-privacy)
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
+
+> **File name** `README.md`<br>
+> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\README.md`<br>
+> **Path relative to the repository root** `cody-device/simulator/windows/README.md`

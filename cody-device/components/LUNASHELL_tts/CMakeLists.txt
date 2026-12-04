@@ -61,16 +61,11 @@ if(tts_backend STREQUAL "sd" AND
 endif()
 
 set(tts_vendor "${CMAKE_CURRENT_LIST_DIR}/../../third_party/espeak-ng")
-set(tts_core_names common dictionary encoding error espeak_api ieee80 intonation
-    klatt langopts mnemonics numbers phoneme phonemelist readclause setlengths
-    soundicon spect speech ssml synth_mbrola synthdata synthesize tr_languages
-    translate translateword voices wavegen)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/espeak-sources.txt")
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/espeak-sources.txt" tts_vendor_sources)
 set(tts_sources src/LUNASHELL_tts.cpp src/native_assets.c src/native_memory.c src/native_engine.c src/native_text.c)
-foreach(name IN LISTS tts_core_names)
-    list(APPEND tts_sources "${tts_vendor}/libespeak-ng/${name}.c")
-endforeach()
-foreach(name case categories ctype proplist scripts tostring)
-    list(APPEND tts_sources "${tts_vendor}/ucd/${name}.c")
+foreach(source IN LISTS tts_vendor_sources)
+    list(APPEND tts_sources "${tts_vendor}/${source}")
 endforeach()
 set(tts_generated "${CMAKE_CURRENT_BINARY_DIR}/tts-${tts_backend}")
 set(tts_generated_source "${tts_generated}/tts_assets.cpp")

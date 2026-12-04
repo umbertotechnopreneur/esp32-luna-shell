@@ -64,7 +64,8 @@ class Bounds(C.Structure):
 
 class Line(C.Structure):
     _fields_ = [("text", C.c_char * 64), ("top", C.c_uint16), ("instant", C.c_bool),
-                ("delivery_pulse", C.c_bool), ("pc_heading", C.c_bool), ("chat_waiting", C.c_bool)]
+                ("delivery_pulse", C.c_bool), ("pc_heading", C.c_bool), ("chat_waiting", C.c_bool),
+                ("style", C.c_uint8)]
 
 
 class Action(C.Structure):

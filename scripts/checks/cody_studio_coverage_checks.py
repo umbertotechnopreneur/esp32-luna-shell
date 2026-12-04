@@ -12,7 +12,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
 from cody_studio_atlas import AtlasJob, load_atlas
-from cody_studio_catalog import load_catalog, resolve_source
+from cody_studio_catalog import entry_for, load_catalog, resolve_source
 from cody_studio_runner import load_capture
 from cody_studio_scenario import default_scenario, validate_scenario
 
@@ -60,6 +60,18 @@ class CoverageContractTests(unittest.TestCase):
                 invalid["variant"] = "unsupported-coverage-variant"
                 with self.assertRaises(ValueError):
                     validate_scenario(invalid)
+
+    # self: The default S06 fixture with an explicit synthetic Wi-Fi observation.
+    # Raises AssertionError if Offline accepts a connected network or loses its native route identity.
+    def test_offline_recovery_requires_explicit_disconnection(self):
+        entry = entry_for("S06")
+        self.assertEqual(entry["native_target"], "cody.setup.network-wait")
+        scenario = default_scenario(entry["id"])
+        network = scenario["common"]["observations"]["network"]
+        self.assertEqual(network, {"connected": False, "ssid": "", "rssi": None})
+        network.update(connected=True, ssid="SIM-CODY", rssi=-60)
+        with self.assertRaisesRegex(ValueError, "disconnected"):
+            validate_scenario(scenario)
 
     # self: Static catalog fixture, including retained and currently blocked entries.
     # Raises AssertionError if absences are silent or retired pages are advertised runnable.

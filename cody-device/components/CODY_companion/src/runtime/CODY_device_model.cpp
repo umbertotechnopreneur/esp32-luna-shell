@@ -258,8 +258,8 @@ int64_t device_saved_page_epoch(const DeviceDashboardData &data, WidgetScreen sc
 }
 
 // model: Canonical battery threshold state.
-// ui: Last banner awaiting or confirmed by the display.
-// now_us: Monotonic time for the five-second visible dwell.
+// ui: Warning awaiting display or remaining in its retired-frame dwell.
+// now_us: Monotonic time used to expire a delivered warning.
 void update_device_battery(DeviceModel &model, DeviceUiModel &ui, int64_t now_us)
 {
     const auto old_error = model.battery.source_error;
@@ -268,11 +268,17 @@ void update_device_battery(DeviceModel &model, DeviceUiModel &ui, int64_t now_us
     if (error != ESP_OK && error != old_error) {
         ESP_LOGW("CODY_device_model", "Battery notice rejected (%s)", esp_err_to_name(error));
     }
+    if (notice.kind == BatteryAlertKind::Level50) {
+        // The status icon already tracks the gauge. This milestone owns no alert or sound.
+        (void)acknowledge_battery_alert(model.battery, notice);
+        notice = {};
+    }
     if (notice.sequence != 0 && notice.sequence != ui.battery_banner.sequence) {
         ui.battery_banner = notice;
-        ui.battery_banner_until_us = now_us + 5000000;
+        ui.battery_banner_until_us = 0;
     }
-    if (!model.battery.source_current || model.battery.external_power || now_us >= ui.battery_banner_until_us) {
+    if (!model.battery.source_current || model.battery.external_power ||
+        (ui.battery_banner_until_us == 0 ? notice.sequence == 0 : now_us >= ui.battery_banner_until_us)) {
         ui.battery_banner = {};
     }
 }

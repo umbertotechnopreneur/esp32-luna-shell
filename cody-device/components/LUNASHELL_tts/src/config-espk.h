@@ -19,8 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#if defined(CODY_HOST_SIMULATOR) && defined(_WIN32)
+#include "CODY_host_espeak_compat.h"
+#else
 #include <unistd.h>
 #include <endian.h>
+#endif
 #include <errno.h>
 #include "asset_registry.h"
 #include "mem_alloc.h"

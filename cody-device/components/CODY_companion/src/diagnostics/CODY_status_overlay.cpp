@@ -24,7 +24,6 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "LUNASHELL_clock.hpp"
 #include "esp_log.h"
 
 namespace CODY {
@@ -37,108 +36,107 @@ using pixel_glyphs::kGlyphColumns;
 using pixel_glyphs::kGlyphRows;
 using pixel_glyphs::MonoGlyph;
 constexpr uint16_t kCharacterAdvance = 6;
-// Keep status icons four pixels farther from the circular edge while preserving
-// room for the centered connection caption and maximum-width status text.
-constexpr uint16_t kDateLeft = 188;
-constexpr uint16_t kDateTop = 20;
-constexpr uint16_t kTimeLeft = 204;
-constexpr uint16_t kTimeTop = 34;
-constexpr uint16_t kBatteryLeft = 335;
-constexpr uint16_t kBatteryTop = 61;
-constexpr uint16_t kBatteryTextLeft = 364;
-constexpr uint16_t kBatteryTextTop = 68;
-constexpr uint16_t kWifiLeft = 100;
-constexpr uint16_t kWifiTop = 61;
-constexpr uint16_t kBluetoothLeft = 155;
-constexpr uint16_t kBluetoothTop = 34;
-constexpr uint16_t kDateLight = Theme::chrome_date_on_dark;
-constexpr uint16_t kDateDark = Theme::chrome_date_on_light;
-constexpr uint16_t kTimeLight = Theme::chrome_time_on_dark;
-constexpr uint16_t kTimeDark = Theme::chrome_time_on_light;
-constexpr uint16_t kReady = Theme::status_ready;
-constexpr uint16_t kWarning = Theme::status_warning;
-constexpr uint16_t kMissing = Theme::status_missing;
-constexpr uint16_t kFault = Theme::status_error;
-constexpr uint16_t kMuted = Theme::status_unavailable;
-constexpr uint16_t kActive = Theme::status_active;
+// The outer icons balance around x=233 and stay below both perimeter arcs.
+constexpr uint16_t kBatteryLeft = 171;
+constexpr uint16_t kBatteryTop = 40;
+constexpr uint16_t kWifiLeft = 221;
+constexpr uint16_t kWifiTop = 39;
+constexpr uint16_t kCodexLeft = 267;
+constexpr uint16_t kCodexTop = 38;
+constexpr uint16_t kLinkMarkLeft = kCodexLeft + 18;
+constexpr uint16_t kLinkMarkTop = kCodexTop + 15;
+constexpr uint16_t kReady = Theme::chrome_status_ready;
+constexpr uint16_t kWarning = Theme::chrome_status_warning;
+constexpr uint16_t kMissing = Theme::chrome_status_missing;
+constexpr uint16_t kFault = Theme::chrome_status_fault;
+constexpr uint16_t kMuted = Theme::chrome_status_muted;
+constexpr uint16_t kActive = Theme::chrome_status_active;
 constexpr uint16_t kChargeMark = Theme::text_bright;
-
 
 // Compact icon rows are compile-time constants, so ESP-IDF keeps the glyphs in flash rodata.
 struct IconGlyph {
     uint8_t width;
     uint8_t height;
-    uint32_t rows[21];
+    uint32_t rows[20];
 };
 
 constexpr IconGlyph kBatteryGlyph = {
-    26, 16,
-    {
-        0x001FFFFC, 0x003FFFFE, 0x00600003, 0x00600003,
-        0x00600003, 0x03E00003, 0x03E00003, 0x03E00003,
-        0x03E00003, 0x03E00003, 0x03E00003, 0x00600003,
-        0x00600003, 0x00600003, 0x003FFFFE, 0x001FFFFC,
+    28, 18, {
+        0x07FFFFC, 0x0FFFFFE, 0x1800003, 0x1800003, 0x1800003, 0x1800003, 0xF800003, 0xF800003,
+        0xF800003, 0xF800003, 0xF800003, 0xF800003, 0x1800003, 0x1800003, 0x1800003, 0x1800003,
+        0x0FFFFFE, 0x07FFFFC,
     },
 };
 
 constexpr IconGlyph kChargeGlyph = {
-    9, 12,
-    {0x060, 0x070, 0x038, 0x03C, 0x01E, 0x1FF,
-     0x0FF, 0x078, 0x03C, 0x01C, 0x00C, 0x004},
-};
-
-// Four fixed glyphs share one footprint: unavailable dot, then one/two/three arcs.
-constexpr IconGlyph kWifiGlyphs[] = {
-    {21, 17, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xE00, 0x1F00, 0x1F00, 0xE00}},
-    {21, 17, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0x1F00, 0x71C0, 0xC060, 0,
-              0xE00, 0x1F00, 0x1F00, 0xE00}},
-    {21, 17, {0, 0, 0, 0, 0, 0x1FFF0, 0x38038, 0x6000C, 0, 0x1F00, 0x71C0, 0xC060, 0,
-              0xE00, 0x1F00, 0x1F00, 0xE00}},
-    {21, 17, {0x1FFF0, 0x7FFFC, 0xE000E, 0x1C0007, 0, 0x1FFF0, 0x38038, 0x6000C, 0,
-              0x1F00, 0x71C0, 0xC060, 0, 0xE00, 0x1F00, 0x1F00, 0xE00}},
-};
-
-constexpr IconGlyph kBluetoothGlyph = {
-    13, 21,
-    {
-        0x060, 0x0E0, 0x1E0, 0x360, 0x660, 0xC66, 0x66C,
-        0x378, 0x1F0, 0x0E0, 0x060, 0x0E0, 0x1F0, 0x378,
-        0x66C, 0xC66, 0x660, 0x360, 0x1E0, 0x0E0, 0x060,
+    11, 14, {
+        0x1C0, 0x1E0, 0x070, 0x07C, 0x07C, 0x03E, 0x7FF, 0x3FF,
+        0x1F0, 0x07C, 0x03C, 0x03C, 0x01C, 0x00C,
     },
 };
 
-// x: Farthest horizontal distance from the panel center.
-// y: Farthest vertical distance from the panel center.
-constexpr bool inside_panel(int x, int y)
-{
-    return x * x + y * y < 233 * 233;
-}
-
-static_assert(inside_panel(133, 176) && inside_panel(78, 203) &&
-    inside_panel(45, 213) && inside_panel(128, 176) && inside_panel(159, 169),
-    "Status text and icons must fit every occupied circular display row");
-static_assert(kStatusOverlayBounds.left == kWifiLeft && kStatusOverlayBounds.top == kDateTop &&
-    kBatteryTextLeft + 5 * kCharacterAdvance <= kStatusOverlayBounds.right &&
-    kStatusOverlayBounds.bottom == kWifiTop + kWifiGlyphs[2].height,
-    "Shared status exclusion must match the actual authored chrome footprint");
-static_assert(kTimeLeft >= kStatusOverlayBounds.left && kTimeTop >= kStatusOverlayBounds.top &&
-    kTimeTop + kGlyphRows * 2 <= kStatusOverlayBounds.bottom &&
-    kBatteryLeft + kBatteryGlyph.width <= kStatusOverlayBounds.right &&
-    kBatteryTop + kBatteryGlyph.height <= kStatusOverlayBounds.bottom &&
-    kWifiLeft + kWifiGlyphs[2].width <= kStatusOverlayBounds.right &&
-    kWifiTop + kWifiGlyphs[2].height <= kStatusOverlayBounds.bottom &&
-    kBluetoothLeft + kBluetoothGlyph.width <= kStatusOverlayBounds.right &&
-    kBluetoothTop + kBluetoothGlyph.height <= kStatusOverlayBounds.bottom,
-    "Time and status icons must remain within the shared reserved footprint");
-
-
-constexpr std::array<const char *, 7> kWeekdays = {
-    "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT",
+// The open outline with a dash denotes unknown strength. Other masks show one to three measured bars.
+constexpr IconGlyph kWifiGlyphs[] = {
+    {
+        24, 20, {
+            0x07FFE0, 0x3FFFFC, 0x78001E, 0x78001E, 0xE00007, 0x000000, 0x000000, 0x07FFE0,
+            0x1E0078, 0x38001C, 0x38001C, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000,
+            0x00FC00, 0x00FC00, 0x00FC00, 0x000000,
+        },
+    },
+    {
+        24, 20, {
+            0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000,
+            0x000000, 0x000000, 0x000000, 0x007E00, 0x01C380, 0x0300C0, 0x000000, 0x003C00,
+            0x007E00, 0x007E00, 0x007E00, 0x003C00,
+        },
+    },
+    {
+        24, 20, {
+            0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x07FFE0, 0x1E0078,
+            0x38001C, 0x000000, 0x000000, 0x007E00, 0x01C380, 0x0300C0, 0x000000, 0x003C00,
+            0x007E00, 0x007E00, 0x007E00, 0x003C00,
+        },
+    },
+    {
+        24, 20, {
+            0x07FFE0, 0x3FFFFC, 0x78001E, 0x78001E, 0xE00007, 0x000000, 0x07FFE0, 0x1E0078,
+            0x38001C, 0x000000, 0x000000, 0x007E00, 0x01C380, 0x0300C0, 0x000000, 0x003C00,
+            0x007E00, 0x007E00, 0x007E00, 0x003C00,
+        },
+    },
 };
-constexpr std::array<const char *, 12> kMonths = {
-    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+
+// A cloud encloses the terminal prompt. Its open lower corner leaves clear space for the link mark.
+constexpr IconGlyph kCodexGlyph = {
+    26, 19, {
+        0x000F800, 0x003FE00, 0x0070700, 0x00E0380, 0x01C01C0, 0x03C01F8, 0x0F800FC, 0x1C0000E,
+        0x38000C7, 0x3000183, 0x3000303, 0x3000603, 0x3000303, 0x3800187, 0x1C1F8CE, 0x001F81C,
+        0x0000078, 0x003FFF0, 0x003FFC0,
+    },
 };
+
+constexpr IconGlyph kConnectedMark = {
+    10, 8, {
+        0x300, 0x380, 0x1C0, 0x0E3, 0x077, 0x03E, 0x01C, 0x008,
+    },
+};
+
+constexpr IconGlyph kDisconnectedMark = {
+    10, 8, {
+        0x000, 0x000, 0x000, 0x1FE, 0x1FE, 0x0FC, 0x000, 0x000,
+    },
+};
+
+static_assert(kBatteryLeft == kStatusOverlayBounds.left &&
+    kCodexTop == kStatusOverlayBounds.top &&
+    kLinkMarkTop + kConnectedMark.height == kStatusOverlayBounds.bottom &&
+    kLinkMarkLeft + kConnectedMark.width == kStatusOverlayBounds.right);
+static_assert(kWifiLeft - (kBatteryLeft + kBatteryGlyph.width) ==
+              kCodexLeft - (kWifiLeft + kWifiGlyphs[3].width));
+static_assert((233 - kBatteryLeft) * (233 - kBatteryLeft) +
+              (233 - kCodexTop) * (233 - kCodexTop) < 212 * 212,
+              "Leave a gap inside both perimeter arcs at the outermost icon corner");
 
 // component: Canonical health fields whose semantic color is requested.
 StatusTone component_tone(const LUNASHELL::ComponentSnapshot &component)
@@ -295,10 +293,10 @@ void draw_battery(const StatusOverlay &overlay, CODY2D::Surface strip,
         strip, first_row, first_column, stored_color
     );
     if (overlay.battery_present && overlay.battery_percent_valid) {
-        constexpr int interior_width = 15;
+        constexpr int interior_width = 17;
         const int fill_width =
             (overlay.battery_percent * interior_width + 99) / 100;
-        for (int y = 4; y <= 11; ++y) {
+        for (int y = 4; y <= 13; ++y) {
             for (int x = 0; x < fill_width; ++x) {
                 put_pixel(strip, first_row, first_column, kBatteryLeft + 4 + x,
                           kBatteryTop + y, stored_color);
@@ -314,7 +312,7 @@ void draw_battery(const StatusOverlay &overlay, CODY2D::Surface strip,
 }
 
 // bars: Zero selects unavailable/offline artwork; one through three are measured levels.
-// disconnected: Confirmed lack of network connection uses a crossed red full glyph.
+// disconnected: A confirmed lost connection crosses all three arcs.
 // strip: Validated compact RGB565 target.
 // first_row: Logical y origin of the compact target.
 // first_column: Logical x origin of the compact target.
@@ -328,41 +326,12 @@ void draw_wifi(uint8_t bars, bool disconnected, CODY2D::Surface strip, uint16_t 
         strip, first_row, first_column, stored_color
     );
     if (disconnected) {
-        for (int y = 0; y < 17; ++y) {
-            const int x = 18 - y;
+        for (int y = 0; y < kWifiGlyphs[3].height; ++y) {
+            const int x = kWifiGlyphs[3].width - 3 - y;
             put_pixel(strip, first_row, first_column, kWifiLeft + x, kWifiTop + y, stored_color);
             put_pixel(strip, first_row, first_column, kWifiLeft + x - 1, kWifiTop + y, stored_color);
         }
     }
-}
-
-// strip: Validated compact RGB565 target.
-// first_row: Logical y origin of the compact target.
-// first_column: Logical x origin of the compact target.
-// stored_color: Semantic Bluetooth color encoded for the target byte order.
-void draw_bluetooth(CODY2D::Surface strip, uint16_t first_row,
-                    uint16_t first_column, uint16_t stored_color)
-{
-    draw_icon_glyph(
-        kBluetoothGlyph, kBluetoothLeft, kBluetoothTop,
-        strip, first_row, first_column, stored_color
-    );
-}
-
-// destination: Bounded output string.
-// capacity: Writable bytes including the terminator.
-// format: Fixed compile-time format for numeric status values.
-// value: Validated whole-number value.
-// Exception: Returns an invalid-size error when bounded formatting cannot complete.
-esp_err_t format_number(char *destination, size_t capacity, const char *format, int value)
-{
-    const int written = std::snprintf(destination, capacity, format, value);
-    if (written <= 0 || static_cast<size_t>(written) >= capacity) {
-        ESP_LOGE(kTag, "Status number formatting failed: value=%d (%s)",
-                 value, esp_err_to_name(ESP_ERR_INVALID_SIZE));
-        return ESP_ERR_INVALID_SIZE;
-    }
-    return ESP_OK;
 }
 
 }  // namespace
@@ -407,94 +376,34 @@ DamageRect status_overlay_damage_bounds()
     return kStatusOverlayBounds;
 }
 
-// observation: Coherent canonical battery, local calendar, Wi-Fi and BLE state.
-// overlay: Receives a complete truthful presentation only after bounded formatting.
-// show_battery_percentage: Whether the valid numeric percentage accompanies the icon.
-// Exception: Returns a formatting or snapshot-contract error without plausible fallback values.
+// observation: Current battery and Wi-Fi hardware snapshots.
+// overlay: Receives the complete icon presentation.
+// codex_connected: Fresh PC-link and Codex application presence from the device model.
+// Returns ESP_OK after projecting the observed state.
 esp_err_t prepare_status_overlay(const LUNASHELL::HardwareStatus &observation,
-                                 StatusOverlay &overlay, bool show_battery_percentage)
+                                 StatusOverlay &overlay, bool codex_connected)
 {
     StatusOverlay next;
     const auto &battery = observation.battery;
     next.battery_tone = component_tone(battery);
-    if (battery.data_stale) {
-        std::snprintf(next.battery, sizeof(next.battery), "STALE");
-        next.battery_tone = StatusTone::Warning;
-    } else if (battery.health == LUNASHELL::DeviceHealth::Ready &&
-               battery.last_error == ESP_OK && battery.data_valid) {
+    if (!battery.data_stale && battery.health == LUNASHELL::DeviceHealth::Ready &&
+        battery.last_error == ESP_OK && battery.data_valid) {
         next.battery_present = battery.battery_present;
         if (!battery.battery_present) {
-            next.battery[0] = '\0';
             next.battery_tone = StatusTone::Muted;
-        } else if (!battery.level_percent_valid || battery.level_percent < 0 ||
-                   battery.level_percent > 100) {
-            std::snprintf(next.battery, sizeof(next.battery), "ERR");
-            next.battery_tone = StatusTone::Fault;
-        } else {
-            const esp_err_t format_error = format_number(
-                next.battery, sizeof(next.battery), "%d%%", battery.level_percent
-            );
-            if (format_error != ESP_OK) {
-                return format_error;
-            }
+        } else if (battery.level_percent_valid && battery.level_percent >= 0 && battery.level_percent <= 100) {
             next.battery_percent_valid = true;
             next.battery_percent = static_cast<uint8_t>(battery.level_percent);
             next.battery_tone = battery.level_percent <= 15 ? StatusTone::Fault :
                 battery.level_percent <= 50 ? StatusTone::Warning : StatusTone::Ready;
+        } else {
+            next.battery_tone = StatusTone::Fault;
         }
         next.battery_charging = battery.battery_present && battery.usb_present &&
             std::strcmp(battery.power_state, "charging") == 0;
-        if (next.battery_charging) {
-            next.battery_tone = StatusTone::Active;
-        }
-    } else if (battery.health == LUNASHELL::DeviceHealth::Missing ||
-               next.battery_tone == StatusTone::Muted) {
-        next.battery[0] = '\0';
+        if (next.battery_charging) next.battery_tone = StatusTone::Active;
+    } else if (battery.health == LUNASHELL::DeviceHealth::Missing && !battery.data_stale) {
         next.battery_tone = StatusTone::Muted;
-    } else {
-        std::snprintf(next.battery, sizeof(next.battery), "ERR");
-        next.battery_tone = StatusTone::Fault;
-    }
-
-    const auto &clock = observation.clock;
-    next.clock_tone = component_tone(clock);
-    const bool calendar_valid = clock.local_year >= 2020 && clock.local_year <= 9999 &&
-        clock.local_month >= 1 && clock.local_month <= 12 &&
-        clock.local_day >= 1 && clock.local_day <= 31 &&
-        clock.local_weekday < kWeekdays.size() && clock.local_minute < 24 * 60 &&
-        clock.local_second < 60;
-    if (LUNASHELL::clock_observation_current(clock) && calendar_valid) {
-        const int date_written = std::snprintf(
-            next.date, sizeof(next.date), "%s %02u %s %04u",
-            kWeekdays[clock.local_weekday], static_cast<unsigned>(clock.local_day),
-            kMonths[clock.local_month - 1], static_cast<unsigned>(clock.local_year)
-        );
-        const int time_written = std::snprintf(
-            next.time, sizeof(next.time), "%02u:%02u",
-            static_cast<unsigned>(clock.local_minute / 60),
-            static_cast<unsigned>(clock.local_minute % 60)
-        );
-        if (date_written <= 0 || static_cast<size_t>(date_written) >= sizeof(next.date) ||
-            time_written <= 0 || static_cast<size_t>(time_written) >= sizeof(next.time)) {
-            ESP_LOGE(kTag, "Clock status formatting failed (%s)",
-                     esp_err_to_name(ESP_ERR_INVALID_SIZE));
-            return ESP_ERR_INVALID_SIZE;
-        }
-        next.clock_tone = StatusTone::Ready;
-    } else {
-        std::snprintf(next.date, sizeof(next.date), "TIME");
-        std::snprintf(next.time, sizeof(next.time),
-                      clock.data_stale ? "STALE" : "UNAVAILABLE");
-        if (LUNASHELL::clock_observation_current(clock) && !calendar_valid) {
-            next.clock_tone = StatusTone::Fault;
-            ESP_LOGE(kTag, "Current clock calendar rejected: %u-%u-%u weekday=%u minute=%u second=%u",
-                     static_cast<unsigned>(clock.local_year),
-                     static_cast<unsigned>(clock.local_month),
-                     static_cast<unsigned>(clock.local_day),
-                     static_cast<unsigned>(clock.local_weekday),
-                     static_cast<unsigned>(clock.local_minute),
-                     static_cast<unsigned>(clock.local_second));
-        }
     }
 
     const auto &wifi = observation.wifi;
@@ -508,7 +417,7 @@ esp_err_t prepare_status_overlay(const LUNASHELL::HardwareStatus &observation,
             next.wifi_tone = StatusTone::Missing;
         } else if (wifi.rssi_valid && wifi.rssi_error == ESP_OK && wifi.rssi < 0) {
             next.wifi_tone = wifi.rssi <= -80 ? StatusTone::Warning : StatusTone::Ready;
-            next.wifi_bars = wifi.rssi >= -60 ? 3 : wifi.rssi >= -72 ? 2 : 1;
+            next.wifi_bars = wifi_signal_bars(wifi.rssi);
         } else {
             // An associated link without a fresh measurement has unknown strength.
             next.wifi_tone = wifi.rssi_error == ESP_OK || wifi.rssi_error == ESP_ERR_TIMEOUT
@@ -518,19 +427,8 @@ esp_err_t prepare_status_overlay(const LUNASHELL::HardwareStatus &observation,
         next.wifi_tone = StatusTone::Missing;
     }
 
-    const auto &bluetooth = observation.ble;
-    next.bluetooth_tone = component_tone(bluetooth);
-    if (bluetooth.health == LUNASHELL::DeviceHealth::Ready &&
-        bluetooth.last_error == ESP_OK && bluetooth.data_valid && !bluetooth.data_stale) {
-        next.bluetooth_active = true;
-        next.bluetooth_tone = bluetooth.connected
-            ? StatusTone::Ready : StatusTone::Active;
-    } else if (bluetooth.health == LUNASHELL::DeviceHealth::Missing ||
-               next.bluetooth_tone == StatusTone::Muted) {
-        next.bluetooth_tone = StatusTone::Muted;
-    }
-
-    if (!show_battery_percentage && next.battery_percent_valid) next.battery[0] = '\0';
+    // A known local outage supersedes a PC lease that has not yet expired.
+    next.codex_connected = codex_connected && next.wifi_tone != StatusTone::Missing;
     overlay = next;
     return ESP_OK;
 }
@@ -539,67 +437,41 @@ esp_err_t prepare_status_overlay(const LUNASHELL::HardwareStatus &observation,
 // right: Current prepared presentation.
 bool status_overlay_equal(const StatusOverlay &left, const StatusOverlay &right)
 {
-    return std::strcmp(left.date, right.date) == 0 &&
-        std::strcmp(left.time, right.time) == 0 &&
-        std::strcmp(left.battery, right.battery) == 0 &&
-        left.clock_tone == right.clock_tone &&
+    return left.codex_connected == right.codex_connected &&
         left.battery_tone == right.battery_tone &&
         left.wifi_tone == right.wifi_tone &&
-        left.bluetooth_tone == right.bluetooth_tone &&
         left.battery_percent == right.battery_percent &&
         left.wifi_bars == right.wifi_bars &&
         left.battery_percent_valid == right.battery_percent_valid &&
         left.battery_present == right.battery_present &&
-        left.battery_charging == right.battery_charging &&
-        left.bluetooth_active == right.bluetooth_active;
+        left.battery_charging == right.battery_charging;
 }
 
 namespace {
 
-// Draw all status artwork at full opacity, including overlapping battery artwork.
-esp_err_t draw_opaque_status_rows(const StatusOverlay &overlay, uint16_t background_rgb565,
+// overlay: Prepared battery level and observed Wi-Fi and Codex connection states.
+// strip: Validated RGB565 target for the complete row or one of its compact tiles.
+// first_row: Logical y origin of the target.
+// first_column: Logical x origin of the target.
+// Returns ESP_OK after writing the opaque artwork in display byte order.
+esp_err_t draw_opaque_status_rows(const StatusOverlay &overlay,
     CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
 {
-    const bool white_background = background_rgb565 == Theme::surface_light;
-    const uint16_t date_color = CODY2D::rgb565_native_to_stored(
-        white_background ? kDateDark : kDateLight, strip.byte_order);
-    // Neutral pearl gives a valid clock hierarchy; errors retain their semantic color.
-    const uint16_t clock_ink = overlay.clock_tone == StatusTone::Ready
-        ? (white_background ? kTimeDark : kTimeLight) : tone_color(overlay.clock_tone);
-    const uint16_t clock_color = CODY2D::rgb565_native_to_stored(
-        clock_ink, strip.byte_order);
     const uint16_t battery_color = CODY2D::rgb565_native_to_stored(
         tone_color(overlay.battery_tone), strip.byte_order);
     const uint16_t wifi_color = CODY2D::rgb565_native_to_stored(
         tone_color(overlay.wifi_tone), strip.byte_order);
-    const uint16_t bluetooth_color = CODY2D::rgb565_native_to_stored(
-        tone_color(overlay.bluetooth_tone), strip.byte_order);
     const uint16_t charge_color = CODY2D::rgb565_native_to_stored(
         kChargeMark, strip.byte_order);
 
-    esp_err_t result = draw_text(
-        overlay.date, kDateLeft, kDateTop, 1,
-        strip, first_row, first_column, date_color
-    );
-    if (result == ESP_OK) {
-        result = draw_text(
-            overlay.time, kTimeLeft, kTimeTop, overlay.clock_tone == StatusTone::Ready ? 2 : 1,
-            strip, first_row, first_column, clock_color
-        );
-    }
-    if (result != ESP_OK) {
-        return result;
-    }
     draw_battery(overlay, strip, first_row, first_column, battery_color, charge_color);
-    if (overlay.battery[0] != '\0') {
-        result = draw_text(overlay.battery, kBatteryTextLeft, kBatteryTextTop, 1,
-                           strip, first_row, first_column, battery_color);
-        if (result != ESP_OK) {
-            return result;
-        }
-    }
+    const uint16_t codex_ink = overlay.codex_connected ? Theme::primary_muted : kMuted;
+    draw_icon_glyph(kCodexGlyph, kCodexLeft, kCodexTop, strip, first_row, first_column,
+                    CODY2D::rgb565_native_to_stored(codex_ink, strip.byte_order));
+    draw_icon_glyph(overlay.codex_connected ? kConnectedMark : kDisconnectedMark,
+                    kLinkMarkLeft, kLinkMarkTop, strip, first_row, first_column,
+                    CODY2D::rgb565_native_to_stored(overlay.codex_connected ? kReady : kMuted, strip.byte_order));
     draw_wifi(overlay.wifi_bars, overlay.wifi_tone == StatusTone::Missing, strip, first_row, first_column, wifi_color);
-    draw_bluetooth(strip, first_row, first_column, bluetooth_color);
     return ESP_OK;
 }
 
@@ -607,13 +479,13 @@ esp_err_t draw_opaque_status_rows(const StatusOverlay &overlay, uint16_t backgro
 
 // overlay: Prepared immutable text and semantic icon state.
 // opacity: Shared touch-chrome fade from transparent zero to opaque 255.
-// background_rgb565: Authored scene color, used to choose light or dark text.
+// background_rgb565: Authored background supplied by the common chrome draw interface.
 // strip: Compact RGB565 destination containing the actual underlying scene.
 // first_row: Logical row represented by the strip's first pixel row.
 // first_column: Logical column represented by the strip's first pixel.
 // Exception: Returns the real surface, geometry or glyph error.
 esp_err_t draw_status_overlay_rows(const StatusOverlay &overlay, uint8_t opacity,
-                                   uint16_t background_rgb565, CODY2D::Surface strip,
+                                   uint16_t /*background_rgb565*/, CODY2D::Surface strip,
                                    uint16_t first_row, uint16_t first_column)
 {
     const esp_err_t surface_error = CODY2D::validate_surface(strip);
@@ -626,7 +498,7 @@ esp_err_t draw_status_overlay_rows(const StatusOverlay &overlay, uint8_t opacity
     }
     if (opacity == 0) return ESP_OK;
     if (opacity == 255) {
-        return draw_opaque_status_rows(overlay, background_rgb565, strip, first_row, first_column);
+        return draw_opaque_status_rows(overlay, strip, first_row, first_column);
     }
 
     // Compose the complete opaque row once over the saved scene. This avoids
@@ -638,7 +510,7 @@ esp_err_t draw_status_overlay_rows(const StatusOverlay &overlay, uint8_t opacity
         uint16_t *const pixels = strip.pixels + (y - first_row) * strip.stride;
         std::copy_n(pixels, strip.width, scene_row.begin());
         CODY2D::Surface row{pixels, strip.width, 1, strip.width, strip.width, strip.byte_order};
-        const esp_err_t result = draw_opaque_status_rows(overlay, background_rgb565, row, y, first_column);
+        const esp_err_t result = draw_opaque_status_rows(overlay, row, y, first_column);
         for (uint16_t x = 0; x < strip.width; ++x) {
             if (pixels[x] != scene_row[x]) {
                 const uint16_t foreground = CODY2D::rgb565_stored_to_native(pixels[x], strip.byte_order);

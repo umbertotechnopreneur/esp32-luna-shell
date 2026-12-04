@@ -1,7 +1,7 @@
 {
   "schema": "cody.studio.scenario.v1",
   "id": "p14-synth-voice-default",
-  "title": "P14 Synth Voice - synthetic controlled sample",
+  "title": "P14 Read aloud - synthetic controlled sample",
   "variant": "default",
   "seed": 0,
   "common": {

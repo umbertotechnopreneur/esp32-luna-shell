@@ -76,6 +76,7 @@ struct AccountDashboardPresentation {
     int64_t utc_day = -1;
     uint64_t context_remaining = 0;
     uint64_t context_capacity = 0;
+    uint64_t context_chat_total = 0;
     const char *compaction_label = nullptr;
     uint32_t revision = 0;
     CODY2D::ActionIcon plan_icon = CODY2D::ActionIcon::None;
@@ -86,10 +87,14 @@ struct AccountDashboardPresentation {
     SourceState short_state = SourceState::Unavailable;
     uint8_t caption_count = 0;
     uint8_t bar_count = 0;
+    uint8_t credit_tile_count = 0;
+    uint16_t credit_tile_top = 0;
+    uint16_t credit_percent_tenths = UINT16_MAX;
     int8_t voucher_timezone = -1;
     bool voucher_offset_valid = false;
     int16_t voucher_offset_minutes = 0;
     bool context_page = false;
+    bool context_chat_total_valid = false;
     bool plan_mask_valid = false;
     bool valid = false;
 };
@@ -122,5 +127,18 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
 esp_err_t prepare_context_dashboard(const LUNASHELL::CodexTechnicalObservation &observation,
     const CODY2D::MonoFont &title_font, const CODY2D::MonoFont &body_font,
     AccountDashboardPresentation &presentation, SceneContent &content);
+
+struct PanelInputs;
+// observation: Selected chat and its source timestamps.
+// inputs: Measured, source-qualified token counters from the same chat revision.
+// now_us: Monotonic clock used for title freshness.
+// title_font: Native title face.
+// body_font: Native text face.
+// presentation: Retained captions.
+// content: Receives the firmware raster callback.
+// Returns the preparation error from the native presenter.
+esp_err_t prepare_projected_context(const LUNASHELL::CodexTechnicalObservation &observation,
+    const PanelInputs &inputs, int64_t now_us, const CODY2D::MonoFont &title_font,
+    const CODY2D::MonoFont &body_font, AccountDashboardPresentation &presentation, SceneContent &content);
 
 } // namespace CODY

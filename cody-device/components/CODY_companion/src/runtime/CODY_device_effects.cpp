@@ -641,6 +641,7 @@ void observe_charging(DeviceEffectsModel &model, const LUNASHELL::BatterySnapsho
     if (!valid || !current(battery) || battery.health != LUNASHELL::DeviceHealth::Ready ||
         !battery.battery_present || battery.last_success_at_us <= 0 || battery.last_success_at_us > now_us) {
         model.charging_known = false;
+        model.charging_started_us = 0;
         return;
     }
     const bool charging = std::strcmp(battery.power_state, "charging") == 0;
@@ -648,11 +649,14 @@ void observe_charging(DeviceEffectsModel &model, const LUNASHELL::BatterySnapsho
         (!charging && std::strcmp(battery.power_state, "standby") != 0 &&
          std::strcmp(battery.power_state, "discharging") != 0)) {
         model.charging_known = false;
+        model.charging_started_us = 0;
         return;
     }
     if (model.charging_known && !model.charging && charging) {
+        model.charging_started_us = now_us;
         choose(request, CodexAudioCue::Charging, SoundPriority::Battery);
     }
+    if (!charging) model.charging_started_us = 0;
     model.charging_known = true;
     model.charging = charging;
 }
@@ -1173,6 +1177,98 @@ lunashell_audio_cue_status_t play_device_working_cue(DeviceEffectsModel &model, 
     return status;
 }
 
+// text: Bounded, null-terminated label or opaque identity from the snapshot.
+// seed: Hash state when combining the two parts of a followed turn.
+// Exception: None.
+static uint64_t hash_sound_identity(const char *text, uint64_t seed = 14695981039346656037ULL)
+{
+    while (*text) seed = (seed ^ static_cast<uint8_t>(*text++)) * 1099511628211ULL;
+    return seed == 0 ? 1U : seed;
+}
+
+// technical: Correlated observation with its receiver timestamp.
+// age_at_receive_us: Source age sent by the host. The receiver can only make it older.
+// now_us: Receiver monotonic time.
+// Exception: None. Returns zero when the admission window is no longer open.
+static int64_t cody_now_sound_deadline(const LUNASHELL::CodexTechnicalSnapshot &technical,
+    uint64_t age_at_receive_us, int64_t now_us)
+{
+    constexpr uint64_t kFreshSoundUs = 4000000;
+    if (age_at_receive_us >= kFreshSoundUs || technical.received_at_us <= 0 || now_us < technical.received_at_us) {
+        return 0;
+    }
+    const auto remaining_at_receive_us = static_cast<int64_t>(kFreshSoundUs - age_at_receive_us);
+    return now_us - technical.received_at_us < remaining_at_receive_us
+        ? technical.received_at_us + remaining_at_receive_us : 0;
+}
+
+// model: Retains the audible edge and the optional shared speaker error.
+// observation: Live and visible projection, null if the page or source is unavailable.
+// phase: Visible pose eligible for a cue, or Quiet.
+// voice: Current voice observation or null when disabled in the build.
+// now_us: Receiver monotonic time.
+// Exception: None. Suppressed sounds are consumed so resuming sound cannot replay them.
+void update_cody_now_sound(DeviceEffectsModel &model, const LUNASHELL::CodexTechnicalObservation *observation,
+    CodyNowSoundPhase phase, const LUNASHELL::VoiceSnapshot *voice, int64_t now_us)
+{
+    auto &sound = model.cody_now_sound;
+    if (observation == nullptr || !model.prepared || model.preparation_error != ESP_OK) {
+        sound = {};
+        return;
+    }
+    const auto &activity = observation->link.activity;
+    const auto &technical = observation->technical;
+    if (!technical.data_valid || technical.data_stale || technical.last_error != ESP_OK ||
+        technical.revision != activity.revision || std::strcmp(technical.chat_id, activity.chat_id) != 0 ||
+        activity.chat_id[0] == '\0' || technical.turn_id[0] == '\0' ||
+        std::strspn(technical.turn_id, "0") == sizeof(technical.turn_id) - 1) {
+        sound = {};
+        return;
+    }
+    const auto turn = hash_sound_identity(technical.turn_id, hash_sound_identity(activity.chat_id));
+    const auto command = activity.state == LUNASHELL::CodexActivityState::Running
+        ? hash_sound_identity(activity.description) : 0;
+    const bool compacting = phase == CodyNowSoundPhase::Compacting;
+    const auto compaction = compacting && technical.compaction_valid &&
+        technical.compaction == LUNASHELL::CodexCompactionState::Active ? technical.compaction_sequence : 0;
+    if (sound.turn != turn) {
+        // Opening the page, reconnecting or changing chats establishes a baseline. A retained pose stays quiet.
+        sound = {turn, command, compaction, 0, CodexAudioCue::None, compacting};
+        return;
+    }
+    if (compacting) {
+        if (!sound.compacting || compaction == 0) sound.pending = CodexAudioCue::None;
+        if (compaction != 0 && compaction != sound.compaction_sequence) {
+            sound.compaction_sequence = compaction;
+            sound.deadline_us = technical.compaction_age_valid
+                ? cody_now_sound_deadline(technical, technical.compaction_age_at_receive_us, now_us) : 0;
+            sound.pending = CodexAudioCue::MuseTensionA;
+        }
+    } else if (sound.compacting || command != sound.command_label) {
+        sound.pending = CodexAudioCue::None;
+        if (!sound.compacting && phase == CodyNowSoundPhase::Typing && command != 0 && technical.activity_age_valid) {
+            sound.deadline_us = cody_now_sound_deadline(technical, technical.activity_age_at_receive_us, now_us);
+            sound.pending = CodexAudioCue::Editing;
+        }
+    }
+    sound.compacting = compacting;
+    sound.command_label = command;
+    if (phase == CodyNowSoundPhase::Quiet) sound.pending = CodexAudioCue::None;
+    if (sound.pending == CodexAudioCue::None) return;
+    if (now_us >= sound.deadline_us || (voice != nullptr &&
+        (!voice_input_stopped(voice->input.phase) || !voice_sound_state_known(*voice, now_us)))) {
+        sound.pending = CodexAudioCue::None;
+        return;
+    }
+    lunashell_audio_cue_status_t status{};
+    const auto error = notify_pet_expression(sound.pending, status);
+    if (error != ESP_OK && error != model.muse_audio_error) {
+        ESP_LOGW(kTag, "Cody Now cue 0x%x failed (%s)", static_cast<unsigned>(sound.pending), esp_err_to_name(error));
+    }
+    model.muse_audio_error = error;
+    if (error != ESP_OK || status.state != LUNASHELL_CUE_DROPPED_BUSY) sound.pending = CodexAudioCue::None;
+}
+
 // model: Retained effect identities and canonical projection scratch, never a scene-owned cache.
 // status: Existing canonical status used for source admission and connection edges.
 // status_valid: Read success for status; false never manufactures a disconnection event.
@@ -1213,6 +1309,7 @@ esp_err_t update_device_effects(DeviceEffectsModel &model,
         model.event_sound = {};
         model.connection_known = false;
         model.charging_known = false;
+        model.charging_started_us = 0;
         model.connection_lost_at_us = 0;
         model.wifi_edge_since_us = 0;
     }

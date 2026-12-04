@@ -678,7 +678,6 @@ class DeviceStudioWindow:
         self.wifi_pending_index = 0
         self.wifi_last_key_at = 0.0
         self.wifi_result = ""
-        self.show_battery_percentage = True
         self.simulated_ble_name = f"AiGadget-{randbits(24):06X}"
         self.pairing_attempted = False
         self.page = 0
@@ -1578,7 +1577,20 @@ class DeviceStudioWindow:
                                     WIFI_CONNECTION_COLOR, self.open_wifi_choices)
         self.sidebar(draw, -1, self.back)
 
-    # self: Synthetic status chrome; host clock and loopback link are never firmware observations.
+    # snapshot: Synthetic link and presence records emitted by the legacy preview.
+    # Returns observation, fresh PC link and fresh Codex presence for both status views.
+    @staticmethod
+    def simulated_link_status(snapshot):
+        observed = snapshot.source == "SIMULATED" and snapshot.state is not LinkState.STOPPED
+        linked = (observed and snapshot.network_ready and snapshot.state is LinkState.CONNECTED
+                  and snapshot.ready_age_ms is not None and 0 <= snapshot.ready_age_ms < 8000)
+        presence = snapshot.app_presence
+        codex_open = (linked and presence.valid and presence.error == 0 and presence.state.value == "open"
+                      and 0 <= presence.receipt_age_ms < 8000
+                      and 0 <= presence.source_age_ms + presence.receipt_age_ms < 60000)
+        return observed, linked, codex_open
+
+    # self: Synthetic status chrome for the legacy preview.
     # image: Logical framebuffer receiving the compact toolbar before rotation.
     # snapshot: Explicitly simulated loopback state.
     # now: Monotonic time for the visibility fade.
@@ -1590,18 +1602,24 @@ class DeviceStudioWindow:
         # Blend the chrome over the actual pixels of every scene, including the globe.
         layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(layer)
-        wall = time.localtime()
-        draw.text((233, 20), time.strftime("%a %d %b %Y", wall).upper(), font=font(10),
-                  fill=(*MUTED, 255), anchor="mt")
-        draw.text((233, 34), time.strftime("%H:%M", wall), font=font(15),
-                  fill=(*FOREGROUND, 255), anchor="mt")
-        # The loopback has no measured RSSI, BLE telemetry or physical battery.
-        setup_icon(draw, "wifi", (110, 69), 20, (*MUTED, 255))
-        setup_icon(draw, "bluetooth", (161, 44), 18, (*MUTED, 255))
-        draw.rounded_rectangle((335, 61, 358, 76), radius=2, outline=(*MUTED, 255), width=2)
-        draw.rectangle((359, 65, 361, 72), fill=(*MUTED, 255))
-        if self.show_battery_percentage:
-            draw.text((364, 67), "N/A", font=font(10), fill=(*MUTED, 255))
+        # The loopback supplies neither a measured battery level nor measured Wi-Fi strength.
+        muted = (*device_rgb("chrome", "status_muted"), 255)
+        draw.rounded_rectangle((171, 40, 195, 57), radius=3, outline=muted, width=2)
+        draw.rectangle((196, 46, 198, 51), fill=muted)
+        draw.arc((220, 39, 246, 61), 216, 324, fill=muted, width=2)
+        draw.arc((225, 45, 241, 61), 216, 324, fill=muted, width=2)
+        draw.line((230, 56, 235, 56), fill=muted, width=2)
+        _, _, codex_open = self.simulated_link_status(snapshot)
+        ink = (*device_rgb("primary", "muted"), 255) if codex_open else muted
+        draw.line(((284, 56), (274, 56), (269, 53), (268, 49), (269, 45), (274, 43),
+                   (277, 39), (283, 39), (287, 44), (290, 45), (292, 48), (291, 52)),
+                  fill=ink, width=2, joint="curve")
+        draw.line(((274, 46), (277, 49), (274, 52)), fill=ink, width=2)
+        draw.line((279, 52, 283, 52), fill=ink, width=2)
+        if codex_open:
+            draw.line(((285, 56), (288, 59), (294, 53)), fill=(*device_rgb("chrome", "status_ready"), 255), width=2)
+        else:
+            draw.line((286, 57, 293, 57), fill=muted, width=2)
         layer.putalpha(layer.getchannel("A").point(lambda alpha: round(alpha * opacity)))
         image.paste(layer, (0, 0), layer)
 
@@ -2362,13 +2380,7 @@ class DeviceStudioWindow:
     # now: Monotonic frame time for the title viewport.
     def draw_device_summary(self, draw, snapshot, now, show_options=True):
         self.screen_title(draw, "Device", 82)
-        observed = snapshot.source == "SIMULATED" and snapshot.state is not LinkState.STOPPED
-        linked = (observed and snapshot.network_ready and snapshot.state is LinkState.CONNECTED
-                  and snapshot.ready_age_ms is not None and 0 <= snapshot.ready_age_ms < 8000)
-        presence = snapshot.app_presence
-        codex_open = (linked and presence.valid and presence.error == 0 and presence.state.value == "open"
-                      and 0 <= presence.receipt_age_ms < 8000
-                      and 0 <= presence.source_age_ms + presence.receipt_age_ms < 60000)
+        observed, linked, codex_open = self.simulated_link_status(snapshot)
         if not observed:
             codex, codex_color = "Unavailable", MUTED
         elif codex_open:

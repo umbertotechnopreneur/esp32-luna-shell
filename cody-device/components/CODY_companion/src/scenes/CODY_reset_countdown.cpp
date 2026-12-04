@@ -2,6 +2,7 @@
 #include "CODY_title_style.hpp"
 #include "CODY_theme_generated.hpp"
 #include "CODY_ui_components.hpp"
+#include "CODY_typography.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,7 +36,8 @@ constexpr uint16_t kFaceWidth = 74;
 constexpr uint16_t kFaceHeight = 74;
 constexpr uint16_t kHalfFace = kFaceHeight / 2U;
 constexpr uint16_t kFoldInset = 4;
-constexpr const char *kUnits[]{"DAYS", "HRS", "MIN", "SEC"};
+constexpr const char *kUnits[]{"Days", "Hrs", "Min", "Sec"};
+constexpr const char *kMonths[]{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 constexpr uint16_t kCanvasSize = 466;
 constexpr float kCenter = kCanvasSize / 2.f;
 constexpr float kInnerEdge = 223.5f;
@@ -333,7 +335,7 @@ void split_duration(uint64_t seconds, std::array<unsigned, 4> &values)
 esp_err_t prepare_tiles(ResetCountdownPresentation &presentation, const ResetCountdownView &view,
     const CODY2D::MonoFont &title_font, const CODY2D::MonoFont &body_font)
 {
-    const bool animate = view.status == ResetCountdownStatus::Active && view.flip_progress < kResetCountdownFlipComplete;
+    const bool animate = view.flip_progress < kResetCountdownFlipComplete;
     std::array<unsigned, 4> current{};
     std::array<unsigned, 4> previous{};
     split_duration(view.remaining_seconds, current);
@@ -375,18 +377,18 @@ bool has_account_data(ResetCountdownStatus status)
 
 // presentation: Fixed owner of the reset metadata.
 // view: Admitted account fields and independently valid countdown status.
-// font: Native monospace metadata font.
+// font: Native monospace font for status and allowance values.
 // Exception: Returns original caption or formatting error.
 esp_err_t prepare_metadata(ResetCountdownPresentation &presentation, const ResetCountdownView &view,
     const CODY2D::MonoFont &font)
 {
     const char *status = nullptr;
     switch (view.status) {
-    case ResetCountdownStatus::Unavailable: status = "Codex usage unavailable"; break;
+    case ResetCountdownStatus::Unavailable: status = "Weekly limit unavailable"; break;
     case ResetCountdownStatus::TimeUnavailable: status = "Device time unavailable"; break;
-    case ResetCountdownStatus::Stale: status = "Codex usage stale"; break;
+    case ResetCountdownStatus::Stale: status = "Weekly limit out of date"; break;
     case ResetCountdownStatus::Elapsed:
-        status = view.saved ? "Reset passed - sync Codex" : "Reset time passed";
+        status = view.saved ? "Reset passed. Reconnect" : "Waiting for renewed limit";
         break;
     case ResetCountdownStatus::Active: break;
     }
@@ -408,19 +410,25 @@ esp_err_t prepare_metadata(ResetCountdownPresentation &presentation, const Reset
             offset < 0 ? '-' : '+', minutes / 60U, minutes % 60U);
         if (count < 0 || static_cast<size_t>(count) >= sizeof(timezone)) { return ESP_ERR_INVALID_SIZE; }
     }
-    const int date = std::snprintf(line, sizeof(line), "%s %04u-%02u-%02u %02u:%02u",
-        timezone, static_cast<unsigned>(fields.year), static_cast<unsigned>(fields.month),
-        static_cast<unsigned>(fields.day), static_cast<unsigned>(fields.hour), static_cast<unsigned>(fields.minute));
+    const int date = std::snprintf(line, sizeof(line), "%u %s  %02u:%02u  %s",
+        static_cast<unsigned>(fields.day), kMonths[fields.month - 1U],
+        static_cast<unsigned>(fields.hour), static_cast<unsigned>(fields.minute), timezone);
     if (date < 0 || static_cast<size_t>(date) >= sizeof(line)) { return ESP_ERR_INVALID_SIZE; }
-    esp_err_t error = add_caption(presentation, font, line, {73, 314, 320, 26}, kWhite);
+    esp_err_t error = add_caption(presentation, Typography::secondary(), line, {73, 314, 320, 26}, kMuted);
     if (error != ESP_OK) { return error; }
     if (view.status == ResetCountdownStatus::Elapsed) { return ESP_OK; }
 
     const unsigned basis_points = fields.remaining_basis_points;
-    const char *label = view.saved ? "at last update" : "remaining";
-    const int percent = basis_points % 100U == 0
-        ? std::snprintf(line, sizeof(line), "%u%% %s", basis_points / 100U, label)
-        : std::snprintf(line, sizeof(line), "%u.%02u%% %s", basis_points / 100U, basis_points % 100U, label);
+    if (!view.saved && basis_points == 0) {
+        return add_caption(presentation, font, "0% left - limit reached", {73, 346, 320, 26}, kError);
+    }
+    const char *label = view.saved ? "left at last update" : "left";
+    const unsigned whole = basis_points / 100U;
+    const unsigned fraction = basis_points % 100U;
+    int percent = 0;
+    if (fraction == 0) percent = std::snprintf(line, sizeof(line), "%u%% %s", whole, label);
+    else if (fraction % 10U == 0) percent = std::snprintf(line, sizeof(line), "%u.%u%% %s", whole, fraction / 10U, label);
+    else percent = std::snprintf(line, sizeof(line), "%u.%02u%% %s", whole, fraction, label);
     if (percent < 0 || static_cast<size_t>(percent) >= sizeof(line)) { return ESP_ERR_INVALID_SIZE; }
     return add_caption(presentation, font, line, {73, 346, 320, 26}, view.saved ? kMuted : kAccent);
 }
@@ -483,7 +491,7 @@ esp_err_t prepare_reset_countdown(const ResetCountdownView &view,
         return attach_content(presentation, content);
     }
     esp_err_t error = begin_preparation(presentation, title_font, body_font);
-    if (error == ESP_OK) { error = add_caption(presentation, title_font, "Codex reset", {73, 83, 320, 48}, kWhite); }
+    if (error == ESP_OK) { error = add_caption(presentation, title_font, "Weekly limit reset", {73, 83, 320, 48}, kWhite); }
     const bool has_duration = view.status == ResetCountdownStatus::Active || view.status == ResetCountdownStatus::Elapsed;
     if (error == ESP_OK && has_duration) { error = prepare_tiles(presentation, view, title_font, body_font); }
     if (error == ESP_OK) { error = prepare_metadata(presentation, view, body_font); }

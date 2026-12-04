@@ -47,7 +47,8 @@
     "statistics": {
       "source_age_ms": 0,
       "credits_kind": "finite",
-      "credit_milliunits": 42500,
+      "credit_milliunits": 20739000,
+      "credit_reference_milliunits": 50000000,
       "reset_vouchers": 2
     }
   }

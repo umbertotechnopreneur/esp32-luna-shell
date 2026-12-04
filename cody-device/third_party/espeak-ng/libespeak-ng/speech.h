@@ -59,7 +59,12 @@ extern "C"
 #if defined(_WIN32) || defined(_WIN64) // Windows
 
 #define PLATFORM_WINDOWS 1
+#if defined(CODY_HOST_SIMULATOR)
+// Cody's embedded asset registry uses the same slash-separated paths on every target.
+#define PATHSEP '/'
+#else
 #define PATHSEP '\\'
+#endif
 #define N_PATH_HOME_DEF  230
 #define NO_VARIADIC_MACROS
 
