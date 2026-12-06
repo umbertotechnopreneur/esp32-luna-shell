@@ -61,6 +61,7 @@ struct DeviceChrome {
 // The warning retains one indexed frame until all display transfers retire.
 struct DevicePowerNotice {
     PixelAvatarFrame portrait{};
+    MuseAppearance appearance{};
     std::array<char, 16> level_text{};
     CODY2D::TextLine level{};
     CODY2D::TextLine hint{};
@@ -98,9 +99,10 @@ esp_err_t draw_device_chrome(const DeviceChrome &chrome, CODY2D::Surface strip,
 // charging: Current, brief acknowledgment of measured charging.
 // home: Whether the surface has the full-size Cody.
 // character_theme: Confirmed selection for the shared artwork.
+// appearance: The pet's confirmed palette, including monochrome, for the warning portrait.
 // Exception: Returns any avatar composition or text preparation error.
 esp_err_t prepare_device_power_notice(DevicePowerNotice &notice, const BatteryAlertNotice &battery,
-    bool charging, bool home, uint8_t character_theme);
+    bool charging, bool home, uint8_t character_theme, const MuseAppearance &appearance = {});
 
 // notice: Prepared overlay, borrowed until display retirement.
 // strip: Native writable tile.

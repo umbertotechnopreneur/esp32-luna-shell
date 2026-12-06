@@ -14,8 +14,12 @@
  *
  * VBWR E */
 
+#include "sdkconfig.h"
 #include "CODY_settings.hpp"
 #include "CODY_settings_state.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_standalone_profile.hpp"
+#endif
 #include "LUNASHELL_settings.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_clock.hpp"
@@ -25,7 +29,6 @@
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
 #include "LUNASHELL_tts.hpp"
 #endif
-#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <cstring>
@@ -1190,6 +1193,18 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
         SettingsState::publish_load_failure(error);
         return error;
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    StandaloneProfile profile{};
+    error = load_standalone_profile(profile);
+    if (error != ESP_OK) {
+        SettingsState::publish_load_failure(error);
+        return error;
+    }
+    loaded.onboarding_tour_step = static_cast<uint8_t>(profile.step == MuseSetupStep::Complete ?
+        OnboardingTourStep::Completed : OnboardingTourStep::Buttons);
+    // The standalone pairing decision belongs to the profile. There is no desktop setup gate.
+    loaded.setup_progress_pending = false;
+#else
     uint32_t tour_step = 0;
     error = store.getUInt32(kOnboardingTourKey, &tour_step);
     if (error == ESP_ERR_NVS_NOT_FOUND) {
@@ -1221,6 +1236,7 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
         SettingsState::publish_load_failure(error);
         return error;
     }
+#endif
 #if CONFIG_LUNASHELL_CODY_FORCE_FIRST_BOOT
     loaded.force_first_boot = true;
 #endif

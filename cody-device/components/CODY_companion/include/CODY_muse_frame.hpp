@@ -61,6 +61,10 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
 // Exception: None. Changes palette only, with no effect on animation or pixels.
 void apply_muse_character_theme(PixelAvatarFrame &frame, uint8_t theme_id);
 
+// appearance: Draft or confirmed settings shown by the color editor.
+// Exception: None. Returns the selected light coat's native RGB565 swatch.
+uint16_t muse_coat_swatch(const MuseAppearance &appearance);
+
 // seed: Artistic PRNG seed; zero selects the default, nonzero startup seed.
 // Starts a fresh animation sequence. Subsequent inputs use a new elapsed clock.
 // Only the animation owner may call this between render operations.

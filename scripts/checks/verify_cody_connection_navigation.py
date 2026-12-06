@@ -286,7 +286,7 @@ def exercise(directory, mode):
                                      "utc_offset_minutes": 0 if standalone or test_voice or touch_voice or event_audio else None}})
     device.start()
     if mode == "--standalone-boot":
-        # Hold through the birth. Only a fresh touch after the first visible prompt may lead to Home.
+        # Hold through the birth. Only a fresh touch on the visible portrait may open the name editor.
         device.touch(True, 233, 200)
         with ThreadPoolExecutor(max_workers=1) as workers:
             ready = workers.submit(device.boot_completed)
@@ -412,19 +412,46 @@ def exercise(directory, mode):
         if "Boot disk animation completed:" not in lines:
             raise AssertionError("No retired floppy animation")
         if mode == "--standalone-boot":
+            # Each wizard page reuses the greeting scene. Wait for the specific step produced by this tap.
+            def advance_setup(point, step):
+                offset = log.stat().st_size
+                tap(point)
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline:
+                    with log.open("rb") as stream:
+                        stream.seek(offset)
+                        if f"Muse setup step: {step}".encode() in stream.read():
+                            time.sleep(0.7)
+                            return
+                    time.sleep(0.1)
+                raise AssertionError(f"Muse did not enter the {step} step")
+
             birth = lines.find("Muse introduction completed")
             if birth < 0 or lines.find("Standalone first meeting: Touch Muse") < birth:
                 raise AssertionError("The local invitation must follow the retired birth animation")
             device.touch(False, 0, 0)
             time.sleep(0.7)
             assert_inert((233, 420))
-            if "Atlas route entered: companion-idle" in log.read_text(encoding="utf-8", errors="replace"):
+            first_log = log.read_text(encoding="utf-8", errors="replace")
+            if "Muse setup step: name" in first_log or "Atlas route entered: companion-idle" in first_log:
                 raise AssertionError("A held or outside touch acknowledged the first greeting")
             capture("standalone-greeting")
-            navigate((233, 200), "companion-idle")
+            advance_setup((233, 200), "name")
+            # Append the native keyboard's first letter to the prefilled nickname.
+            tap((66, 174))
+            time.sleep(0.45)
+            capture("standalone-name")
+            advance_setup((233, 405), "color")
+            tap((295, 274))
+            time.sleep(0.45)
+            tap((233, 363))
+            time.sleep(0.45)
+            capture("standalone-monochrome")
+            advance_setup((233, 412), "pairing")
+            navigate((233, 391), "companion-idle")
         else:
             wait_route("companion-idle")
-            if "Muse introduction completed" in lines or "Standalone first meeting:" in lines:
+            if any(marker in lines for marker in ("Muse introduction completed", "Standalone first meeting:", "Muse setup step: name")):
                 raise AssertionError("Restart repeated a completed standalone birth or first meeting")
         home = capture("standalone-home" if mode == "--standalone-boot" else "standalone-restart")
         if home.crop((150, 140, 316, 280)).convert("L").getextrema()[1] < 80:

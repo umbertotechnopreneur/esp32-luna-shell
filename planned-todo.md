@@ -1,3 +1,7 @@
+> **File name** `planned-todo.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\planned-todo.md`<br>
+> **Path relative to the repository root** `planned-todo.md`
+
 ```diff
 + [######--------------------] 23% - CODY-NEXT design / implementation
 ```
@@ -14,6 +18,10 @@ table and affected subtask markers at the same checkpoint.
 # Deferred work
 
 Activate a stable ID in [TODO.md](TODO.md) before starting deferred work.
+
+## CODY-STANDALONE-1C.1 — Local OpenAI setup portal
+
+Planned immediately after standalone 1C and before 1D. Activate it when the owner starts the local portal milestone. The phone and computer share one HTTPS form served by Cody. Its round display switches between an address QR and a readable URL, IP, temporary password and connection instructions. The implementation and acceptance criteria live in the [standalone project](docs/cody/standalone-voice-design.md#milestone-1c1-local-setup-portal-planned).
 
 ## CODY-NEXT - Domain model and Muse implementation plan
 
@@ -1374,3 +1382,6 @@ The four-panel Home contract is in [Cody layout](docs/cody/layout.md).
 | Energy research | Measure AFE/transport cadence and actual component currents. BOOT interrupt work needs debounce/rearm/hold ownership; idle CCP still needs deadlines. Compare Wi-Fi power-save, 40-MHz floor/Light-sleep and USB reconnect; retain unsafe SOF exclusion. Consider 2-Hz dim acquisition only with Full Snapshot cadence and measured 600-ms P99 wake. Battery-absent ADC disable needs BAT_INSERT reenable/settling evidence. Future PCB may route PMU IRQ to an RTC GPIO. |
 | Maintenance | Transactional banner updates only after a banner-policy decision; scoped GNSS parser extraction with separately requested coverage; extract hardware/audio/Leg/settings presenters without changing navigation/bindings or promising Cody RAM gains. |
 
+> **File name** `planned-todo.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\planned-todo.md`<br>
+> **Path relative to the repository root** `planned-todo.md`

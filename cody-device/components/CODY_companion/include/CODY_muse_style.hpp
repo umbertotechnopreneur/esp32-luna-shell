@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "CODY_muse_appearance.hpp"
+
 namespace CODY {
 
 // Discrete pixel shapes remain legible on the original 64 x 64 artwork grid.
@@ -83,6 +85,7 @@ struct MuseVisualStyle {
     float pose_transition_seconds = 0.28f; // Valid range 0..3 seconds.
     uint8_t character_theme = 0; // Stable character theme ID; unknown IDs use Classic.
     MuseEmotion emotion = MuseEmotion::None;
+    MuseAppearance appearance{};
 };
 
 } // namespace CODY

@@ -62,6 +62,9 @@
 #include "CODY_screen_resources.hpp"
 #include "CODY_muse_themes.hpp"
 #include "CODY_settings.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_standalone_profile.hpp"
+#endif
 #include "CODY_page_marks.hpp"
 #include "CODY_gradient_text.hpp"
 #include "CODY_theme_generated.hpp"
@@ -275,6 +278,9 @@ enum class Work : uint8_t {
     TestSynthVoice,
     EventSpeech,
     SaveTourStep,
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    SaveMuseProfile,
+#endif
     SyncNetworkTime,
     SaveCounterPin,
 };
@@ -350,6 +356,9 @@ enum class OnboardingAction : uint8_t {
     WhatsAppSetup = 70,
     ReplayTutorial = 71,
     BackToSettings = 72,
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    PersonalizeMuse = 73,
+#endif
 };
 enum class GestureAxis : uint8_t { Undecided, Horizontal, Vertical };
 
@@ -883,6 +892,28 @@ bool s_online_presentation_current = false;
 bool s_first_boot_persisted = false;
 bool s_first_run_guide = false;
 bool s_first_run_guide_replay = false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// A single immutable profile travels with each admitted write; only the internal-stack worker writes NVS.
+StandaloneProfile s_muse_draft{};
+StandaloneProfile s_muse_write{};
+MuseSetupStep s_muse_next = MuseSetupStep::Greeting;
+bool s_muse_open_wifi = false;
+bool s_muse_editing = false;
+const char *s_muse_hint = nullptr;
+uint32_t s_muse_revision = 0;
+uint32_t s_muse_retired_revision = 0;
+enum class MuseControl : uint8_t { None, Hue, Saturation, Mono, Next, Back, Voice, Wifi, Skip };
+MuseControl s_muse_contact = MuseControl::None;
+constexpr CODY2D::Rect kMuseHue{108, 251, 250, 44};
+constexpr CODY2D::Rect kMuseSaturation{108, 296, 250, 44};
+constexpr CODY2D::Rect kMuseMono{108, 342, 250, 43};
+constexpr CODY2D::Rect kMuseNext{151, 389, 164, 46};
+constexpr CODY2D::Rect kMuseVoice{102, 256, 262, 48};
+constexpr CODY2D::Rect kMuseWifi{102, 313, 262, 48};
+constexpr CODY2D::Rect kMuseSkip{123, 368, 220, 49};
+std::array<uint16_t, 24> s_muse_hue_colors{};
+std::array<uint16_t, 24> s_muse_saturation_colors{};
+#endif
 enum class FirstRunIntro : uint8_t { None, Welcome, Connect };
 // The setup preference remains durable until Wi-Fi succeeds; these pages are
 // intentionally replayed after a restart before that decision is saved.
@@ -1239,6 +1270,13 @@ void execute_command(const Command &command, Result &result)
         result.error = persist_first_boot(false);
         return;
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (command.work == Work::SaveMuseProfile) {
+        result.error = command.generation == s_presentation_generation.load(std::memory_order_acquire)
+            ? save_standalone_profile(s_muse_write) : ESP_ERR_INVALID_STATE;
+        return;
+    }
+#endif
     if (command.work == Work::SaveTourStep) {
         result.error = command.generation == s_presentation_generation.load(std::memory_order_acquire)
             ? persist_onboarding_tour_step(command.attempt) : ESP_ERR_INVALID_STATE;
@@ -1336,14 +1374,25 @@ void execute_command(const Command &command, Result &result)
         result.error = start_audio_audition();
 #else
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        constexpr char text[] = "Hi, I'm Cody. I'm happy you're here.";
+        StandaloneProfile profile{};
+        result.error = read_standalone_profile(profile);
+        if (result.error != ESP_OK) return;
+        constexpr char greeting[] = "Hi, I'm %s. I'm happy you're here.";
+        char text[sizeof(greeting) + sizeof(profile.name)]{};
+        const int bytes = std::snprintf(text, sizeof(text), greeting, profile.name);
+        if (bytes < 0 || static_cast<size_t>(bytes) >= sizeof(text)) {
+            result.error = ESP_ERR_INVALID_SIZE;
+            return;
+        }
+        const size_t text_bytes = static_cast<size_t>(bytes);
 #else
         constexpr char text[] = "Hello from Cody";
+        constexpr size_t text_bytes = sizeof(text) - 1U;
 #endif
         LUNASHELL::SpeechRequest request{};
         request.language = LUNASHELL::SpeechLanguage::English;
         request.text = text;
-        request.text_bytes = sizeof(text) - 1U;
+        request.text_bytes = text_bytes;
         result.error = LUNASHELL::request_speech(request, result.speech_request_id);
 #endif
 #else
@@ -1827,7 +1876,7 @@ bool options_next_page_available()
 {
     if (s_route != Route::MakeItYours10 || s_preference_error != ESP_OK) return false;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    if (on_options_menu()) return false;
+    if (on_options_menu()) return s_options_page == OptionsPage::Menu;
 #endif
     if (on_quick_guide()) return true; // The last guide page admits explicit completion.
     const auto *page = options_page_definition(s_options_page);
@@ -1946,6 +1995,9 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
     case OnboardingAction::SkipTour:
         label = "Skip tour";
         break;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::PersonalizeMuse: label = "Personalize Muse"; break;
+#endif
     case OnboardingAction::OpenAbout:
         label = "About";
         break;
@@ -2929,10 +2981,123 @@ uint16_t line_visible_characters(const SceneFrame &scene, uint8_t index, uint16_
     return scene_content_characters(scene, preceding, 0) == preceding ? length : 0;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// strip: Current RGB565 display tile.
+// row: Logical top of the tile.
+// column: Logical left of the tile.
+// left: Left edge of the palette mark.
+// top: Top edge of the palette mark.
+// width: Palette mark width.
+// height: Palette mark height.
+// color: Native RGB565 color for this mark.
+// Exception: Propagates the native rectangle error.
+static esp_err_t paint_muse_mark(CODY2D::Surface strip, uint16_t row, uint16_t column,
+    int left, int top, int width, int height, uint16_t color)
+{
+    const int x0 = std::max<int>(column, left), x1 = std::min<int>(column + strip.width, left + width);
+    const int y0 = std::max<int>(row, top), y1 = std::min<int>(row + strip.height, top + height);
+    if (x1 <= x0 || y1 <= y0) return ESP_OK;
+    return CODY2D::fill_rect(strip, {static_cast<uint16_t>(x0 - column), static_cast<uint16_t>(y0 - row),
+        static_cast<uint16_t>(x1 - x0), static_cast<uint16_t>(y1 - y0)}, color);
+}
+
+// state: Display-owned content whose text was prepared before rendering.
+// strip: Borrowed tile clipped to one safe circular band.
+// row: Logical top of the tile.
+// column: Logical left of the tile.
+// Exception: Propagates the first native draw error.
+static esp_err_t draw_muse_choices(const void *state, CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    const auto &view = *static_cast<const ContentView *>(state);
+    auto error = UI::draw_navigation_button(UI::lateral_navigation_button(NavigationDirection::Previous),
+        strip, row, column, 255, kPairingBackground);
+    for (uint8_t i = 0; i < view.line_count && error == ESP_OK; ++i) {
+        const auto &line = view.lines[i];
+        error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
+    }
+    if (error != ESP_OK || s_muse_draft.step != MuseSetupStep::Color) return error;
+    for (unsigned track = 0; track < 2 && error == ESP_OK; ++track) {
+        const auto &colors = track == 0 ? s_muse_hue_colors : s_muse_saturation_colors;
+        const auto bounds = track == 0 ? kMuseHue : kMuseSaturation;
+        const int top = bounds.y + 28;
+        for (unsigned i = 0; i < colors.size() && error == ESP_OK; ++i) {
+            const int left = bounds.x + i * bounds.width / colors.size();
+            const int right = bounds.x + (i + 1) * bounds.width / colors.size();
+            error = paint_muse_mark(strip, row, column, left, top, right - left, 9, colors[i]);
+        }
+        const int value = track == 0 ? s_muse_draft.appearance.hue_degrees : s_muse_draft.appearance.saturation_percent;
+        const int x = bounds.x + value * (bounds.width - 3) / (track == 0 ? 359 : 100);
+        if (error == ESP_OK) error = paint_muse_mark(strip, row, column, x, top - 2, 3, 13, Theme::text_bright);
+    }
+    return error;
+}
+
+// scene: Dedicated local setup surface, using the shared Wi-Fi keyboard buffers while Name owns them.
+// Exception: Preserves preparation and circular layout errors.
+static esp_err_t attach_muse_setup(SceneFrame &scene)
+{
+    SceneContent content{};
+    esp_err_t error = ESP_OK;
+    if (s_muse_draft.step == MuseSetupStep::Name) {
+        error = prepare_text_entry_view(s_local_wifi.entry, s_muse_hint ? s_muse_hint : "Name your Muse",
+            "Next", s_local_wifi.keyboard, content);
+    } else {
+        // Disjoint bands fit the circle, including the left Back control and the lower action.
+        static constexpr DamageRect bands[] = {{104, 55, 362, 88}, {10, 202, 456, 264},
+            {100, 264, 366, 386}, {142, 386, 324, 436}};
+        content.bounds = {10, 55, 456, 436};
+        content.body_bands = bands;
+        content.body_band_count = std::size(bands);
+        content.state = &s_view;
+        content.draw_rows = draw_muse_choices;
+        s_view.line_count = 0;
+        const bool color = s_muse_draft.step == MuseSetupStep::Color;
+        auto add = [&](const char *text, uint16_t y, uint16_t width, bool heading = false) {
+            if (error != ESP_OK) return;
+            auto &line = s_view.lines[s_view.line_count++];
+            error = UI::prepare_text(heading ? Typography::system() : Typography::secondary(), text,
+                {static_cast<uint16_t>((466 - width) / 2), y, width, 28}, Theme::text_bright, line, 32);
+        };
+        add(s_muse_hint ? s_muse_hint : color ? "Muse color" : "Wake word: Sofi", 57, 244, true);
+        if (color) {
+            add("Hue", 250, 248);
+            add("Saturation", 295, 248);
+            add(s_muse_draft.appearance.monochrome ? "Black & white: on" : "Black & white: off", 347, 248);
+            add(s_muse_editing ? "Save" : "Next", 394, 160);
+            for (size_t i = 0; i < s_muse_hue_colors.size(); ++i) {
+                auto sample = s_muse_draft.appearance;
+                sample.monochrome = false;
+                sample.saturation_percent = 100;
+                sample.hue_degrees = static_cast<uint16_t>(359U * i / (s_muse_hue_colors.size() - 1));
+                s_muse_hue_colors[i] = muse_coat_swatch(sample);
+                sample.hue_degrees = s_muse_draft.appearance.hue_degrees;
+                sample.saturation_percent = static_cast<uint8_t>(100U * i / (s_muse_saturation_colors.size() - 1));
+                s_muse_saturation_colors[i] = muse_coat_swatch(sample);
+            }
+        } else {
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+            add("Hear my name", 266, 244);
+#else
+            add("Voice unavailable", 266, 244);
+#endif
+            add("Set up Wi-Fi", 322, 244);
+            add("Skip pairing", 378, 176);
+        }
+    }
+    if (error != ESP_OK) return error;
+    content.revision = ++s_muse_revision;
+    content.control_revision = ++s_navigation_revision;
+    return set_scene_content(scene, content);
+}
+#endif
+
 // scene: Valid route receiving the current content revision.
 // Exception: Returns scene-content or duplicate-caption validation errors without replacing the frame.
 esp_err_t attach_content(SceneFrame &scene)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::MuseSetup) return attach_muse_setup(scene);
+#endif
     uint16_t preceding = scene.definition->title_visible ? scene.title.text.length : 0;
     for (uint8_t index = 0; index < s_view.line_count; ++index) {
         if (is_codex_event_route(s_route) && index < s_event_plan.line_count) {
@@ -3645,6 +3810,9 @@ MenuAppearance menu_appearance(OnboardingAction action)
     case OnboardingAction::RestartDevice: return {Icon::Retry, Theme::accent_cyan};
     case OnboardingAction::FactoryReset: return {Icon::Close, Theme::accent_error_icon};
     case OnboardingAction::QuickGuide: return {Icon::PlanEducation, Theme::secondary_default};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::PersonalizeMuse: return {Icon::Gear, Theme::accent_warm};
+#endif
     case OnboardingAction::OpenAbout: return {Icon::PlanAccount, Theme::primary_muted};
     case OnboardingAction::ThirdParty: return {Icon::PlanPro, Theme::accent_cyan};
     case OnboardingAction::Prices: return {Icon::Statistics, Theme::accent_cyan};
@@ -3812,12 +3980,14 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     if (on_options_menu()) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         constexpr OnboardingAction actions[] = {
-            OnboardingAction::NetworkSetup, OnboardingAction::SynthOptions,
+            OnboardingAction::PersonalizeMuse, OnboardingAction::NetworkSetup, OnboardingAction::SynthOptions,
             OnboardingAction::ScheduleBirthIntro, OnboardingAction::OpenAbout
         };
-        static_assert(std::size(actions) == kPreferencesPerPage);
-        for (const auto action : actions) {
-            error = append_options_action(action, !s_command_pending);
+        s_view.menu_page = s_options_page == OptionsPage::Menu ? 1 : 2;
+        s_view.menu_page_count = 2;
+        const size_t first = s_options_page == OptionsPage::Menu ? 0 : kPreferencesPerPage;
+        for (size_t i = first; i < std::size(actions) && i < first + kPreferencesPerPage; ++i) {
+            error = append_options_action(actions[i], !s_command_pending);
             if (error != ESP_OK) return error;
         }
         return prepare_action(OnboardingAction::None, false);
@@ -4582,6 +4752,7 @@ const SceneDefinition &device_scene_definition(Route route, const SceneDefinitio
 {
     switch (route) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case Route::MuseSetup:
     case Route::MuseGreeting: {
         static const auto greeting = [&base] {
             auto definition = with_pairing_theme(base, 82);
@@ -4817,6 +4988,7 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
     SceneId identity;
     switch (route) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case Route::MuseSetup:
     case Route::MuseGreeting: identity = SceneId::Greeting; break;
 #endif
     case Route::Hello04:
@@ -4941,7 +5113,15 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
     }
     s_hello_waits_for_touch = false;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    if (route == Route::MuseGreeting) {
+    if (route == Route::MuseSetup) {
+        s_local_wifi.keyboard_touch = {};
+        s_muse_contact = MuseControl::None;
+        s_muse_retired_revision = 0;
+        if (s_muse_draft.step == MuseSetupStep::Name) {
+            error = begin_text_entry(s_local_wifi.entry, kMuseNameCapacity);
+            if (error == ESP_OK) error = set_text_entry_text(s_local_wifi.entry, s_muse_draft.name);
+        }
+    } else if (route == Route::MuseGreeting) {
         s_view.line_count = 1;
         s_view.instant_lines[0] = true;
         error = prepare_caption("Touch Muse", 371, s_view.lines[0], 260);
@@ -6850,6 +7030,9 @@ esp_err_t prepare_about_project_link(SceneContent &content)
 // No parameters: cancel gesture recognition without synthesizing an acquired release.
 void cancel_onboarding_touch()
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    s_muse_contact = MuseControl::None;
+#endif
     s_swipe_active = false;
     s_local_wifi.keyboard_touch = {};
     s_local_wifi.touch_control = LocalWifiControl::None;
@@ -7015,8 +7198,15 @@ esp_err_t start_device_setup(SceneFrame &scene, bool first_boot, uint8_t tour_st
     OnboardingTourStep decoded{};
     if (!decode_onboarding_tour_step(tour_step, decoded)) return ESP_ERR_INVALID_ARG;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    s_first_run_guide = decoded != OnboardingTourStep::Completed;
-    return enter_route(s_first_run_guide ? Route::MuseGreeting : Route::CompanionIdle16, scene);
+    const auto profile_error = read_standalone_profile(s_muse_draft);
+    if (profile_error != ESP_OK) return profile_error;
+    s_muse_editing = false;
+    s_muse_hint = nullptr;
+    s_first_run_guide = s_muse_draft.step != MuseSetupStep::Complete;
+    if (!s_first_run_guide) return enter_route(Route::CompanionIdle16, scene);
+    ESP_LOGI(kTag, "Muse setup resumes: %s", s_muse_draft.step == MuseSetupStep::Greeting ? "greeting" :
+        s_muse_draft.step == MuseSetupStep::Name ? "name" : s_muse_draft.step == MuseSetupStep::Color ? "color" : "pairing");
+    return enter_route(s_muse_draft.step == MuseSetupStep::Greeting ? Route::MuseGreeting : Route::MuseSetup, scene);
 #endif
     if (kDeviceFirstSetup && decoded != OnboardingTourStep::Completed) {
         s_first_run_guide = true;
@@ -7111,6 +7301,36 @@ bool onboarding_muse_greeting_active()
 #endif
 }
 
+// No parameters. Other firmware profiles have no standalone first meeting.
+bool onboarding_muse_setup_active()
+{
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return s_route == Route::MuseSetup || s_route == Route::MuseGreeting;
+#else
+    return false;
+#endif
+}
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// scene: Successfully retired display scene; revision protects hidden controls during transitions.
+void onboarding_muse_frame_presented(const SceneFrame &scene)
+{
+    if (s_route != Route::MuseSetup || scene.content.revision != s_muse_revision) return;
+    ScenePresentation presentation{};
+    if (prepare_scene_presentation(scene, presentation) == ESP_OK && presentation.content_visible &&
+        presentation.opacity != 0) s_muse_retired_revision = s_muse_revision;
+}
+
+// appearance: Receives the draft for the display task only.
+bool onboarding_muse_appearance_preview(MuseAppearance &appearance)
+{
+    if (s_route != Route::MuseSetup ||
+        (s_muse_draft.step != MuseSetupStep::Color && s_muse_draft.step != MuseSetupStep::Pairing)) return false;
+    appearance = s_muse_draft.appearance;
+    return true;
+}
+#endif
+
 // No parameters: true on the existing connected dashboard route.
 bool onboarding_dashboard_active()
 {
@@ -7152,6 +7372,18 @@ bool onboarding_first_run_active()
 // No parameters: decorative pose follows the visible guide, never a sensor claim.
 uint8_t onboarding_guide_visual()
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::MuseSetup) {
+        if (s_muse_draft.step == MuseSetupStep::Color) return 1;
+        if (s_muse_draft.step == MuseSetupStep::Pairing) {
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+            if (s_speech_test_id && s_speech_test_state == LUNASHELL::SpeechState::Playing) return 3;
+#endif
+            return 1;
+        }
+        return 0;
+    }
+#endif
     if (onboarding_muse_greeting_active()) return 1;
     if (s_first_run_guide && ((s_route == Route::Hello04 && s_first_run_intro != FirstRunIntro::None) ||
         (s_route == Route::Online09 && s_first_run_wifi_pending))) return 3;
@@ -8034,6 +8266,9 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
 // No parameters: the keyboard is a local presentation, independent of password content.
 bool onboarding_wifi_keyboard_active()
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::MuseSetup && s_muse_draft.step == MuseSetupStep::Name) return true;
+#endif
     return s_local_wifi.page == LocalWifiPage::Password;
 }
 
@@ -8835,7 +9070,7 @@ esp_err_t open_device_dashboard(SceneFrame &scene)
 // Exception: Returns NOT_FINISHED while cleanup runs or the original admission error.
 esp_err_t open_device_home(SceneFrame &scene)
 {
-    if (onboarding_muse_greeting_active()) return ESP_ERR_NOT_FINISHED;
+    if (onboarding_muse_setup_active()) return ESP_ERR_NOT_FINISHED;
     if (s_route == Route::WhatsAppSetup) {
         const auto observation_error = read_whatsapp(s_whatsapp_observation);
         const bool running = s_whatsapp_observation.running;
@@ -9361,6 +9596,87 @@ static esp_err_t show_muse_save_failure(SceneFrame &scene)
 }
 #endif
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// scene: Visible step retains the draft for retry.
+// hint: Static printable explanation.
+// Exception: Returns the original presentation error.
+static esp_err_t muse_setup_failure(SceneFrame &scene, const char *hint)
+{
+    if (s_route == Route::MuseGreeting) return show_muse_save_failure(scene);
+    s_muse_hint = hint;
+    return attach_muse_setup(scene);
+}
+
+// scene: Display-owned first meeting; the worker alone writes NVS.
+// next: Destination after confirmed persistence.
+// open_wifi: True only for the explicit setup choice.
+// Exception: Failed admission leaves the current draft available for retry.
+static esp_err_t queue_muse_setup(SceneFrame &scene, MuseSetupStep next, bool open_wifi = false)
+{
+    if (s_command_pending || s_work_busy.load(std::memory_order_acquire)) return ESP_OK;
+    s_muse_write = s_muse_draft;
+    s_muse_write.step = s_muse_editing ? MuseSetupStep::Complete : next;
+    s_muse_next = next;
+    s_muse_open_wifi = open_wifi;
+    const auto error = enqueue(Work::SaveMuseProfile, 0);
+    return error == ESP_OK ? ESP_OK : muse_setup_failure(scene, "Save failed. Retry");
+}
+
+// scene: Retained route after the worker confirmed the edited values and next step.
+// Exception: A failed optional setup entry keeps the offline action available.
+static esp_err_t advance_muse_setup(SceneFrame &scene)
+{
+    s_muse_hint = nullptr;
+    if (s_muse_next != MuseSetupStep::Complete) {
+        s_muse_draft.step = s_muse_next;
+        ESP_LOGI(kTag, "Muse setup step: %s", s_muse_next == MuseSetupStep::Name ? "name" :
+            s_muse_next == MuseSetupStep::Color ? "color" : "pairing");
+        return enter_route(Route::MuseSetup, scene);
+    }
+    if (s_muse_editing) {
+        s_muse_editing = false;
+        return enter_route(Route::MakeItYours10, scene);
+    }
+    s_first_run_guide = false;
+    ESP_LOGI(kTag, "Muse setup step: complete");
+    if (s_muse_open_wifi) {
+        const auto error = open_wifi_setup_from_home(scene);
+        if (error == ESP_OK) return ESP_OK;
+        ESP_LOGW(kTag, "Optional Wi-Fi setup unavailable (%s)", esp_err_to_name(error));
+        s_muse_hint = "Wi-Fi unavailable";
+        return enter_route(Route::MuseSetup, scene);
+    }
+    const auto error = enter_route(Route::CompanionIdle16, scene);
+    if (error == ESP_OK) s_widget_open_request = WidgetOpenRequest::Home;
+    return error;
+}
+#endif
+
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+// No parameters. Follow the local worker's particular request through playback and terminal states.
+// Returns whether the state or its original error changed.
+static bool refresh_muse_voice_state()
+{
+    const auto error = LUNASHELL::DeviceSnapshotService::instance().readSpeechObservation(s_speech_observation);
+    auto state = s_speech_test_state;
+    auto status = s_speech_test_error;
+    if (error != ESP_OK) {
+        state = LUNASHELL::SpeechState::Unavailable;
+        status = error;
+    } else if (s_speech_observation.speech.request_id == s_speech_test_id) {
+        state = s_speech_observation.speech.state;
+        status = s_speech_observation.speech.last_error;
+    } else if (s_speech_observation.speech.request_id > s_speech_test_id) {
+        state = LUNASHELL::SpeechState::Unavailable;
+        status = ESP_ERR_NOT_FOUND;
+    }
+    const bool changed = state != s_speech_test_state || status != s_speech_test_error;
+    s_speech_test_state = state;
+    s_speech_test_error = status;
+    return changed;
+}
+#endif
+
 // scene: Current first-setup scene, always owned by the existing display worker.
 // completed_scene: Last fully retired text; never advance from a failed/partial frame.
 // active_time_us: Existing animation time, excluding standby and pause.
@@ -9417,23 +9733,41 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         s_work_busy.store(false, std::memory_order_release);
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    // Neither the first touch nor idle Home depends on a radio observation.
-    if (onboarding_muse_greeting_active()) {
-        if (have_result && result.command.generation == s_generation &&
-            result.command.work == Work::SaveTourStep) {
+    if (onboarding_muse_setup_active()) {
+        if (have_result && result.command.generation == s_generation) {
             s_command_pending = false;
             changed = true;
-            if (result.error != ESP_OK) {
-                ESP_LOGE(kTag, "First meeting persistence failed (%s)", esp_err_to_name(result.error));
-                return show_muse_save_failure(scene);
+            if (result.command.work == Work::SaveMuseProfile) {
+                if (result.error != ESP_OK) {
+                    ESP_LOGE(kTag, "Muse setup save failed (%s)", esp_err_to_name(result.error));
+                    return muse_setup_failure(scene, "Save failed. Retry");
+                }
+                return advance_muse_setup(scene);
             }
-            const auto error = enter_route(Route::CompanionIdle16, scene);
-            if (error == ESP_OK) {
-                s_first_run_guide = false;
-                s_widget_open_request = WidgetOpenRequest::Home;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+            if (result.command.work == Work::TestSynthVoice) {
+                s_speech_test_id = result.speech_request_id;
+                s_speech_test_state = result.error == ESP_OK ? LUNASHELL::SpeechState::Queued : LUNASHELL::SpeechState::Failed;
+                s_muse_hint = result.error == ESP_OK ? "Preparing voice" : "Voice unavailable";
+                return attach_muse_setup(scene);
             }
-            return error;
+#endif
         }
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+        if (s_route == Route::MuseSetup && s_muse_draft.step == MuseSetupStep::Pairing &&
+            s_speech_test_id && refresh_muse_voice_state()) {
+            using State = LUNASHELL::SpeechState;
+            switch (s_speech_test_state) {
+            case State::Playing: s_muse_hint = "Muse is speaking"; break;
+            case State::Completed: case State::Cancelled: s_muse_hint = nullptr; s_speech_test_id = 0; break;
+            case State::Failed: case State::Unavailable: s_muse_hint = "Voice unavailable"; s_speech_test_id = 0; break;
+            case State::Suppressed: s_muse_hint = "Voice muted"; s_speech_test_id = 0; break;
+            default: s_muse_hint = "Preparing voice"; break;
+            }
+            changed = true;
+            return attach_muse_setup(scene);
+        }
+#endif
         return ESP_OK;
     }
     if (s_route == Route::CompanionIdle16 && !have_result) return ESP_OK;
@@ -9555,22 +9889,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         bool speech_changed = false;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
         if (s_options_page == OptionsPage::SynthVoice && s_speech_test_id != 0) {
-            const auto speech_error = LUNASHELL::DeviceSnapshotService::instance().readSpeechObservation(s_speech_observation);
-            auto state = s_speech_test_state;
-            auto status_error = s_speech_test_error;
-            if (speech_error != ESP_OK) {
-                state = LUNASHELL::SpeechState::Unavailable;
-                status_error = speech_error;
-            } else if (s_speech_observation.speech.request_id == s_speech_test_id) {
-                state = s_speech_observation.speech.state;
-                status_error = s_speech_observation.speech.last_error;
-            } else if (s_speech_observation.speech.request_id > s_speech_test_id) {
-                state = LUNASHELL::SpeechState::Unavailable;
-                status_error = ESP_ERR_NOT_FOUND;
-            }
-            speech_changed = state != s_speech_test_state || status_error != s_speech_test_error;
-            s_speech_test_state = state;
-            s_speech_test_error = status_error;
+            speech_changed = refresh_muse_voice_state();
         }
 #endif
         if (s_options_page == OptionsPage::Time) {
@@ -10423,6 +10742,20 @@ esp_err_t activate_options_action(SceneFrame &scene, OnboardingAction action, in
         const auto refresh = prepare_options_content(scene);
         return refresh == ESP_OK ? attach_content(scene) : refresh;
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::PersonalizeMuse: {
+        const auto error = read_standalone_profile(s_muse_draft);
+        if (error != ESP_OK) {
+            s_preference_error = error;
+            const auto refresh = prepare_options_content(scene);
+            return refresh == ESP_OK ? attach_content(scene) : refresh;
+        }
+        s_muse_editing = true;
+        s_muse_hint = nullptr;
+        s_muse_draft.step = MuseSetupStep::Name;
+        return enter_route(Route::MuseSetup, scene);
+    }
+#endif
     case OnboardingAction::OpenAbout:
         s_widget_open_request = WidgetOpenRequest::About;
         return ESP_OK;
@@ -11090,6 +11423,117 @@ esp_err_t observe_onboarding_touch_activity(CODY2D::Point point, bool pressed,
     return ESP_OK;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// point: Logical acquired touch point on the visible color or pairing page.
+// Returns one action; the same rectangles own their captions and color tracks.
+static MuseControl muse_control_at(CODY2D::Point point)
+{
+    if (UI::lateral_navigation_button(NavigationDirection::Previous).contains(point)) return MuseControl::Back;
+    const auto inside = [point](CODY2D::Rect r) {
+        return point.x >= r.x && point.x < r.x + r.width && point.y >= r.y && point.y < r.y + r.height;
+    };
+    if (s_muse_draft.step == MuseSetupStep::Color) {
+        if (inside(kMuseHue)) return MuseControl::Hue;
+        if (inside(kMuseSaturation)) return MuseControl::Saturation;
+        if (inside(kMuseMono)) return MuseControl::Mono;
+        if (inside(kMuseNext)) return MuseControl::Next;
+    }
+    if (s_muse_draft.step == MuseSetupStep::Pairing) {
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+        if (inside(kMuseVoice) && !s_speech_test_id) return MuseControl::Voice;
+#endif
+        if (inside(kMuseWifi)) return MuseControl::Wifi;
+        if (inside(kMuseSkip)) return MuseControl::Skip;
+    }
+    return MuseControl::None;
+}
+
+// scene: Display-owned current setup page.
+// point: Last genuinely pressed logical position; a release has no new coordinate.
+// pressed: Acquired contact state.
+// edge: A new contact, admitted only on the last presented content revision.
+// rotation: Touch orientation must remain fixed through release.
+// Exception: Preserves layout and worker errors with an actionable retry on persistence failure.
+static esp_err_t handle_muse_setup_touch(SceneFrame &scene, CODY2D::Point point, bool pressed, bool edge,
+                                         uint16_t rotation)
+{
+    if (s_command_pending || s_work_busy.load(std::memory_order_acquire) ||
+        (edge && s_muse_retired_revision != s_muse_revision)) return ESP_OK;
+    if (s_muse_draft.step == MuseSetupStep::Name) {
+        TextEntryResult result = TextEntryResult::None;
+        bool used = false;
+        const auto error = handle_text_entry_touch(s_local_wifi.keyboard_touch, s_local_wifi.entry, point,
+            pressed, edge, rotation, result, used);
+        if (error != ESP_OK || result == TextEntryResult::None) return error;
+        s_muse_hint = nullptr;
+        if (result == TextEntryResult::Submit) {
+            if (!valid_muse_name(s_local_wifi.entry.text)) return muse_setup_failure(scene, "Enter a name");
+            std::memcpy(s_muse_draft.name, s_local_wifi.entry.text, s_local_wifi.entry.length + 1);
+            if (!s_muse_editing) return queue_muse_setup(scene, MuseSetupStep::Color);
+            s_muse_draft.step = MuseSetupStep::Color;
+            return enter_route(Route::MuseSetup, scene);
+        }
+        if (result == TextEntryResult::Cancel) {
+            if (s_muse_editing) {
+                s_muse_editing = false;
+                return enter_route(Route::MakeItYours10, scene);
+            }
+            return enter_route(Route::MuseGreeting, scene);
+        }
+        if (result == TextEntryResult::Full) s_muse_hint = "Name is full";
+        return attach_muse_setup(scene);
+    }
+
+    if (edge) {
+        s_muse_contact = muse_control_at(point);
+        s_swipe_start = point;
+        s_swipe_rotation = rotation;
+    }
+    const auto control = s_muse_contact;
+    if (control == MuseControl::None) return ESP_OK;
+    const bool slider = control == MuseControl::Hue || control == MuseControl::Saturation;
+    if (rotation != s_swipe_rotation || muse_control_at(point) != control ||
+        (!slider && (std::abs(point.x - s_swipe_start.x) > 12 || std::abs(point.y - s_swipe_start.y) > 12))) {
+        s_muse_contact = MuseControl::None;
+        return ESP_OK;
+    }
+    if (slider && pressed) {
+        auto &look = s_muse_draft.appearance;
+        const auto bounds = control == MuseControl::Hue ? kMuseHue : kMuseSaturation;
+        const int relative = point.x - bounds.x;
+        const auto hue = static_cast<uint16_t>(relative * 359 / (bounds.width - 1));
+        const auto saturation = static_cast<uint8_t>(relative * 100 / (bounds.width - 1));
+        if (!look.monochrome && (control == MuseControl::Hue ? hue == look.hue_degrees :
+            saturation == look.saturation_percent)) return ESP_OK;
+        look.monochrome = false;
+        if (control == MuseControl::Hue) look.hue_degrees = hue;
+        else look.saturation_percent = saturation;
+        s_muse_hint = nullptr;
+        return attach_muse_setup(scene);
+    }
+    if (pressed) return ESP_OK;
+    s_muse_contact = MuseControl::None;
+    s_muse_hint = nullptr;
+    switch (control) {
+    case MuseControl::Mono:
+        s_muse_draft.appearance.monochrome = !s_muse_draft.appearance.monochrome;
+        return attach_muse_setup(scene);
+    case MuseControl::Next:
+        return queue_muse_setup(scene, s_muse_editing ? MuseSetupStep::Complete : MuseSetupStep::Pairing);
+    case MuseControl::Back:
+        s_muse_draft.step = s_muse_draft.step == MuseSetupStep::Color ? MuseSetupStep::Name : MuseSetupStep::Color;
+        return enter_route(Route::MuseSetup, scene);
+    case MuseControl::Voice: {
+        const auto error = enqueue(Work::TestSynthVoice, 0);
+        return error == ESP_OK ? ESP_OK : muse_setup_failure(scene, "Voice unavailable");
+    }
+    case MuseControl::Skip: case MuseControl::Wifi:
+        return queue_muse_setup(scene, MuseSetupStep::Complete, control == MuseControl::Wifi);
+    default: return ESP_OK;
+    }
+}
+#endif
+
 // scene: Current route; swipes use the exact same gated actions as the chevrons.
 // point: Real logical coordinate from the existing touch acquisition owner.
 // pressed: Actual contact state, not an inferred sensor value.
@@ -11114,6 +11558,10 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
         return ESP_OK;
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::MuseSetup) {
+        consumed = true;
+        return handle_muse_setup_touch(scene, point, pressed, pressed_edge, rotation_degrees);
+    }
     if (onboarding_muse_greeting_active()) {
         consumed = true;
         if (pressed_edge) {
@@ -11127,8 +11575,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
         if (rotation_degrees != s_swipe_rotation) s_swipe_active = false;
         if (!pressed && s_swipe_active) {
             s_swipe_active = false;
-            const auto error = enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Completed));
-            if (error != ESP_OK) return show_muse_save_failure(scene);
+            return queue_muse_setup(scene, MuseSetupStep::Name);
         }
         return ESP_OK;
     }

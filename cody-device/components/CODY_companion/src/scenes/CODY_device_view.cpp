@@ -418,16 +418,18 @@ esp_err_t draw_device_chrome(const DeviceChrome &chrome, CODY2D::Surface strip,
 // charging: True only during the measured charging edge's short display window.
 // home: True on the full-size character surface.
 // character_theme: Confirmed stable palette selection.
+// appearance: The pet's confirmed palette, including monochrome, for the warning portrait.
 // Exception: Propagates the first native preparation error.
 esp_err_t prepare_device_power_notice(DevicePowerNotice &notice, const BatteryAlertNotice &battery,
-    bool charging, bool home, uint8_t character_theme)
+    bool charging, bool home, uint8_t character_theme, const MuseAppearance &appearance)
 {
     using namespace ScreenLayout::BatteryNotice;
     if (battery.sequence == notice.sequence && charging == notice.charging &&
-        home == notice.home && character_theme == notice.character_theme) return ESP_OK;
+        home == notice.home && character_theme == notice.character_theme && notice.appearance == appearance) return ESP_OK;
     if (battery.sequence != 0 || charging) {
         MuseVisualStyle style{};
         style.character_theme = character_theme;
+        style.appearance = appearance;
         style.particles.count = 0;
         style.pose.motion = 0;
         style.pose_transition_seconds = 0;
@@ -464,6 +466,7 @@ esp_err_t prepare_device_power_notice(DevicePowerNotice &notice, const BatteryAl
     notice.charging = charging;
     notice.home = home;
     notice.character_theme = character_theme;
+    notice.appearance = appearance;
     return ESP_OK;
 }
 

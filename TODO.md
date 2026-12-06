@@ -25,6 +25,13 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - With and without a valid local clock, observe daytime rest, night rest, panel standby and a deliberate wake. Compare low charge, confirmed charging, recovered charge and an unavailable battery reading.
 - With Wi-Fi off, use the local greeting. Exercise Sounds off, quiet hours, an occupied mixer and cancellation before judging the physical voice and character timing.
 
+## Standalone 1C on the 1.75C
+
+- Try a fresh profile and an upgrade from a completed 1A greeting. Accept the default or type a nickname, choose a tint and saturation, then toggle black and white. Check Muse in the preview, on Home and after restart.
+- Interrupt power before and after each confirmation. Check the first unfinished step, retry a failed local write and verify that the owner name and wake cue stay separate from the pet nickname.
+- With the access point and PC off, skip pairing and reach Home. Hear the chosen name with Sounds on and check quiet hours and mute. Later open the supported Wi-Fi and phone provisioning routes, including Back after an unsuccessful connection.
+- Assess the actual rendering and pronunciation on the round display and speaker. Evaluate the Italian resource package separately from the current local English voice.
+
 ## Current owner queue
 
 0. Complete the device-code simulator and native screen atlas under

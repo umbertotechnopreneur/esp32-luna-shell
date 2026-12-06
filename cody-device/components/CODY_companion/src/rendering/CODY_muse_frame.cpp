@@ -6,6 +6,10 @@
 #include "CODY_muse_frame.hpp"
 #include "CODY_muse_themes.hpp"
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -111,7 +115,78 @@ void apply_emotion(MuseVisualStyle &style)
     if (style.face.mouth == MuseMouthStyle::Automatic) style.face.mouth = mouth;
 }
 
+// native: Undimmed or dimmed RGB565 color of one artwork entry.
+// appearance: Hue rotation relative to Classic, saturation and explicit full grayscale.
+// Exception: None. Rotation preserves the source luminance and reduces chroma only at the gamut boundary.
+uint16_t recolor_ink(uint16_t native, const MuseAppearance &appearance)
+{
+    if (!appearance.monochrome && appearance.hue_degrees == 0 && appearance.saturation_percent == 100)
+        return native;
+    const auto rgb = rgb888(native);
+    const int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+    const auto luminance = [](int red, int green, int blue) {
+        return (54 * red + 183 * green + 19 * blue + 128) / 256;
+    };
+    const int gray = luminance(r, g, b);
+    const auto neutral = theme_rgb565(static_cast<uint32_t>(gray) * 0x010101U);
+    if (appearance.monochrome || appearance.saturation_percent == 0) return neutral;
+    const int high = std::max({r, g, b});
+    const int chroma = high - std::min({r, g, b});
+    if (chroma == 0) return native;
+    int hue = high == r ? 60 * (g - b) / chroma :
+              high == g ? 120 + 60 * (b - r) / chroma : 240 + 60 * (r - g) / chroma;
+    hue = (hue + 360 + appearance.hue_degrees) % 360;
+    const int middle = chroma * (60 - std::abs(hue % 120 - 60)) / 60;
+    const int sectors[6][3] = {{chroma, middle, 0}, {middle, chroma, 0}, {0, chroma, middle},
+                               {0, middle, chroma}, {middle, 0, chroma}, {chroma, 0, middle}};
+    const auto &tint = sectors[hue / 60];
+    const int center = luminance(tint[0], tint[1], tint[2]);
+    int gain = 256 * appearance.saturation_percent / 100;
+    if (center > 0) gain = std::min(gain, 256 * gray / center);
+    if (chroma > center) gain = std::min(gain, 256 * (255 - gray) / (chroma - center));
+    const auto channel = [&](int value) { return static_cast<unsigned>(gray + gain * (value - center) / 256); };
+    return theme_rgb565((channel(tint[0]) << 16) | (channel(tint[1]) << 8) | channel(tint[2]));
+}
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// frame: Freshly composed indexed artwork owned by the one serialized Muse renderer.
+// appearance: Draft or persisted selection. Only changed source colors need a new conversion.
+// Exception: None. The UI background and semantic voice accents keep their own owners in color mode.
+void apply_muse_appearance(PixelAvatarFrame &frame, const MuseAppearance &appearance)
+{
+    if (appearance == MuseAppearance{}) return;
+    struct PaletteCache {
+        MuseAppearance appearance{};
+        std::array<uint16_t, 64> source{};
+        std::array<uint16_t, 64> mapped{};
+    };
+    static PaletteCache cache;
+    const bool changed = !(appearance == cache.appearance);
+    for (size_t index = 0; index < frame.palette.size(); ++index) {
+        // Color adjusts the coat, face and blush. Monochrome also covers the manga and particle inks.
+        if (!appearance.monochrome && (index < MUSE_PX_OUTLINE || index > MUSE_PX_MOUTH)) continue;
+        const auto remap = [&](uint16_t &ink, size_t slot) {
+            if (changed || cache.source[slot] != ink) {
+                cache.source[slot] = ink;
+                cache.mapped[slot] = recolor_ink(ink, appearance);
+            }
+            ink = cache.mapped[slot];
+        };
+        remap(frame.palette[index], index);
+        remap(frame.dim_palette[index], index + frame.palette.size());
+    }
+    cache.appearance = appearance;
+}
+#endif
+
 }  // namespace
+
+// appearance: Valid color editor sample, using the same Classic light coat ink as the artwork.
+// Exception: None. The swatch does not mutate the renderer or its palette cache.
+uint16_t muse_coat_swatch(const MuseAppearance &appearance)
+{
+    return recolor_ink(theme_rgb565(kMuseCharacterThemes[0].fur_rgb), appearance);
+}
 
 // frame: Newly copied indexed avatar and its original state-dependent palettes.
 // theme_id: Stable character theme identity; Classic and unknown IDs preserve every pixel.
@@ -220,6 +295,9 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
     muse_pixel_render(&pose);
     muse_pixel_copy_frame(frame.cells.data(), frame.palette.data(), frame.dim_palette.data());
     apply_muse_character_theme(frame, input.style.character_theme);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    apply_muse_appearance(frame, input.style.appearance);
+#endif
     return PixelAvatarComposeStatus::Ok;
 }
 

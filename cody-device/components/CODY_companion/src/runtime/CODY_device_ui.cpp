@@ -31,6 +31,9 @@
 #include "CODY_muse_presentation_audio.hpp"
 #include "CODY_pet_service.hpp"
 #include "CODY_standalone_pet.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_standalone_profile.hpp"
+#endif
 #include "CODY_screensaver.hpp"
 #include "CODY_status_overlay.hpp"
 #include "LUNASHELL_audio_controls.h"
@@ -233,6 +236,7 @@ struct CharacterModel {
     uint16_t stroke_rotation = 0;
 #endif
     CODY::ParallaxState parallax{};
+    bool appearance_preview = false;
     uint8_t applied_character_theme = UINT8_MAX;
     esp_err_t theme_error = ESP_ERR_NOT_FINISHED;
     CODY::PixelAvatarFrame birth_avatar{};
@@ -581,10 +585,30 @@ void invalidate()
     CODY::cancel_onboarding_touch();
 }
 
-// ui: Serialized display owner; changes apply only after a confirmed theme observation.
-// Exception: An unavailable preference keeps the last valid visual theme.
+// ui: Display owner, with confirmed Home colors and an optional live editor draft.
+// Exception: A failed profile read retains the last confirmed selection.
 void synchronize_character_theme(DeviceRuntime &ui)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    CODY::StandaloneProfile profile{};
+    ui.character.theme_error = CODY::read_standalone_profile(profile);
+    CODY::MuseAppearance draft{};
+    ui.character.appearance_preview = CODY::onboarding_muse_appearance_preview(draft);
+    auto &home = ui.character.pixel_demo;
+    auto &preview = ui.character.animation_preview;
+    if (ui.character.theme_error == ESP_OK && !(preview.visual_style.appearance == profile.appearance)) {
+        preview.visual_style.appearance = profile.appearance;
+        preview.manual_needs_compose = true;
+    }
+    const auto &visible = ui.character.appearance_preview ? draft : preview.visual_style.appearance;
+    if (!(home.visual_style.appearance == visible)) {
+        home.visual_style.appearance = visible;
+        home.manual_needs_compose = true;
+        // Preserve the in-flight slider contact while presenting its next color.
+        ui.state.scene_dirty = true;
+    }
+    ui.character.applied_character_theme = 0;
+#else
     LUNASHELL::CodyCharacterThemeObservation theme{};
     const auto error = DeviceSnapshotService::instance().readCodyCharacterThemeObservation(theme);
     ui.character.theme_error = error != ESP_OK ? error : theme.last_error != ESP_OK ? theme.last_error :
@@ -596,6 +620,7 @@ void synchronize_character_theme(DeviceRuntime &ui)
     ui.character.pixel_demo.manual_needs_compose = true;
     ui.character.animation_preview.manual_needs_compose = true;
     invalidate();
+#endif
 }
 
 // ui: Display owner of an optional usage alert; preserve the underlying route.
@@ -1407,6 +1432,8 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
     [[maybe_unused]] bool shaken = false)
 {
     auto &ui = *s_ui;
+    // Navigation may have entered or left the editor during this tick.
+    if constexpr (kStandalonePet) synchronize_character_theme(ui);
     if (ui.state.surprise_page != 0) {
         frame.layer = Layer::Surprise;
         return ESP_OK;
@@ -1814,7 +1841,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             if (connection_visual == 1) frame.connection_activity_phase = 0;
             auto &mascot = ui.character.pixel_demo;
             mascot.override_background = true;
-            mascot.suppress_particles = !(wifi_wait || connection_visual == 1);
+            mascot.suppress_particles = !(ui.character.appearance_preview || wifi_wait || connection_visual == 1);
             mascot.background_color = frame.guide_mascot ? CODY::Theme::surface_pairing : ui.state.scene.definition->background_rgb565;
             const auto pose = connection_visual == 2 ? CODY::PixelAvatarPose::Error :
                 (wifi_wait || connection_visual == 1) ? CODY::PixelAvatarPose::Thinking : guide_visual == 2 ? CODY::PixelAvatarPose::Listening :
@@ -1828,7 +1855,8 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
                 mascot.manual_elapsed_us = 0;
                 mascot.manual_needs_compose = true;
             }
-            const auto viewport = CODY::onboarding_muse_greeting_active() ? CODY::kMuseGreetingBounds :
+            const auto viewport = ui.character.appearance_preview ? CODY::LogicalRect{153, 89, 160, 160} :
+                CODY::onboarding_muse_greeting_active() ? CODY::kMuseGreetingBounds :
                 connection_lost ? CODY::LogicalRect{153, 130, 160, 160} :
                 wifi_wait ? CODY::LogicalRect{169, 135, 128, 128} :
                 ui.state.scene.definition->id == CODY::SceneId::CodexChoice && connection_visual == 3 ?
@@ -2079,10 +2107,11 @@ esp_err_t render(const FrameView &frame, bool force = false,
         now_us >= charging_started_us && now_us - charging_started_us < kChargingThanksDwellUs;
     const auto power_error = CODY::prepare_device_power_notice(ui.state.view.power_notice,
         battery_notice_allowed ? ui.state.battery_banner : CODY::BatteryAlertNotice{}, charging_thanks,
-        mascot_home, ui.character.pixel_demo.visual_style.character_theme);
+        mascot_home, ui.character.pixel_demo.visual_style.character_theme,
+        ui.character.animation_preview.visual_style.appearance);
     if (power_error != ESP_OK) return power_error;
     const auto &power_notice = ui.state.view.power_notice;
-    const bool status_surface_visible = !CODY::onboarding_muse_greeting_active() && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
+    const bool status_surface_visible = !CODY::onboarding_muse_setup_active() && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
         frame.layer != Layer::Birth && frame.layer != Layer::Surprise && (!qr_view || qr_opacity != 0);
     // The clock-only screensaver and the status icons follow separate visibility rules.
     const uint8_t interaction_opacity = ui.state.navigation.opacity(now_us);
@@ -2460,7 +2489,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     }
     const auto message_symbol = frame.message_mascot ? ui.character.pixel_demo.manual_symbol :
         (frame.layer == Layer::Scene && CODY::onboarding_connection_mascot() == 2) ? CODY::MuseSymbol::Sweat : CODY::MuseSymbol::None;
-    if (frame.guide_mascot && !CODY::onboarding_muse_greeting_active() && (!old.valid || old.layer != Layer::Scene ||
+    if (frame.guide_mascot && !CODY::onboarding_muse_setup_active() && (!old.valid || old.layer != Layer::Scene ||
         ui.state.completed_scene.content.control_revision != ui.state.scene.content.control_revision)) {
         const LUNASHELL::VoiceSnapshot *voice = nullptr;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -2472,6 +2501,9 @@ esp_err_t render(const FrameView &frame, bool force = false,
         (void)CODY::play_pet_cue(ui.character.effects, cue, voice);
     }
     if constexpr (kStandalonePet) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (frame.layer == Layer::Scene) CODY::onboarding_muse_frame_presented(ui.state.scene);
+#endif
         const bool greeting = frame.layer == Layer::Scene && CODY::onboarding_muse_greeting_active();
         if (greeting && ui.state.muse_greeting_visible_since_us < 0) {
             // The physical touch controller timestamps a pending IRQ when read. Consume
@@ -3239,7 +3271,7 @@ esp_err_t sample_touch()
         }
         return ESP_OK;
     }
-    if (pressed_edge && !CODY::onboarding_muse_greeting_active() && ui.state.retired.valid &&
+    if (pressed_edge && !CODY::onboarding_muse_setup_active() && ui.state.retired.valid &&
         ui.state.retired.layer != Layer::Screensaver && point.y >= 0 && point.y < 73) {
         ui.state.home_swipe_active = true;
         ui.state.home_swipe_valid = true;
@@ -3546,7 +3578,7 @@ esp_err_t update_navigation()
             ESP_LOGW(kTag, "Audio preferences refresh admission failed (%s)", esp_err_to_name(error));
         }
     }
-    if (CODY::onboarding_muse_greeting_active()) {
+    if (CODY::onboarding_muse_setup_active()) {
         // Physical navigation offered on Home must not skip or outlive the first meeting.
         s_options_requested.store(false, std::memory_order_release);
         s_boot_menu_requested.store(false, std::memory_order_release);
@@ -4079,7 +4111,7 @@ esp_err_t update_and_draw(int64_t now_us)
     }
     LUNASHELL::CodyOptionsObservation counter_options{};
     const auto counter_error = DeviceSnapshotService::instance().readCodyOptionsObservation(counter_options);
-    synchronize_character_theme(ui);
+    if constexpr (!kStandalonePet) synchronize_character_theme(ui);
     ui.settings.counter_mode_error = counter_error != ESP_OK ? counter_error :
         counter_options.preferences.counter_mode_error != ESP_OK ? counter_options.preferences.counter_mode_error :
         !counter_options.preferences.counter_mode_valid ? ESP_ERR_INVALID_STATE : ESP_OK;
@@ -4622,10 +4654,12 @@ void prepare_birth_view(DeviceRuntime &ui)
         const bool greeting = ui.state.birth_frame >= kBirthWelcomeFrame;
         const uint32_t avatar_ms = (ui.state.birth_frame - kBirthMuseStartFrame) * kBirthFrameMs;
         const uint32_t greeting_ms = greeting ? (ui.state.birth_frame - kBirthWelcomeFrame) * kBirthFrameMs : 0;
+        CODY::MuseVisualStyle birth_style{};
+        birth_style.appearance = ui.character.animation_preview.visual_style.appearance;
         CODY::compose_pixel_avatar(ui.character.birth_avatar,
             greeting ? CODY::PixelAvatarPose::Reply : CODY::PixelAvatarPose::Idle,
             avatar_ms, greeting ? greeting_ms : avatar_ms,
-            greeting ? greeting_ms : CODY::kPixelAvatarReactionMs);
+            greeting ? greeting_ms : CODY::kPixelAvatarReactionMs, 0.0f, false, birth_style);
         const auto opacity = static_cast<uint8_t>(std::min<uint32_t>(255U,
             (ui.state.birth_frame - kBirthMuseStartFrame) * 255U / (kBirthMuseFadeFrames - 1U)));
         for (auto &color : ui.character.birth_avatar.palette) color = CODY2D::fade_rgb565_to_black(color, opacity);
@@ -5968,6 +6002,9 @@ extern "C" esp_err_t CODY_companion_start(void)
     auto error = CODY::bootstrap_device_settings(bootstrap);
     if (error == ESP_OK) error = CODY::onboarding_service_init();
     if (error != ESP_OK) return error;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    synchronize_character_theme(*s_ui); // A later Replay intro uses the confirmed coat from its first frame.
+#endif
     LUNASHELL::CodyOptionsObservation startup_options{};
     const auto options_error = DeviceSnapshotService::instance().readCodyOptionsObservation(startup_options);
     s_ui->settings.counter_mode_error = options_error != ESP_OK ? options_error :

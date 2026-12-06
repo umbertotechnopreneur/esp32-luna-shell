@@ -19,6 +19,7 @@ Phase one delivers a standalone speaking pet. Each milestone ends with something
 | **1A · A clean standalone boot** | Separate the target and asset lists. Strip CCP, remote event and quota work from the standalone build. Keep Muse, board support, keyboard, Wi-Fi, sensor snapshots, audio, WakeNet and local TTS. Capture a baseline for executable space, internal RAM and PSRAM. | Power on with the PC off and no network. See Muse wake on a clean Home and reach device setup. Confirm the standalone target never waits for CCP. |
 | **1B · A pet that lives offline** | Connect care, startle, tilt, shake, affection, naps and the daily rhythm to one local state machine. Connect the local synthesizer to the shared mixer. | Stroke to reassure a startled Muse, tilt and shake it, watch it doze, and see hunger follow the measured battery. Hear a locally synthesized phrase with Wi-Fi off. |
 | **1C · The first meeting and pairing** | Deliver the name, color/monochrome and local voice preview, the fixed “Sofì” cue, a resumable tour and the setup choices below. Evaluate Italian voice data in internal storage. | Name the pet, hear the selected name with the available voice, skip connectivity and return later. Complete the on-device Wi-Fi route and the supported phone routes. Verify the chosen name after restart and failure recovery. |
+| **1C.1 · Configure OpenAI from a local browser** | Add a temporary, password-protected HTTPS setup page on Cody. A tap on the address QR shows the full URL, current IP and connection instructions. | Scan from a phone or type the displayed URL on a computer on the same Wi-Fi. Paste a personal project key, confirm on Cody, then close the browser and return to Muse. [Portal design](#milestone-1c1-local-setup-portal-planned) |
 | **1D · One recorded exchange** | Direct TLS from Cody, hold/release quick turns, explicit Record & review, text confirmation and spoken reply. | Ask a question with the PC off, hear the answer, stop it, and recover from a lost connection without sending twice. |
 | **1E · A natural Live conversation** | Retain speech at the wake boundary, start Wi-Fi in parallel, drive Muse from actual speaker output and handle double talk. | Say “Sofì, traducimi…” in one breath, interrupt a spoken answer with a correction and end the call. The pet resumes its local mood. |
 | **1F · Physical acceptance** | Verify offline reading in each offered local language, chat recovery, gestures, grayscale, frame rate, echo, credentials, reconnects and power. Evaluate a larger voice only with measured headroom. | Run a full day/night scenario on battery, including repeated voice calls. Compare measured latency and energy with the baseline and review the real speaker and microphone. |
@@ -27,7 +28,7 @@ Phase one delivers a standalone speaking pet. Each milestone ends with something
 
 A nickname, a mood and a voice turn have distinct owners. Changing the nickname never changes the detector. Hunger cannot fabricate a battery measurement. An API key for spoken conversations is not evidence of access to Codex account limits. The interpreter and explicitly saved ideas are candidates for subsequent product review.
 
-### Trying milestone 1A on the 1.75C
+### Milestone 1A as installed on the 1.75C
 
 Select the `cody-standalone` profile. On its first cold boot the device plays the existing VibeWare floppy sequence and one-time melody, subject to sound settings. Muse fades in and greets the owner. The next screen keeps Muse on the display with **Touch Muse**. A fresh press and release on the portrait saves the meeting locally and opens Muse Home. A touch held during the introduction, a tap outside the portrait or a drag does not complete the meeting. If the write fails, the same screen invites another tap. Subsequent boots open Home. The greeting, birth and music use standalone settings so installing this profile on a previously configured Companion still gives Muse a first meeting.
 
@@ -60,7 +61,7 @@ The standalone Home owns Muse's care and rest while the pet is on screen. A stro
 
 On an idle Home, the initial daytime timings are 25 seconds to doze and 50 seconds to sleep. At night or during a confirmed quiet period they are 15 and 35 seconds. Both sequences fit within the default 60-second panel standby delay on battery. An unset clock uses the daytime nap timings. The change to morning alone does not wake Muse. The power service still owns the panel and standby. The first hunger threshold is 20%. It clears at 23% or when the power-management chip confirms a full charge. Transient emotions stay in memory.
 
-To hear the voice from flash, open **BOOT → Preferences → Audio → Say hello**. Cody says “Hi, I'm Cody. I'm happy you're here.” The installed voice is English. Sounds, output volume and quiet hours apply to playback through the shared mixer.
+To hear the voice from flash, open **BOOT → Preferences → Audio → Say hello**. With the default nickname, Cody says “Hi, I'm Cody. I'm happy you're here.” In 1C the greeting uses the saved nickname. The installed voice is English. Sounds, output volume and quiet hours apply to playback through the shared mixer.
 
 ```mermaid
 flowchart LR
@@ -73,6 +74,25 @@ flowchart LR
 ```
 
 The source is implemented. Build, simulator and physical acceptance for 1B are pending. [Deferred checks](../../TODO.md#standalone-1b-on-the-175c)
+
+### Milestone 1C on the 1.75C
+
+After the floppy, melody and birth, touch Muse and use the native keyboard to keep **Cody** or choose a nickname of up to 24 printable ASCII characters. The name belongs to the pet. Its owner name and the wake cue remain independent. The appearance screen previews the same Muse as you adjust hue, saturation or black and white. The English voice in flash can pronounce the confirmed nickname before Wi-Fi setup.
+
+```mermaid
+flowchart LR
+    Greeting["Touch Muse"] --> Name["Name · Cody prefilled"]
+    Name -->|Confirm nickname| Look["Hue, saturation and monochrome"]
+    Look -->|Confirm appearance| Pair["Hear my name · choose connectivity"]
+    Pair -->|Skip pairing| Home["Offline Muse Home"]
+    Pair -->|Set up Wi-Fi| Setup["Local Wi-Fi setup"]
+    Home -->|BOOT when needed| Preferences["Preferences"]
+    Preferences --> Setup
+    Preferences -->|Personalize Muse| Edit["Edit name and appearance"]
+    Edit -->|Save both| Preferences
+```
+
+Each confirmed step saves the profile locally so a restart can resume the first unfinished step. A device that finished the 1A meeting starts with naming. From Home, open **BOOT → Preferences → Personalize Muse** to edit the name and appearance together. **Save** returns to Preferences. The wake cue is **Sofì**. The target still uses its existing Sophia acoustic model. Detection of the Italian pronunciation awaits a physical trial. The English preview works with the available English voice, including when the owner chooses to stay offline. Build, simulation and device acceptance for this milestone are deferred. [1C acceptance](../../TODO.md#standalone-1c-on-the-175c)
 
 ## A day with Cody
 
@@ -332,17 +352,48 @@ The first minute starts offline. Muse opens one eye, stretches and invites a tou
 
 | Setup route | What already exists | Standalone work and boundary |
 |---|---|---|
-| **On Cody, from a fresh device** | Touch Wi-Fi scan, SSID selection, keyboard password entry, join and Back. No phone required. | Keep this the simplest complete route. The current visible 64-byte editor suits short names. Reuse its keys and gestures for a separate masked, scrollable API-key field with a supported length and explicit replace/forget actions. |
-| **Bluetooth LE, phone nearby** | User-started Espressif Wi-Fi provisioning, QR and a new proof of possession for each Security 1 attempt. A device with no saved network can use this route. | Reuse it to give Cody Wi-Fi credentials. For nickname or OpenAI-key transfer, design a distinct authenticated setup operation and a compatible phone client. Never assume the stock Espressif app transfers a project key. End provisioning after success, cancel or expiry. Voice continues over Wi-Fi. |
-| **Pair over an existing Wi-Fi network** | Station mode, current IP/status and the existing read-only device API. Phone and Cody can already be on the same LAN or hotspot. | Add a locally initiated onboarding session with a QR or short code, verified peer identity and encrypted secret transfer. Show exactly which device is being configured and close the session afterwards. The read-only diagnostics endpoint cannot accept these writes. Test hotspot client isolation and provide the keyboard/BLE route when the phone cannot reach Cody. |
+| **On Cody, from a fresh device** | Touch Wi-Fi scan, SSID selection, keyboard password entry, join and Back. No phone required. | Keep this the simplest complete route. The current visible 64-byte editor suits short names. Use the on-device keyboard for the Wi-Fi password. For the later voice setup, the owner can paste the project key in a phone or computer browser on the same network. |
+| **Bluetooth LE, phone nearby** | User-started Espressif Wi-Fi provisioning, QR and a new proof of possession for each Security 1 attempt. A device with no saved network can use this route. | Use this route for Wi-Fi provisioning. Close it after success, cancel or expiry. Once Cody joins the network, a separate on-device web portal is the planned route for a personal OpenAI key. |
+| **Pair over an existing Wi-Fi network** | Station mode, current IP/status and the existing read-only device API. Phone and Cody can already be on the same LAN or hotspot. | For the voice milestone, open the password-protected Cody HTTPS setup portal from the display. The diagnostics endpoint remains read-only. If a guest network or hotspot isolates clients, use a Wi-Fi network where the browser can reach Cody. |
 | **Neither device has a shared network** | The keyboard can join a network and BLE can bootstrap one. | For phase one, present those routes immediately. A temporary SoftAP would be a separate capability with its own authenticated setup, radio transition and timeout. It can be evaluated later if owner trials show a real gap. |
 
 Pairing is a local setup convenience. Removing the phone after onboarding leaves every normal hardware, pet and direct voice operation available. Keep setup behind one visible action and keep Care, Talk and Appearance on the character-led experience. A power interruption returns to the first unfinished step, preserving already confirmed identity and settings. Report Wi-Fi ready, credential accepted for local storage and a successful provider response as three separate outcomes. [Wi-Fi setup](navigation.md) · [BLE provisioning](../bsp/services/connectivity-pairing.md) · [Read-only device API](../bsp/services/http-device-api.md) · [Touch keyboard](../../cody-device/components/CODY_companion/include/CODY_text_entry.hpp)
 
 **Local TTS remains in phase one.** Use it for offline greetings, short device phrases and reading saved text when its language is available. Both local and OpenAI speech feed the existing mixer. Start the mouth on played audio, honor quiet hours and let user-directed speech preempt an ordinary pet effect. When reading of a selected language requires online speech, identify that choice and allow cancellation. The direct Live model still supplies the natural full-duplex conversation.
 
-The current flash eSpeak package carries 827,224 bytes of principal English data. The SD selection contains 3,111,550 bytes for four languages including Italian. The 1.75C has no microSD. Prototype an Italian resource package and loader for internal data storage, with integrity checking and bounded reads. Start with a saved nickname, an Italian greeting and a sentence containing accented names and numbers. Record pronunciation and time to first audible syllable. For any larger local voice, compare intelligibility, executable and data sizes, peak free contiguous internal RAM/PSRAM, audio underruns, energy and simultaneous echo cancellation. Keep the supported smaller voice until a larger candidate performs acceptably. Flash recovered by removing Codex work is only part of this budget. The two OTA application slots and upper data partition have separate roles. [Local speech implementation](../bsp/services/text-to-speech.md) · [1.75C partition layout](../../cody-device/config/partitions/amoled-1.75c-wake-word.csv)
+The current flash eSpeak package carries 827,224 bytes of principal English data. The checked-in Italian dictionary and language definition would add 154,524 bytes of raw data if the common phoneme tables are reused. This is a resource estimate for a future internal-storage build. The current flash loader and language selection support English. [Speech data inventory](../../cody-device/assets/tts/espeak-ng/manifest.json) The SD selection contains 3,111,550 bytes for four languages including Italian. The 1.75C has no microSD. Prototype an Italian resource package and loader for internal data storage, with integrity checking and bounded reads. Start with a saved nickname, an Italian greeting and a sentence containing accented names and numbers. Record pronunciation and time to first audible syllable. For any larger local voice, compare intelligibility, executable and data sizes, peak free contiguous internal RAM/PSRAM, audio underruns, energy and simultaneous echo cancellation. Keep the supported smaller voice until a larger candidate performs acceptably. Flash recovered by removing Codex work is only part of this budget. The two OTA application slots and upper data partition have separate roles. [Local speech implementation](../bsp/services/text-to-speech.md) · [1.75C partition layout](../../cody-device/config/partitions/amoled-1.75c-wake-word.csv)
 
+
+### Milestone 1C.1 local setup portal (planned)
+
+Schedule this after the offline personalization in 1C and before the first online exchange in 1D. The pet is usable immediately after **Skip pairing**. The portal is an optional action in Preferences and starts only when the owner opens **Configure OpenAI** with a usable local Wi-Fi address.
+
+| Where | What the owner sees and does |
+|---|---|
+| Cody · QR view | **Configure OpenAI** above a large high-contrast QR with a clear quiet zone. A short caption reads **Tap for address**. A phone camera opens the full HTTPS URL encoded in the QR. Back closes the session. |
+| Cody · address view | Tap the QR to see the **complete, copyable-by-eye HTTPS address** with any required port, and the device's **current IP** separately. Show the session password and short instructions: **Join the same Wi-Fi. Open this address. Enter this code.** Let long addresses wrap legibly. **Show QR** returns to the same session. |
+| Phone or computer browser | Use the system camera or type the URL. Verify the identity of Cody, enter the session password, then paste the OpenAI project key into a masked field. The person needs no Cody app. |
+| Cody · confirmation | Ask the owner to confirm that this device should store or replace the credential. Report **Key saved** after protected storage succeeds. Close on success, cancellation or timeout. Account validation belongs to an actual authorized API request. If the Wi-Fi address changes, expire the old URL and code and offer a new session. |
+
+```mermaid
+flowchart TD
+    Muse["Muse Home"] -->|Preferences, Configure OpenAI| QR["Cody displays address QR"]
+    QR -->|Tap QR| Address["Full URL, current IP, code and instructions"]
+    Address -->|Show QR| QR
+    QR -->|Scan on phone| Browser["Local HTTPS page in browser"]
+    Address -->|Type URL on computer or phone| Browser
+    Browser -->|Session password and project key| Confirm["Confirm on Cody"]
+    Confirm -->|Saved| End["Portal closes, back to Muse"]
+    QR -->|Cancel or timeout| End
+```
+
+Acceptance uses both entry routes: a phone scan and manual typing from a computer with its camera off. Include a wrong password, session expiry, network change, cancellation before replacement and a reboot after a successful save. Existing credentials must survive a cancelled replacement. The QR contains only the URL; the API key is never displayed back to the browser or on Cody.
+
+Cody owns the server and the protected credential. OpenAI owns issuance and revocation of project keys. The setup browser is needed only to transfer or replace the key; subsequent voice calls go from Cody to OpenAI over Wi-Fi. BLE remains available for the earlier Wi-Fi provisioning step.
+
+The browser must verify the device identity before accepting the key. For a personal prototype, pair the browser with that individual device certificate through a trusted first-use step, for example by verifying the certificate fingerprint on Cody before trusting it for the displayed address. This trust step must be practical on the supported browsers. Keep the address stable across reconnects when using a hostname-bound certificate; use an address listed in the certificate. The setup listener serves only local assets, limits attempts, accepts changes only within the confirmed session, never echoes the secret, and closes as soon as the owner is done. Production persistence requires protected storage on the device. The 1C build scope covers local identity and Wi-Fi setup. [ESP32-S3 HTTPS server in ESP-IDF 6.0.2](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32s3/api-reference/protocols/esp_https_server.html)
+
+The Platform lets the signed-in owner create a project key. A personal device storing that key can make billable requests if someone obtains it. OpenAI recommends keeping long-lived keys on a backend for distributed client applications. A Realtime client secret has a limited lifetime and its issuer must already have an authorized credential. Sign in with ChatGPT offers eligible Responses requests for participating apps. Its documented scope does not establish access to the voice endpoints used here. [Project keys](https://developers.openai.com/api/docs/guides/api-keys) · [Key safety](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety) · [Realtime client secrets](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create) · [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart)
 
 ## Setup, history and privacy
 

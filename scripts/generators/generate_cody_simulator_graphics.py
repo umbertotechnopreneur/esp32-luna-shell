@@ -364,7 +364,10 @@ def main(argv=None):
         audio_sources = DEVICE_AUDIO_SOURCES if args.standalone else DEVICE_AUDIO_SOURCES + PC_VOICE_SOURCES
     ui_sources = DEVICE_UI_SOURCES if args.device_runtime else ()
     if args.standalone:
-        ui_sources += ("cody-device/components/CODY_companion/src/model/CODY_standalone_pet.cpp",)
+        ui_sources += (
+            "cody-device/components/CODY_companion/src/model/CODY_standalone_pet.cpp",
+            "cody-device/components/CODY_companion/src/runtime/CODY_standalone_profile.cpp",
+        )
     inputs = source_provenance(args.device_runtime, audio_sources, ui_sources)
     output.mkdir(parents=True, exist_ok=True)
     muse_object = output / "muse_pixel.obj"

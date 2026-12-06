@@ -99,6 +99,18 @@ inline constexpr LogicalRect kMuseGreetingBounds{89, 74, 288, 288};
 // Exception: None.
 bool onboarding_muse_greeting_active();
 
+// No parameters. The dedicated local setup surface owns BOOT and Home until it exits.
+bool onboarding_muse_setup_active();
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+struct MuseAppearance;
+// scene: Retired display frame. Only controls on this exact content revision accept a new contact.
+void onboarding_muse_frame_presented(const SceneFrame &scene);
+// appearance: Receives the current preview without publishing any persistent edit.
+// Returns false for surfaces that do not present a portrait.
+bool onboarding_muse_appearance_preview(MuseAppearance &appearance);
+#endif
+
 enum class OnboardingArtwork : uint8_t { None = 0, Sofia = 2 };
 // No parameters: current guide background, independent of sensor state.
 OnboardingArtwork onboarding_artwork();

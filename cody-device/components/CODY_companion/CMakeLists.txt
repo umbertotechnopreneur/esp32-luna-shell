@@ -95,7 +95,8 @@ endif()
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNA_SHELL_CODY_STANDALONE)
     target_sources(${COMPONENT_LIB} PRIVATE
         "src/model/CODY_standalone_pet.cpp"
-        "src/model/CODY_happiness.cpp")
+        "src/model/CODY_happiness.cpp"
+        "src/runtime/CODY_standalone_profile.cpp")
 endif()
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNASHELL_BUILD_ENABLE_TTS)
