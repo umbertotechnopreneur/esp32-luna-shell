@@ -96,7 +96,25 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNA_SHELL_CODY_STANDALONE)
     target_sources(${COMPONENT_LIB} PRIVATE
         "src/model/CODY_standalone_pet.cpp"
         "src/model/CODY_happiness.cpp"
-        "src/runtime/CODY_standalone_profile.cpp")
+        "src/runtime/CODY_standalone_profile.cpp"
+        "src/runtime/CODY_openai_credential.cpp"
+        "src/runtime/CODY_openai_setup_identity.cpp"
+        "src/runtime/CODY_openai_setup_page.cpp"
+        "src/runtime/CODY_openai_setup_portal.cpp"
+        "src/scenes/CODY_openai_setup_view.cpp")
+    idf_component_optional_requires(PRIVATE esp_https_server esp_http_server esp_netif esp_hw_support
+        lwip mbedtls nvs_flash bootloader_support)
+    foreach(asset IN ITEMS index.html login.html feedback.html setup.css setup.js muse.png)
+        if(asset STREQUAL "setup.css")
+            set(symbol css)
+        elseif(asset STREQUAL "setup.js")
+            set(symbol js)
+        else()
+            get_filename_component(symbol "${asset}" NAME_WE)
+        endif()
+        target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/web/${asset}" BINARY
+            RENAME_TO "cody_setup_${symbol}")
+    endforeach()
 endif()
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNASHELL_BUILD_ENABLE_TTS)

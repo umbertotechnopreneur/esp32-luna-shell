@@ -367,6 +367,8 @@ def main(argv=None):
         ui_sources += (
             "cody-device/components/CODY_companion/src/model/CODY_standalone_pet.cpp",
             "cody-device/components/CODY_companion/src/runtime/CODY_standalone_profile.cpp",
+            "cody-device/components/CODY_companion/src/runtime/CODY_openai_setup_portal.cpp",
+            "cody-device/components/CODY_companion/src/scenes/CODY_openai_setup_view.cpp",
         )
     inputs = source_provenance(args.device_runtime, audio_sources, ui_sources)
     output.mkdir(parents=True, exist_ok=True)

@@ -1,3 +1,9 @@
 # Muse uses the native Cody drivers and display without the desktop transport.
 CONFIG_LUNA_SHELL_CODY_STANDALONE=y
 CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX=n
+
+# Cryptography for the physically opened HTTPS setup session.
+CONFIG_MBEDTLS_TLS_SERVER_AND_CLIENT=y
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
+CONFIG_ESP_HTTPS_SERVER_ENABLE=y

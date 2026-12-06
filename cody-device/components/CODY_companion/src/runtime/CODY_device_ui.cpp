@@ -1502,7 +1502,20 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         }
     }
     const bool connection_lost = ui.state.mascot_home && CODY::onboarding_connection_lost_active();
-    const bool saver_eligible = !kStandalonePet && !connection_lost &&
+    bool saver_admitted = true;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const auto &pet_view = ui.character.pet.view();
+    // Let the sleeping expression retire and remain visible before the optional globe.
+    saver_admitted = pet_view.expression == CODY::StandalonePetExpression::Sleeping &&
+        now_us >= pet_view.expression_started_at_us + 2000000;
+    if (shaken && ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible) {
+        CODY::dismiss_screensaver(ui.state.screensaver, now_us);
+        ui.state.screensaver_last_touch_us = now_us;
+        ui.character.pet.wake(now_us);
+    }
+#endif
+    const bool saver_eligible = (!kStandalonePet || (ui.state.mascot_home && !ui.state.asleep && !ui.state.pressed)) &&
+        !connection_lost &&
         CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active() &&
         (ui.settings.counter_mode_enabled
         ? (ui.state.mascot_home || CODY::onboarding_dashboard_active())
@@ -1515,7 +1528,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         !(!ui.state.mascot_home && ui.state.widgets.selected_screen == WidgetScreen::About &&
           ui.state.info_page == CODY::InfoPage::ProjectLink);
     CODY::update_screensaver(ui.state.screensaver, saver_eligible,
-        ui.state.screensaver_last_touch_us, now_us);
+        ui.state.screensaver_last_touch_us, now_us, saver_admitted);
     frame.navigation_opacity = ui.state.navigation.opacity(now_us);
     if (ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible) {
         frame.layer = Layer::Screensaver;
@@ -3320,7 +3333,11 @@ esp_err_t sample_touch()
         if (ui.state.retired.layer != Layer::Mascot && !CODY::onboarding_muse_greeting_active()) play_touch_cue(ui);
     }
     if (ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible || ui.state.retired.layer == Layer::Screensaver) {
-        CODY::dismiss_screensaver(ui.state.screensaver, esp_timer_get_time());
+        const int64_t wake_us = esp_timer_get_time();
+        CODY::dismiss_screensaver(ui.state.screensaver, wake_us);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (pressed_edge) ui.character.pet.wake(wake_us);
+#endif
         // The wake touch owns no underlying target, including its eventual release.
         ui.state.contact = Target::None;
         invalidate();

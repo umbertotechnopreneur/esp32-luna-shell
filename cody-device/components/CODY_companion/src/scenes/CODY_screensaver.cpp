@@ -192,8 +192,10 @@ void dismiss_screensaver(ScreensaverModel &model, int64_t now_us)
 // eligible: True only for a visible dashboard without a blocking overlay.
 // last_interaction_us: Last real interaction, not the last repaint.
 // now_us: Monotonic observation time.
+// admit_entry: The underlying surface has finished its visible transition to rest.
 // Exception: Logs changed original read errors and disables the optional saver on failure.
-void update_screensaver(ScreensaverModel &model, bool eligible, int64_t last_interaction_us, int64_t now_us)
+void update_screensaver(ScreensaverModel &model, bool eligible, int64_t last_interaction_us, int64_t now_us,
+                        bool admit_entry)
 {
     LUNASHELL::CodyOptionsObservation observed{};
     auto error = LUNASHELL::DeviceSnapshotService::instance().readCodyOptionsObservation(observed);
@@ -211,7 +213,8 @@ void update_screensaver(ScreensaverModel &model, bool eligible, int64_t last_int
     }
     if (model.eligible_since_us < 0 || now_us < model.eligible_since_us) model.eligible_since_us = now_us;
     const int64_t idle_since = std::max(model.eligible_since_us, last_interaction_us);
-    if (now_us < idle_since || now_us - idle_since < kScreensaverDelayUs) {
+    if ((!admit_entry && model.phase != ScreensaverPhase::Visible) ||
+        now_us < idle_since || now_us - idle_since < kScreensaverDelayUs) {
         model.phase = ScreensaverPhase::Waiting;
         return;
     }

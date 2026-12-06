@@ -21,7 +21,7 @@ Activate a stable ID in [TODO.md](TODO.md) before starting deferred work.
 
 ## CODY-STANDALONE-1C.1 — Local OpenAI setup portal
 
-Planned immediately after standalone 1C and before 1D. Activate it when the owner starts the local portal milestone. The phone and computer share one HTTPS form served by Cody. Its round display switches between an address QR and a readable URL, IP, temporary password and connection instructions. The implementation and acceptance criteria live in the [standalone project](docs/cody/standalone-voice-design.md#milestone-1c1-local-setup-portal-planned).
+Promoted to active work after 1C. The source checkpoint adds the temporary HTTPS configuration page and restores the original offline Home screensaver. Build, browser and board acceptance remain open in the [active 1C.1 checklist](TODO.md#standalone-1c1-on-the-175c). The next implementation milestone is 1D, the first recorded exchange. [Standalone project](docs/cody/standalone-voice-design.md#milestone-1c1--local-web-setup)
 
 ## CODY-NEXT - Domain model and Muse implementation plan
 

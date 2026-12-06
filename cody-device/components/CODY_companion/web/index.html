@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <link rel="icon" href="/muse.png" type="image/png">
+  <link rel="stylesheet" href="/setup.css">
+  <title>Cody · Impostazioni</title>
+  <script src="/setup.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <header class="mast"><a class="wordmark" href="/" aria-label="Cody, impostazioni"><span class="mark" aria-hidden="true"></span>Cody</a><span class="local"><i></i>Portale locale</span></header>
+  <main class="layout">
+    <aside class="intro" aria-labelledby="page-title">
+      <div class="portrait"><div class="lens"><span class="spark a" aria-hidden="true"></span><span class="spark b" aria-hidden="true"></span><img src="/muse.png" width="180" height="225" alt="Muse, la mascotte di Cody"></div></div>
+      <h1 id="page-title">Il tuo Cody<span aria-hidden="true">.</span></h1>
+      <p>Regola il dispositivo o collega OpenAI per preparare le conversazioni con Muse.</p>
+      <nav class="sections" aria-label="Sezioni"><a href="#dispositivo">Dispositivo</a><a href="#voce">OpenAI</a></nav>
+    </aside>
+    <div class="controls">
+      <section id="dispositivo" aria-labelledby="device-title">
+        <h2 id="device-title">Dispositivo</h2>
+        <form class="pref" action="/preferences" method="post" autocomplete="off">
+          <input type="hidden" name="setting" value="volume">
+          <fieldset {{volume_disabled}}>
+            <legend>Volume</legend>
+            <p class="hint">Regola il volume dell’altoparlante.</p>
+            <div class="value-row"><label class="slider"><span class="sr">Volume in percentuale</span><input type="range" name="value" min="0" max="100" step="1" value="{{volume}}"><output>{{volume}}%</output></label><button class="apply" type="submit">Applica<span class="sr"> volume</span></button></div>
+            <span class="unavailable">Valore non disponibile su Cody.</span>
+          </fieldset>
+        </form>
+        <form class="pref" action="/preferences" method="post" autocomplete="off">
+          <input type="hidden" name="setting" value="sounds">
+          <fieldset {{sounds_disabled}}>
+            <legend>Effetti sonori</legend>
+            <p class="hint">I suoni che accompagnano i gesti e le reazioni di Muse.</p>
+            <div class="value-row"><div class="choices" role="group" aria-label="Suoni"><label><input type="radio" name="value" value="1" {{sounds_on}} required><span>Attivi</span></label><label><input type="radio" name="value" value="0" {{sounds_off}}><span>Spenti</span></label></div><button class="apply" type="submit">Applica<span class="sr"> effetti sonori</span></button></div>
+            <span class="unavailable">Valore non disponibile su Cody.</span>
+          </fieldset>
+        </form>
+        <form class="pref" action="/preferences" method="post" autocomplete="off">
+          <input type="hidden" name="setting" value="brightness">
+          <fieldset {{brightness_disabled}}>
+            <legend>Luminosità</legend>
+            <p class="hint">Regola la luce del display tondo.</p>
+            <div class="value-row"><label class="slider"><span class="sr">Luminosità in percentuale</span><input type="range" name="value" min="10" max="100" step="1" value="{{brightness}}"><output>{{brightness}}%</output></label><button class="apply" type="submit">Applica<span class="sr"> luminosità</span></button></div>
+            <span class="unavailable">Valore non disponibile su Cody.</span>
+          </fieldset>
+        </form>
+        <form class="pref" action="/preferences" method="post" autocomplete="off">
+          <input type="hidden" name="setting" value="saver">
+          <fieldset {{saver_disabled}}>
+            <legend>Screensaver</legend>
+            <p class="hint">Mostra il globo animato quando Muse dorme sulla Home.</p>
+            <div class="value-row"><div class="choices" role="group" aria-label="Screensaver"><label><input type="radio" name="value" value="1" {{saver_on}} required><span>Attivo</span></label><label><input type="radio" name="value" value="0" {{saver_off}}><span>Spento</span></label></div><button class="apply" type="submit">Applica<span class="sr"> screensaver</span></button></div>
+            <span class="unavailable">Valore non disponibile su Cody.</span>
+          </fieldset>
+        </form>
+      </section>
+      <section id="voce" aria-labelledby="voice-title">
+        <h2 id="voice-title">OpenAI</h2>
+        <form class="voice" action="/configure" method="post" autocomplete="off">
+          <label for="project-key">Chiave API del progetto</label>
+          <p class="hint" id="key-hint">Incolla la tua chiave, poi conferma sul display di Cody.</p>
+          <input id="project-key" name="key" type="password" maxlength="256" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="key-hint retention">
+          <p id="retention">{{retention}}</p>
+          <button type="submit" class="primary">Invia a Cody <span aria-hidden="true">↗</span></button>
+        </form>
+      </section>
+    </div>
+  </main>
+  <p class="notice" role="status" aria-live="polite" hidden></p>
+  <footer><span>Cody <b>·</b> VibeWare</span><nav aria-label="Link del progetto"><a href="https://umbertogiacobbi.biz" rel="noreferrer">Umberto Giacobbi</a><a href="https://github.com/umbertotechnopreneur/esp32-luna-shell" rel="noreferrer">GitHub del progetto</a><a href="https://umbertogiacobbi.biz/vibeware/manifesto" rel="noreferrer">Manifesto VibeWare</a></nav></footer>
+</div>
+</body></html>

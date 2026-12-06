@@ -64,6 +64,9 @@
 #include "CODY_settings.hpp"
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 #include "CODY_standalone_profile.hpp"
+#include "CODY_openai_credential.hpp"
+#include "CODY_openai_setup_portal.hpp"
+#include "CODY_openai_setup_view.hpp"
 #endif
 #include "CODY_page_marks.hpp"
 #include "CODY_gradient_text.hpp"
@@ -280,6 +283,9 @@ enum class Work : uint8_t {
     SaveTourStep,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     SaveMuseProfile,
+    StartOpenAISetup,
+    ConfirmOpenAISetup,
+    RejectOpenAISetup,
 #endif
     SyncNetworkTime,
     SaveCounterPin,
@@ -358,6 +364,7 @@ enum class OnboardingAction : uint8_t {
     BackToSettings = 72,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     PersonalizeMuse = 73,
+    WebSetup = 74,
 #endif
 };
 enum class GestureAxis : uint8_t { Undecided, Horizontal, Vertical };
@@ -894,6 +901,17 @@ bool s_first_run_guide = false;
 bool s_first_run_guide_replay = false;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 // A single immutable profile travels with each admitted write; only the internal-stack worker writes NVS.
+OpenAISetupViewModel s_web_view{};
+OpenAISetupControl s_web_contact = OpenAISetupControl::None;
+OpenAISetupPage s_web_fingerprint_parent = OpenAISetupPage::Connection;
+uint32_t s_web_revision = 0;
+uint32_t s_web_retired_revision = 0;
+bool s_web_start_pending = false;
+bool s_web_has_session = false;
+bool s_web_watch = false;
+int64_t s_web_next_poll_us = 0;
+std::atomic<bool> s_web_cleanup_pending{false};
+std::atomic<uint32_t> s_web_visit{0};
 StandaloneProfile s_muse_draft{};
 StandaloneProfile s_muse_write{};
 MuseSetupStep s_muse_next = MuseSetupStep::Greeting;
@@ -971,8 +989,16 @@ GestureAxis s_swipe_axis = GestureAxis::Undecided;
 TaskHandle_t s_worker = nullptr;
 StaticTask_t s_worker_control{};
 #ifdef ESP_PLATFORM
-// Actions request radio work and delegate all persisted writes to the internal NVS executor.
+// Actions delegate persisted writes to the internal NVS executor.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// This worker creates the temporary TLS certificate and starts HTTPS before encoding the URL QR.
+// ESP-IDF xTaskCreateStatic receives stack capacity in bytes.
+constexpr size_t kStandaloneActionStackBytes = 12U * 1024U;
+EXT_RAM_BSS_ATTR StackType_t s_worker_stack[kStandaloneActionStackBytes / sizeof(StackType_t)]{};
+static_assert(sizeof(s_worker_stack) == kStandaloneActionStackBytes);
+#else
 EXT_RAM_BSS_ATTR StackType_t s_worker_stack[4096]{};
+#endif
 #else
 StackType_t s_worker_stack[4096]{};
 #endif
@@ -1271,6 +1297,39 @@ void execute_command(const Command &command, Result &result)
         return;
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (command.work == Work::StartOpenAISetup) {
+        if (command.generation != s_presentation_generation.load(std::memory_order_acquire) ||
+            command.attempt != s_web_visit.load(std::memory_order_acquire)) {
+            result.error = ESP_ERR_INVALID_STATE;
+            return;
+        }
+        result.error = start_openai_setup_portal();
+        if (result.error == ESP_OK && command.attempt != s_web_visit.load(std::memory_order_acquire)) {
+            // Back may have retired this visit before the listener's session id was published.
+            result.error = stop_openai_setup_portal(0);
+            return;
+        }
+        if (result.error == ESP_OK) {
+            OpenAISetupPortalSnapshot portal{};
+            read_openai_setup_portal(portal);
+            // The QR carries only the HTTPS address. Its temporary password is shown separately on Cody.
+            if (portal.state == OpenAISetupPortalState::Listening) {
+                const auto qr_error = encode_qr(portal.url, result.qr);
+                if (qr_error != ESP_OK) result.qr = {}; // The same URL is available as text.
+            }
+            wipe(&portal, sizeof(portal));
+        }
+        return;
+    }
+    if (command.work == Work::ConfirmOpenAISetup || command.work == Work::RejectOpenAISetup) {
+        if (command.generation != s_presentation_generation.load(std::memory_order_acquire)) {
+            result.error = ESP_ERR_INVALID_STATE;
+            return;
+        }
+        result.error = command.work == Work::ConfirmOpenAISetup
+            ? confirm_openai_setup_portal(command.session) : stop_openai_setup_portal(command.session);
+        return;
+    }
     if (command.work == Work::SaveMuseProfile) {
         result.error = command.generation == s_presentation_generation.load(std::memory_order_acquire)
             ? save_standalone_profile(s_muse_write) : ESP_ERR_INVALID_STATE;
@@ -1570,6 +1629,13 @@ void action_worker(void *context)
     (void)context;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        // Cancel even when a forced route exit came before TLS startup returned its session id.
+        if (s_web_cleanup_pending.exchange(false, std::memory_order_acq_rel)) {
+            const auto stopped = stop_openai_setup_portal(0);
+            if (stopped != ESP_OK) ESP_LOGW(kTag, "Web setup cleanup failed (%s)", esp_err_to_name(stopped));
+        }
+#endif
         while (process_settings_lifecycle_command()) {}
         // Busy includes completed receipts; only this distinct one-shot admission executes work.
         if (s_action_queued.exchange(false, std::memory_order_acq_rel)) complete_action();
@@ -1996,6 +2062,7 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = "Skip tour";
         break;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::WebSetup: label = "Web setup"; break;
     case OnboardingAction::PersonalizeMuse: label = "Personalize Muse"; break;
 #endif
     case OnboardingAction::OpenAbout:
@@ -3096,6 +3163,7 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
 esp_err_t attach_content(SceneFrame &scene)
 {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::OpenAISetup) return attach_openai_setup_view(scene, s_web_view);
     if (s_route == Route::MuseSetup) return attach_muse_setup(scene);
 #endif
     uint16_t preceding = scene.definition->title_visible ? scene.title.text.length : 0;
@@ -3811,6 +3879,7 @@ MenuAppearance menu_appearance(OnboardingAction action)
     case OnboardingAction::FactoryReset: return {Icon::Close, Theme::accent_error_icon};
     case OnboardingAction::QuickGuide: return {Icon::PlanEducation, Theme::secondary_default};
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::WebSetup: return {Icon::Link, Theme::accent_cyan};
     case OnboardingAction::PersonalizeMuse: return {Icon::Gear, Theme::accent_warm};
 #endif
     case OnboardingAction::OpenAbout: return {Icon::PlanAccount, Theme::primary_muted};
@@ -3980,8 +4049,8 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     if (on_options_menu()) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         constexpr OnboardingAction actions[] = {
-            OnboardingAction::PersonalizeMuse, OnboardingAction::NetworkSetup, OnboardingAction::SynthOptions,
-            OnboardingAction::ScheduleBirthIntro, OnboardingAction::OpenAbout
+            OnboardingAction::PersonalizeMuse, OnboardingAction::NetworkSetup, OnboardingAction::WebSetup,
+            OnboardingAction::SynthOptions, OnboardingAction::ScheduleBirthIntro, OnboardingAction::OpenAbout
         };
         s_view.menu_page = s_options_page == OptionsPage::Menu ? 1 : 2;
         s_view.menu_page_count = 2;
@@ -3990,7 +4059,8 @@ esp_err_t prepare_options_content(SceneFrame &scene,
             error = append_options_action(actions[i], !s_command_pending);
             if (error != ESP_OK) return error;
         }
-        return prepare_action(OnboardingAction::None, false);
+        // On page two, append the live screensaver preference below these ordinary menu rows.
+        if (s_options_page == OptionsPage::Menu) return prepare_action(OnboardingAction::None, false);
 #else
         constexpr OnboardingAction legacy_actions[] = {
             OnboardingAction::Connections, OnboardingAction::CodexStatistics,
@@ -4188,6 +4258,13 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     static_assert(std::size(more_settings_rows) + 3U <= kPreferencesPerPage);
     const Row *rows = behavior_rows;
     size_t row_count = std::size(behavior_rows);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_options_page == OptionsPage::MenuMore) {
+        static constexpr Row screensaver{PreferenceId::Screensaver, "Screensaver", Icon::Motion, Theme::primary_muted};
+        rows = &screensaver;
+        row_count = 1;
+    } else
+#endif
     if (s_options_page == OptionsPage::Display) {
         rows = display_rows;
         row_count = std::size(display_rows);
@@ -4486,6 +4563,9 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         }
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_options_page == OptionsPage::MenuMore) return prepare_action(OnboardingAction::None, false);
+#endif
     return prepare_action(OnboardingAction::Done, !s_command_pending);
 }
 
@@ -4752,6 +4832,7 @@ const SceneDefinition &device_scene_definition(Route route, const SceneDefinitio
 {
     switch (route) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case Route::OpenAISetup:
     case Route::MuseSetup:
     case Route::MuseGreeting: {
         static const auto greeting = [&base] {
@@ -4974,6 +5055,26 @@ RecoveryCause connection_recovery_cause(const LUNASHELL::WifiSnapshot *wifi)
     return RecoveryCause::Pc;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// No parameters. Retire the display's borrowed session details and send any blocking shutdown to its worker.
+void retire_openai_page()
+{
+    s_web_visit.fetch_add(1, std::memory_order_acq_rel);
+    if (s_web_start_pending || s_web_has_session) {
+        s_web_cleanup_pending.store(true, std::memory_order_release);
+        wake_settings_worker();
+    }
+    clear_openai_setup_view();
+    wipe(&s_web_view, sizeof(s_web_view));
+    s_web_retired_revision = 0;
+    s_web_start_pending = false;
+    s_web_has_session = false;
+    s_web_watch = false;
+    s_web_next_poll_us = 0;
+    s_web_contact = OpenAISetupControl::None;
+}
+#endif
+
 // route: Explicit atlas identity; no navigation is inferred from array position.
 // scene: Receives a fully validated immutable layout and caller-owned content.
 // wifi: Coherent radio observation required by device-first connection status and optional for recovery.
@@ -4988,6 +5089,7 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
     SceneId identity;
     switch (route) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case Route::OpenAISetup:
     case Route::MuseSetup:
     case Route::MuseGreeting: identity = SceneId::Greeting; break;
 #endif
@@ -5085,6 +5187,9 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         s_startup_network_passive = false;
         s_startup_network_presented = false;
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::OpenAISetup && route != Route::OpenAISetup) retire_openai_page();
+#endif
     // QR state is retired on every departure, including cancellation and failure.
     wipe(&s_view, sizeof(s_view));
     s_pc_greeting_started_us = -1;
@@ -5113,7 +5218,11 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
     }
     s_hello_waits_for_touch = false;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    if (route == Route::MuseSetup) {
+    if (route == Route::OpenAISetup) {
+        s_web_view.page = OpenAISetupPage::Starting;
+        s_web_view.revision = ++s_web_revision;
+        s_web_retired_revision = 0;
+    } else if (route == Route::MuseSetup) {
         s_local_wifi.keyboard_touch = {};
         s_muse_contact = MuseControl::None;
         s_muse_retired_revision = 0;
@@ -6880,6 +6989,14 @@ esp_err_t update_timeout_cleanup(SceneFrame &scene,
 
 } // namespace
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// bounds: Logical QR viewport. strip, row and column identify the newly drawn tile.
+esp_err_t draw_openai_setup_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    return draw_qr_rows(s_view.qr, bounds, strip, row, column);
+}
+#endif
+
 // No parameters. The display worker calls this before any live animation or Studio request.
 // Exception: Logs and returns any fixed-pose composition failure.
 esp_err_t initialize_empty_inbox_cody()
@@ -7048,6 +7165,9 @@ void suspend_onboarding_command_hints()
 // No parameters: retire routes and QR state without erasing saved settings or replaying the boot footer.
 void reset_onboarding()
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::OpenAISetup) retire_openai_page();
+#endif
     s_pc_greeting_started_us = -1;
     s_pc_portrait_attempt = 0;
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
@@ -7305,7 +7425,7 @@ bool onboarding_muse_greeting_active()
 bool onboarding_muse_setup_active()
 {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    return s_route == Route::MuseSetup || s_route == Route::MuseGreeting;
+    return s_route == Route::MuseSetup || s_route == Route::MuseGreeting || s_route == Route::OpenAISetup;
 #else
     return false;
 #endif
@@ -7315,10 +7435,15 @@ bool onboarding_muse_setup_active()
 // scene: Successfully retired display scene; revision protects hidden controls during transitions.
 void onboarding_muse_frame_presented(const SceneFrame &scene)
 {
-    if (s_route != Route::MuseSetup || scene.content.revision != s_muse_revision) return;
+    const bool web = s_route == Route::OpenAISetup;
+    if ((!web && s_route != Route::MuseSetup) ||
+        scene.content.revision != (web ? s_web_view.revision : s_muse_revision)) return;
     ScenePresentation presentation{};
     if (prepare_scene_presentation(scene, presentation) == ESP_OK && presentation.content_visible &&
-        presentation.opacity != 0) s_muse_retired_revision = s_muse_revision;
+        presentation.opacity != 0) {
+        if (web) s_web_retired_revision = s_web_view.revision;
+        else s_muse_retired_revision = s_muse_revision;
+    }
 }
 
 // appearance: Receives the draft for the display task only.
@@ -9597,6 +9722,95 @@ static esp_err_t show_muse_save_failure(SceneFrame &scene)
 #endif
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// scene: Only a newly presented page can arm a privileged action. Countdown updates keep a held control.
+static esp_err_t show_web_page(SceneFrame &scene, OpenAISetupPage page)
+{
+    if (page != s_web_view.page) {
+        s_web_contact = OpenAISetupControl::None;
+        s_swipe_active = false;
+    }
+    s_web_view.page = page;
+    s_web_view.revision = ++s_web_revision;
+    return attach_openai_setup_view(scene, s_web_view);
+}
+
+// scene: Open a listener only after the explicit Preferences action or a retry on the device.
+static esp_err_t start_web_setup(SceneFrame &scene)
+{
+    if (s_command_pending || s_work_busy.load(std::memory_order_acquire)) return ESP_OK;
+    if (s_route == Route::OpenAISetup) retire_openai_page();
+    auto error = enter_route(Route::OpenAISetup, scene);
+    if (error != ESP_OK) return error;
+    s_web_start_pending = true;
+    const auto visit = s_web_visit.fetch_add(1, std::memory_order_acq_rel) + 1;
+    error = enqueue(Work::StartOpenAISetup, visit);
+    if (error == ESP_OK) return ESP_OK;
+    s_web_start_pending = false;
+    s_web_view.portal.error = error;
+    return show_web_page(scene, OpenAISetupPage::Failed);
+}
+
+// scene: Refresh the active portal using only a RAM snapshot and the current monotonic clock.
+// receipt: Optional result of the blocking start, approval or rejection handled by the worker.
+// changed: Set when a new session state or countdown value is presented.
+static esp_err_t update_web_setup(SceneFrame &scene, const Result *receipt, bool &changed)
+{
+    using State = OpenAISetupPortalState;
+    using Page = OpenAISetupPage;
+    if (receipt && receipt->command.generation == s_generation) {
+        s_command_pending = false;
+        s_web_start_pending = false;
+        changed = true;
+        if (receipt->error != ESP_OK) {
+            s_web_watch = false;
+            wipe(&s_web_view.portal, sizeof(s_web_view.portal));
+            s_web_view.portal.error = receipt->error;
+            return show_web_page(scene, Page::Failed);
+        }
+        if (receipt->command.work == Work::RejectOpenAISetup) {
+            s_web_watch = s_web_has_session = false;
+            wipe(&s_web_view.portal, sizeof(s_web_view.portal));
+            return show_web_page(scene, Page::Rejected);
+        }
+        if (receipt->command.work == Work::StartOpenAISetup) {
+            s_view.qr = receipt->qr;
+            s_web_has_session = true;
+            s_web_watch = true;
+        }
+        s_web_next_poll_us = 0;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (!s_web_watch || s_command_pending || now < s_web_next_poll_us) return ESP_OK;
+    s_web_next_poll_us = now + 150000;
+    const auto old_state = s_web_view.portal.state;
+    const auto old_seconds = s_web_view.remaining_seconds;
+    read_openai_setup_portal(s_web_view.portal);
+    const auto state = s_web_view.portal.state;
+    auto page = s_web_view.page;
+    const int64_t remaining = std::max<int64_t>(s_web_view.portal.expires_at_us - now, 0);
+    s_web_view.remaining_seconds = static_cast<uint16_t>(std::min<int64_t>((remaining + 999999) / 1000000, UINT16_MAX));
+    switch (state) {
+    case State::Listening:
+        if (page == Page::Starting) page = s_view.qr.side ? Page::Scan : Page::Connection;
+        break;
+    case State::AwaitingConfirmation:
+        if (old_state != state || (page != Page::Review && page != Page::Fingerprint)) page = Page::Review;
+        break;
+    case State::Saved:
+        page = Page::Saved;
+        s_web_view.persistent = openai_credential_is_persistent();
+        s_web_watch = false;
+        break;
+    case State::Expired: page = Page::Expired; s_web_watch = false; break;
+    case State::Closed: page = Page::Rejected; s_web_watch = false; break;
+    case State::Failed: page = Page::Failed; s_web_watch = false; break;
+    }
+    if (page == s_web_view.page && old_seconds == s_web_view.remaining_seconds && old_state == state)
+        return ESP_OK;
+    changed = true;
+    return show_web_page(scene, page);
+}
+
 // scene: Visible step retains the draft for retry.
 // hint: Static printable explanation.
 // Exception: Returns the original presentation error.
@@ -9733,6 +9947,20 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         s_work_busy.store(false, std::memory_order_release);
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const bool web_receipt = have_result && (result.command.work == Work::StartOpenAISetup ||
+        result.command.work == Work::ConfirmOpenAISetup || result.command.work == Work::RejectOpenAISetup);
+    if (s_route == Route::OpenAISetup)
+        return update_web_setup(scene, web_receipt ? &result : nullptr, changed);
+    if (web_receipt) {
+        // The owner may leave while a TLS certificate is being created; a late receipt cannot reopen its UI.
+        if (result.command.generation == s_generation) s_command_pending = false;
+        have_result = false;
+        if (s_route == Route::MakeItYours10) {
+            changed = true;
+            const auto error = prepare_options_content(scene);
+            return error == ESP_OK ? attach_content(scene) : error;
+        }
+    }
     if (onboarding_muse_setup_active()) {
         if (have_result && result.command.generation == s_generation) {
             s_command_pending = false;
@@ -9881,7 +10109,12 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         }
         changed = true;
     }
-    if (s_route == Route::MakeItYours10 && !on_options_menu() && !on_maintenance_page() && !on_quick_guide() &&
+    const bool has_settings_rows = !on_options_menu()
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        || s_options_page == OptionsPage::MenuMore
+#endif
+        ;
+    if (s_route == Route::MakeItYours10 && has_settings_rows && !on_maintenance_page() && !on_quick_guide() &&
         !s_command_pending && !have_result && s_preference_error == ESP_OK) {
         capture_settings_view(s_settings_capture, options_settings_domains(s_options_page));
         const auto &options = s_settings_capture;
@@ -10743,6 +10976,7 @@ esp_err_t activate_options_action(SceneFrame &scene, OnboardingAction action, in
         return refresh == ESP_OK ? attach_content(scene) : refresh;
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::WebSetup: return start_web_setup(scene);
     case OnboardingAction::PersonalizeMuse: {
         const auto error = read_standalone_profile(s_muse_draft);
         if (error != ESP_OK) {
@@ -11424,6 +11658,66 @@ esp_err_t observe_onboarding_touch_activity(CODY2D::Point point, bool pressed,
 }
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// scene: Route whose controls have retired on the physical display.
+// point, pressed, edge, rotation: Real logical touch samples for one contact in a stable orientation.
+static esp_err_t handle_web_setup_touch(SceneFrame &scene, CODY2D::Point point, bool pressed,
+                                       bool edge, uint16_t rotation)
+{
+    using Control = OpenAISetupControl;
+    using Page = OpenAISetupPage;
+    if (edge) {
+        s_web_contact = s_web_retired_revision == s_web_view.revision
+            ? openai_setup_control_at(s_web_view, point.x, point.y) : Control::None;
+        s_swipe_start = point;
+        s_swipe_rotation = rotation;
+    }
+    if (s_web_contact == Control::None) return ESP_OK;
+    if (rotation != s_swipe_rotation || (pressed && (
+        std::abs(point.x - s_swipe_start.x) > 12 || std::abs(point.y - s_swipe_start.y) > 12 ||
+        openai_setup_control_at(s_web_view, point.x, point.y) != s_web_contact))) {
+        s_web_contact = Control::None;
+        return ESP_OK;
+    }
+    if (pressed) return ESP_OK;
+    const auto action = s_web_contact;
+    s_web_contact = Control::None;
+    const auto page = s_web_view.page;
+    if (s_command_pending && !(page == Page::Starting && action == Control::Back)) return ESP_OK;
+    switch (action) {
+    case Control::Back:
+        if (page == Page::Fingerprint) return show_web_page(scene, s_web_fingerprint_parent);
+        return enter_route(Route::MakeItYours10, scene);
+    case Control::Done: return enter_route(Route::MakeItYours10, scene);
+    case Control::Details: return show_web_page(scene, Page::Connection);
+    case Control::Scan: return show_web_page(scene, s_view.qr.side ? Page::Scan : Page::Connection);
+    case Control::Fingerprint:
+        s_web_fingerprint_parent = page;
+        return show_web_page(scene, Page::Fingerprint);
+    case Control::Wifi: {
+        const auto error = open_wifi_setup_from_home(scene);
+        if (error == ESP_OK) s_pairing_guide_return = Route::MakeItYours10;
+        return error;
+    }
+    case Control::Retry: return start_web_setup(scene);
+    case Control::Approve:
+    case Control::Reject: {
+        if (page != Page::Review || s_web_view.portal.state != OpenAISetupPortalState::AwaitingConfirmation ||
+            !s_web_view.portal.session_id) return ESP_OK;
+        const auto error = enqueue(action == Control::Approve ? Work::ConfirmOpenAISetup : Work::RejectOpenAISetup,
+            0, s_web_view.portal.session_id);
+        if (error == ESP_OK) {
+            if (action == Control::Approve) return show_web_page(scene, Page::Saving);
+            return ESP_OK; // Stop receipt must precede the Rejected page.
+        }
+        s_web_watch = false;
+        s_web_view.portal.error = error;
+        return show_web_page(scene, Page::Failed);
+    }
+    case Control::None: return ESP_OK;
+    }
+    return ESP_ERR_INVALID_ARG;
+}
+
 // point: Logical acquired touch point on the visible color or pairing page.
 // Returns one action; the same rectangles own their captions and color tracks.
 static MuseControl muse_control_at(CODY2D::Point point)
@@ -11558,6 +11852,10 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
         return ESP_OK;
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::OpenAISetup) {
+        consumed = true;
+        return handle_web_setup_touch(scene, point, pressed, pressed_edge, rotation_degrees);
+    }
     if (s_route == Route::MuseSetup) {
         consumed = true;
         return handle_muse_setup_touch(scene, point, pressed, pressed_edge, rotation_degrees);

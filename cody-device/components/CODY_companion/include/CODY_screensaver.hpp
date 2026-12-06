@@ -43,9 +43,10 @@ struct ScreensaverPresentation {
 // eligible: Only an unobstructed dashboard can enter the saver.
 // last_interaction_us: Actual touch, shake or lifecycle activity timestamp.
 // now_us: Current monotonic time, independent of the animated view.
+// admit_entry: The underlying surface has finished its visible transition to rest.
 // Exception: Retains genuine snapshot/preference errors and disables this optional overlay.
 void update_screensaver(ScreensaverModel &model, bool eligible,
-    int64_t last_interaction_us, int64_t now_us);
+    int64_t last_interaction_us, int64_t now_us, bool admit_entry = true);
 
 // model: Retained overlay state to dismiss without changing the dashboard route.
 // now_us: Actual interaction or lifecycle timestamp; never called for animation frames.

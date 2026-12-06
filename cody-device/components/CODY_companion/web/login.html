@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="it"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <link rel="icon" href="/muse.png" type="image/png">
+  <link rel="stylesheet" href="/setup.css">
+  <title>Accedi a Cody</title>
+</head><body><div class="shell">
+  <header class="mast"><a class="wordmark" href="/" aria-label="Cody"><span class="mark" aria-hidden="true"></span>Cody</a><span class="local"><i></i>Portale locale</span></header>
+  <main class="login">
+    <div class="lens"><span class="spark a" aria-hidden="true"></span><span class="spark b" aria-hidden="true"></span><img src="/muse.png" width="180" height="225" alt="Muse"></div>
+    <h1>Accedi a Cody<span aria-hidden="true">.</span></h1>
+    <p>Tocca il QR sul display di Cody per leggere la password di questa sessione.</p>
+    <form action="/login" method="post" autocomplete="off">
+      <label for="session-code">Password sul display</label>
+      <input id="session-code" name="password" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required minlength="12" maxlength="12">
+      <button class="primary" type="submit">Apri le impostazioni <span aria-hidden="true">→</span></button>
+    </form>
+    <details><summary>Come riconosco il mio Cody?</summary><p>Apri i dettagli del certificato nel browser. Confronta l’impronta SHA-256 completa con quella che trovi in <b>Details</b> sul display di Cody. Inserisci la password quando le due impronte coincidono.</p></details>
+  </main>
+  <footer><span>Cody <b>·</b> VibeWare</span><nav aria-label="Link del progetto"><a href="https://umbertogiacobbi.biz" rel="noreferrer">Umberto Giacobbi</a><a href="https://github.com/umbertotechnopreneur/esp32-luna-shell" rel="noreferrer">GitHub del progetto</a><a href="https://umbertogiacobbi.biz/vibeware/manifesto" rel="noreferrer">Manifesto VibeWare</a></nav></footer>
+</div></body></html>
