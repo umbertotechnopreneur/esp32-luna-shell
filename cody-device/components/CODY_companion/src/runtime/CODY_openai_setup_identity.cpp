@@ -15,6 +15,7 @@
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "lwip/inet.h"
+#include "lwip/sockets.h"
 #include "mbedtls/asn1.h"
 #include "mbedtls/oid.h"
 #include "mbedtls/pk.h"

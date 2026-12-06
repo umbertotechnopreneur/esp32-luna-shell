@@ -1730,8 +1730,8 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     muse.override_background = true;
     muse.background_color = CODY::Theme::surface_pairing;
     muse.suppress_particles = text_mode;
-    error = CODY::set_pixel_demo_viewport(muse, text_mode ? CODY2D::Rect{197, 78, 72, 72} :
-        CODY2D::Rect{97, 62, 272, 272});
+    error = CODY::set_pixel_demo_viewport(muse, text_mode ? CODY::LogicalRect{197, 78, 72, 72} :
+        CODY::LogicalRect{97, 62, 272, 272});
     if (error == ESP_OK) error = CODY::prepare_pixel_demo(muse, ui.state.awake_us, frame.message_mascot_content);
     if (error == ESP_OK) {
         frame.message_mascot = true;
