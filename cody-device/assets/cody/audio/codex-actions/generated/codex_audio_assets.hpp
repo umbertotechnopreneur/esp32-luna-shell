@@ -1,6 +1,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 namespace CODY {
 enum class CodexAudioCue : uint32_t {
     None = 0,
@@ -78,7 +81,11 @@ struct Clip {
     size_t sample_count;
     uint32_t sample_rate_hz;
 };
+#if !defined(CONFIG_LUNA_SHELL_CODY_STANDALONE) || !CONFIG_LUNA_SHELL_CODY_STANDALONE
 inline constexpr size_t clip_count = 66;
+#else
+inline constexpr size_t clip_count = 46;
+#endif
 extern const Clip clips[clip_count];
 } // namespace CodexAudioAssets
 } // namespace CODY

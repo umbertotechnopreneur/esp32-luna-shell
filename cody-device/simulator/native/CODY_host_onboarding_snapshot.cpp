@@ -13,6 +13,9 @@
 #include "CODY_host_voice_port.hpp"
 #include "CODY_settings.hpp"
 #include "LUNASHELL_clock.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "LUNASHELL_settings.hpp"
+#endif
 extern "C" esp_err_t cody_host_audio_test_playback(CodyHostAudioPlaybackProbe *, std::size_t);
 #endif
 
@@ -869,6 +872,21 @@ static esp_err_t seed_stopped_host_voice()
     return ESP_OK;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// No parameters: seed an existing Companion installation in the host-only settings store.
+// Exception: Returns the original NVS error to the standalone first-boot check.
+CODY_HOST_SENSOR_API esp_err_t cody_host_seed_previous_companion()
+{
+    auto &store = LUNASHELL::UserSettingsService::instance();
+    auto error = store.setBool("cody_firstboot", false);
+    if (error == ESP_OK) error = store.setBool("cody_birth", false);
+    if (error == ESP_OK) error = store.setBool("cody_firstmusic", false);
+    if (error == ESP_OK) error = store.setUInt32("cody_tour_step",
+        static_cast<uint32_t>(CODY::OnboardingTourStep::Completed));
+    return error;
+}
+#endif
+
 // No parameters: prepare explicit voice state for a static Studio replay.
 // Exception: Refuses non-Studio clocks or a conflicting voice observation.
 CODY_HOST_SENSOR_API esp_err_t cody_host_studio_seed_voice_stopped()
@@ -1386,6 +1404,7 @@ esp_err_t DeviceSnapshotService::readBatteryObservation(BatterySnapshot &battery
     return ESP_OK;
 }
 
+#if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
 // requested_at_us: This isolated voice peer has no selected Codex chat.
 // destination: No synthetic chat title is published.
 // Exception: Dictation requires the real chat destination owner.
@@ -1396,6 +1415,7 @@ esp_err_t DeviceSnapshotService::readVoiceInputDestination(int64_t requested_at_
     (void)destination;
     return ESP_ERR_NOT_SUPPORTED;
 }
+#endif
 
 // clock: Receives an aged clock from the canonical snapshot, never the PC clock.
 // Exception: An unseeded owner leaves the destination untouched.

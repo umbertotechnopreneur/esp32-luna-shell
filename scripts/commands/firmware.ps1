@@ -30,7 +30,7 @@ param(
     [ValidateSet('waveshare-esp32s3-touch-amoled-1.75','waveshare-esp32s3-touch-amoled-1.75c')]
     [string]$Board = 'waveshare-esp32s3-touch-amoled-1.75',
 
-    [ValidateSet("full", "connected", "ui-minimal", "display-touch", "headless", "leg-edition", "cody-companion")]
+    [ValidateSet("full", "connected", "ui-minimal", "display-touch", "headless", "leg-edition", "cody-companion", "cody-standalone")]
     [string]$Profile = "cody-companion",
 
     [ValidateSet("Debug", "Release")]
@@ -101,6 +101,12 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 if (-not $PSBoundParameters.ContainsKey('Feature') -and
     [string]::IsNullOrWhiteSpace($BoardConfig) -and $Profile -eq 'cody-companion') {
     $Feature = 'tts-flash'
+}
+
+if ($Profile -eq 'cody-standalone') {
+    if (-not $PSBoundParameters.ContainsKey('Board')) { $Board = 'waveshare-esp32s3-touch-amoled-1.75c' }
+    if ($Board -ne 'waveshare-esp32s3-touch-amoled-1.75c') { throw 'Cody Standalone requires the 1.75C board.' }
+    if (-not $PSBoundParameters.ContainsKey('Feature')) { $Feature = 'wake-word' }
 }
 
 $ProfileBuildKey = if ($Feature -eq "none") {
@@ -534,7 +540,7 @@ if ($ProfileComponentRoots.Count -eq 0 -or
 }
 $env:LUNASHELL_PROFILE_COMPONENT_ROOTS = $ProfileComponentRoots -join ';'
 $env:LUNASHELL_PROFILE_BUILD_KEY = $ProfileBuildKey
-$env:LUNASHELL_PROFILE_TTS_BACKEND = if ($Feature -eq "tts-sd") { "sd" } elseif ($Feature -eq "tts-flash" -or ($Profile -eq 'cody-companion' -and $Feature -eq 'wake-word')) { "flash" } else { "none" }
+$env:LUNASHELL_PROFILE_TTS_BACKEND = if ($Feature -eq "tts-sd") { "sd" } elseif ($Feature -eq "tts-flash" -or ($Feature -eq 'wake-word' -and $ProfileComponentRoots -contains 'LUNASHELL_tts')) { "flash" } else { "none" }
 
 $ProfileComponentDirectories = @(
     $SelectedProfileVariant.component_dirs |
@@ -568,6 +574,10 @@ function Assert-BoardSdkconfig {
     $activityConfigText = Get-Content -Raw -LiteralPath $ProfileSdkconfigPath
     if ([regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNASHELL_CODY_AUDIO_AUDITION=y\r?$') -ne [bool]$AudioAudition) {
         throw 'Generated audio audition configuration disagrees with -AudioAudition.'
+    }
+    $standaloneEnabled = [regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNA_SHELL_CODY_STANDALONE=y\r?$')
+    if ($standaloneEnabled -ne ($Profile -eq 'cody-standalone')) {
+        throw 'Generated standalone configuration disagrees with the selected profile.'
     }
     $relayEnabled = [regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNASHELL_CODY_RELAY_PROBE=y\r?$')
     if ($relayEnabled -ne [bool]$RelayHost) {

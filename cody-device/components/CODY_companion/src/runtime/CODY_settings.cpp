@@ -36,10 +36,20 @@
 namespace CODY {
 namespace {
 constexpr char kTag[] = "CODY_settings";
+// A previous Companion tour on this board must not consume the standalone first meeting.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+constexpr char kFirstBootKey[] = "pet_firstboot";
+constexpr char kBirthIntroKey[] = "pet_birth";
+constexpr char kFirstBootMusicKey[] = "pet_firstmusic";
+constexpr char kOnboardingTourKey[] = "pet_greeting";
+constexpr bool kIndependentFirstMeeting = true;
+#else
 constexpr char kFirstBootKey[] = "cody_firstboot";
+constexpr bool kIndependentFirstMeeting = false;
 constexpr char kBirthIntroKey[] = "cody_birth";
 constexpr char kFirstBootMusicKey[] = "cody_firstmusic";
 constexpr char kOnboardingTourKey[] = "cody_tour_step";
+#endif
 constexpr char kSetupProgressKey[] = "cody_setup";
 constexpr char kShakeKey[] = "cody_shake";
 constexpr char kSoundsKey[] = "cody_sounds";
@@ -1154,7 +1164,7 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
     if (error == ESP_ERR_NVS_NOT_FOUND) {
         // Existing configured installations must not acquire a first-run intro
         // merely because a firmware update introduced this separate key.
-        const bool default_pending = loaded.persisted_first_boot;
+        const bool default_pending = kIndependentFirstMeeting || loaded.persisted_first_boot;
         ESP_LOGI(kTag, "Birth intro: key '%s' absent; persisting first-boot default=%u",
             kBirthIntroKey, default_pending);
         error = persist_birth_intro_pending(default_pending);
@@ -1168,7 +1178,7 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
     }
     error = store.getBool(kFirstBootMusicKey, &loaded.first_boot_music_pending);
     if (error == ESP_ERR_NVS_NOT_FOUND) {
-        const bool default_pending = loaded.persisted_first_boot && loaded.birth_intro_pending;
+        const bool default_pending = (kIndependentFirstMeeting || loaded.persisted_first_boot) && loaded.birth_intro_pending;
         ESP_LOGI(kTag, "First-boot music: key '%s' absent; first-boot default=%u",
             kFirstBootMusicKey, default_pending);
         error = persist_first_boot_music_pending(default_pending);
@@ -1183,7 +1193,7 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
     uint32_t tour_step = 0;
     error = store.getUInt32(kOnboardingTourKey, &tour_step);
     if (error == ESP_ERR_NVS_NOT_FOUND) {
-        const uint32_t default_step = static_cast<uint32_t>(loaded.persisted_first_boot
+        const uint32_t default_step = static_cast<uint32_t>(kIndependentFirstMeeting || loaded.persisted_first_boot
             ? OnboardingTourStep::Buttons : OnboardingTourStep::Completed);
         ESP_LOGI(kTag, "Onboarding tour: key '%s' absent; first-boot default=%lu",
             kOnboardingTourKey, static_cast<unsigned long>(default_step));

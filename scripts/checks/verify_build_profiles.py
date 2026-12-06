@@ -60,7 +60,7 @@ def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=(
         "headless", "display-touch", "cody-companion", "leg-edition", "ui-minimal",
-        "connected", "full", "full-distance", "cody-companion-wake-word", "full-wake-word",
+        "connected", "full", "full-distance", "cody-companion-wake-word", "cody-standalone-wake-word", "full-wake-word",
         "cody-companion-tts-sd", "cody-companion-tts-flash", "full-tts-sd", "full-tts-flash",
     ))
     args = parser.parse_args(argv)
@@ -80,6 +80,7 @@ def main(argv=None) -> None:
         "full",
         "full-distance",
         "cody-companion-wake-word",
+        "cody-standalone-wake-word",
         "full-wake-word",
         "cody-companion-tts-sd",
         "cody-companion-tts-flash",
@@ -89,7 +90,7 @@ def main(argv=None) -> None:
         raise AssertionError("profile catalog variants are incomplete or unexpected")
 
     identities: set[tuple[str, str]] = set()
-    locks: set[Path] = set()
+    lock_owners: dict[Path, str] = {}
     sdkconfigs: set[Path] = set()
     build_dirs: set[str] = set()
     for variant_name, variant in variants.items():
@@ -117,15 +118,14 @@ def main(argv=None) -> None:
         roots = variant.get("component_roots")
         if not isinstance(roots, list) or "main" not in roots or len(roots) != len(set(roots)):
             raise AssertionError(f"variant {variant_name} has invalid component roots")
-        # Cody's explicit wake-word product combines recognition, English flash
-        # speech and PC voice handoff. Full Luna wake-word stays recognition-only.
-        cody_wake_word = identity == ("cody-companion", "wake-word")
+        native_cody = profile_name in {"cody-companion", "cody-standalone"}
+        cody_wake_word = native_cody and identity[1] == "wake-word"
         tts_backend = (identity[1] if identity[1] in {"tts-sd", "tts-flash"}
                        else "tts-flash" if cody_wake_word else None)
         tts_enabled = tts_backend is not None
         if ("LUNASHELL_tts" in roots) != tts_enabled:
             raise AssertionError(f"{variant_name} must admit TTS only through explicit opt-in")
-        if tts_enabled and profile_name not in {"cody-companion", "full"}:
+        if tts_enabled and not (native_cody or profile_name == "full"):
             raise AssertionError(f"{variant_name} has an unsupported TTS composition")
         backend_layers = {backend: f"config/sdkconfig/v1/features/{backend}.defaults"
                           for backend in ("tts-sd", "tts-flash")}
@@ -134,7 +134,7 @@ def main(argv=None) -> None:
         if selected_backends != expected_backends:
             raise AssertionError(f"{variant_name} must select exactly its declared TTS backend defaults")
         voice_layer = "config/sdkconfig/v1/features/cody-voice-input.defaults"
-        if cody_wake_word:
+        if identity == ("cody-companion", "wake-word"):
             ordered_layers = ("config/sdkconfig/v1/features/wake-word.defaults",
                               backend_layers["tts-flash"], voice_layer)
             if any(defaults.count(layer) != 1 for layer in ordered_layers):
@@ -149,13 +149,20 @@ def main(argv=None) -> None:
             require(voice_defaults, "CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT=y", "Cody wake-word PC voice handoff")
         elif voice_layer in defaults:
             raise AssertionError(f"{variant_name} must exclude the Cody wake-word voice-input layer")
+        if profile_name == "cody-standalone":
+            layer = "config/sdkconfig/v1/profiles/cody-standalone.defaults"
+            if layer not in defaults or defaults.index(layer) <= defaults.index("config/sdkconfig/v1/profiles/cody-companion.defaults"):
+                raise AssertionError("Cody Standalone must override the shared native Cody defaults")
+            standalone = resolve_relative(layer, "standalone profile").read_text(encoding="utf-8")
+            require(standalone, "CONFIG_LUNA_SHELL_CODY_STANDALONE=y", "standalone first meeting")
+            require(standalone, "CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX=n", "standalone offline startup")
         if profile_name == "headless" and roots != ["main"]:
             raise AssertionError("headless must admit only the main transitive root")
         if profile_name in {"connected", "full"}:
             for required_root in ("esp_http_server", "espressif__network_provisioning"):
                 if required_root not in roots:
                     raise AssertionError(f"{variant_name} is missing root {required_root}")
-        if profile_name == "cody-companion":
+        if native_cody:
             if "espressif__network_provisioning" not in roots:
                 raise AssertionError("Cody requires the provisioning owner")
             http_enabled = False
@@ -168,14 +175,14 @@ def main(argv=None) -> None:
                         http_enabled = False
             if ("esp_http_server" in roots) != http_enabled:
                 raise AssertionError(f"{variant_name} HTTP root disagrees with its ordered profile defaults")
-        if profile_name not in {"headless", "display-touch", "cody-companion"} and "espressif__esp_board_manager" not in roots:
+        if not native_cody and profile_name not in {"headless", "display-touch"} and "espressif__esp_board_manager" not in roots:
             raise AssertionError(f"{variant_name} is missing the HAL board-manager root")
-        if profile_name in {"display-touch", "cody-companion"}:
+        if native_cody or profile_name == "display-touch":
             if "esp32_s3_touch_amoled_1_75" not in roots:
                 raise AssertionError(f"{variant_name} must admit the physical BSP")
             if any("lvgl" in root or "brookesia" in root or root == "LUNASHELL_app" for root in roots):
                 raise AssertionError(f"{variant_name} must not admit a GUI root")
-        if profile_name == "cody-companion" and not {"CODY2D", "CODY_companion"}.issubset(roots):
+        if native_cody and not {"CODY2D", "CODY_companion"}.issubset(roots):
             raise AssertionError("cody-companion must admit its local renderer and consumer")
 
         component_dirs = variant.get("component_dirs")
@@ -205,7 +212,7 @@ def main(argv=None) -> None:
             app_dir in resolved_component_dirs or bsp_dir in resolved_component_dirs
         ):
             raise AssertionError("headless must not discover app or BSP manifests")
-        if profile_name in {"display-touch", "cody-companion"} and (
+        if (native_cody or profile_name == "display-touch") and (
             bsp_dir not in resolved_component_dirs or app_dir in resolved_component_dirs
         ):
             raise AssertionError(f"{variant_name} must discover the BSP without the Luna app")
@@ -220,12 +227,12 @@ def main(argv=None) -> None:
         if profile_name == "headless":
             if lock_dependencies != {"idf"}:
                 raise AssertionError("headless dependency lock must contain only ESP-IDF")
-        elif profile_name in {"display-touch", "cody-companion"}:
+        elif native_cody or profile_name == "display-touch":
             if not {"idf", "espressif/esp_lcd_co5300", "waveshare/esp_lcd_touch_cst9217"}.issubset(lock_dependencies):
                 raise AssertionError(f"{variant_name} lock must contain display and touch drivers")
             if any("lvgl" in dependency or "brookesia" in dependency for dependency in lock_dependencies):
                 raise AssertionError(f"{variant_name} lock must not contain the GUI stack")
-            if profile_name == "cody-companion" and not {
+            if native_cody and not {
                 "espressif/network_provisioning", "espressif/esp_codec_dev",
                 "waveshare/qmi8658", "cube32esp/xpowerslib",
             }.issubset(lock_dependencies):
@@ -272,9 +279,13 @@ def main(argv=None) -> None:
             raise AssertionError(
                 f"variant {variant_name} build output must remain under artifacts/"
             )
-        if lock in locks or sdkconfig in sdkconfigs or build_dir in build_dirs:
+        # The canonical lock is a read-only input copied to each build directory.
+        # Both native wake-word images consume the same pinned third-party packages.
+        lock_owner = "cody-companion-wake-word" if cody_wake_word else variant_name
+        if lock_owners.setdefault(lock, lock_owner) != lock_owner:
+            raise AssertionError(f"variant {variant_name} reuses an unrelated dependency lock")
+        if sdkconfig in sdkconfigs or build_dir in build_dirs:
             raise AssertionError(f"variant {variant_name} reuses mutable build state")
-        locks.add(lock)
         sdkconfigs.add(sdkconfig)
         build_dirs.add(build_dir)
 

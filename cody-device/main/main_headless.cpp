@@ -181,7 +181,10 @@ extern "C" void app_main(void)
     CONFIG_LUNASHELL_BUILD_ENABLE_WIFI && CONFIG_LUNASHELL_BUILD_ENABLE_BLUETOOTH
     // Protect the BLE DMA startup budget before SD/display allocations;
     // radios_init retains these chunks through Wi-Fi startup.
-    ESP_ERROR_CHECK(LUNASHELL_radios_reserve_startup_dma());
+    const esp_err_t radio_reservation = LUNASHELL_radios_reserve_startup_dma();
+#if !CONFIG_LUNA_SHELL_CODY_STANDALONE
+    ESP_ERROR_CHECK(radio_reservation);
+#endif
     startup_watch.progress("BLE controller DMA reservation");
 #endif
 #if CONFIG_LUNASHELL_BUILD_ENABLE_REMOVABLE_STORAGE
@@ -239,12 +242,17 @@ extern "C" void app_main(void)
     // controller block while Wi-Fi allocates and BLE takes ownership.
     ESP_ERROR_CHECK(LUNASHELL_display_runtime_set_startup_quiescent(true));
 #endif
-    const esp_err_t radios_error = LUNASHELL_radios_init();
+    const esp_err_t radios_error = radio_reservation == ESP_OK ? LUNASHELL_radios_init() : radio_reservation;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_DISPLAY
     const esp_err_t display_resume_error =
         LUNASHELL_display_runtime_set_startup_quiescent(false);
 #endif
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // Wi-Fi provisioning is optional. A radio failure must still release the display for Muse.
+    report_optional_startup_failure("Wi-Fi/BLE", radios_error);
+#else
     ESP_ERROR_CHECK(radios_error);
+#endif
 #if CONFIG_LUNASHELL_BUILD_ENABLE_DISPLAY
     ESP_ERROR_CHECK(display_resume_error);
 #endif
@@ -273,7 +281,11 @@ extern "C" void app_main(void)
 #endif
     // Provisioning must be available before the device panel enters first-run pairing.
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION && CONFIG_LUNASHELL_BUILD_ENABLE_PROVISIONING
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    report_optional_startup_failure("Cody pairing controller", LUNASHELL_pairing_service_init());
+#else
     ESP_ERROR_CHECK(LUNASHELL_pairing_service_init());
+#endif
     startup_watch.progress("Cody pairing controller");
 #endif
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION && \

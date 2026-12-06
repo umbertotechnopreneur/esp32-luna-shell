@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "esp_log.h"
+#include "sdkconfig.h"
 
 namespace CODY {
 namespace {
@@ -36,10 +37,15 @@ using pixel_glyphs::kGlyphColumns;
 using pixel_glyphs::kGlyphRows;
 using pixel_glyphs::MonoGlyph;
 constexpr uint16_t kCharacterAdvance = 6;
-// The outer icons balance around x=233 and stay below both perimeter arcs.
-constexpr uint16_t kBatteryLeft = 171;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+constexpr bool kShowPcStatus = false;
+#else
+constexpr bool kShowPcStatus = true;
+#endif
+// Center the active group below the arcs. The damage bounds cover both layouts.
+constexpr uint16_t kBatteryLeft = kShowPcStatus ? 171 : 196;
 constexpr uint16_t kBatteryTop = 40;
-constexpr uint16_t kWifiLeft = 221;
+constexpr uint16_t kWifiLeft = kShowPcStatus ? 221 : 246;
 constexpr uint16_t kWifiTop = 39;
 constexpr uint16_t kCodexLeft = 267;
 constexpr uint16_t kCodexTop = 38;
@@ -128,11 +134,11 @@ constexpr IconGlyph kDisconnectedMark = {
     },
 };
 
-static_assert(kBatteryLeft == kStatusOverlayBounds.left &&
+static_assert(kBatteryLeft >= kStatusOverlayBounds.left &&
     kCodexTop == kStatusOverlayBounds.top &&
     kLinkMarkTop + kConnectedMark.height == kStatusOverlayBounds.bottom &&
     kLinkMarkLeft + kConnectedMark.width == kStatusOverlayBounds.right);
-static_assert(kWifiLeft - (kBatteryLeft + kBatteryGlyph.width) ==
+static_assert(!kShowPcStatus || kWifiLeft - (kBatteryLeft + kBatteryGlyph.width) ==
               kCodexLeft - (kWifiLeft + kWifiGlyphs[3].width));
 static_assert((233 - kBatteryLeft) * (233 - kBatteryLeft) +
               (233 - kCodexTop) * (233 - kCodexTop) < 212 * 212,
@@ -465,12 +471,14 @@ esp_err_t draw_opaque_status_rows(const StatusOverlay &overlay,
         kChargeMark, strip.byte_order);
 
     draw_battery(overlay, strip, first_row, first_column, battery_color, charge_color);
-    const uint16_t codex_ink = overlay.codex_connected ? Theme::primary_muted : kMuted;
-    draw_icon_glyph(kCodexGlyph, kCodexLeft, kCodexTop, strip, first_row, first_column,
-                    CODY2D::rgb565_native_to_stored(codex_ink, strip.byte_order));
-    draw_icon_glyph(overlay.codex_connected ? kConnectedMark : kDisconnectedMark,
-                    kLinkMarkLeft, kLinkMarkTop, strip, first_row, first_column,
-                    CODY2D::rgb565_native_to_stored(overlay.codex_connected ? kReady : kMuted, strip.byte_order));
+    if constexpr (kShowPcStatus) {
+        const uint16_t codex_ink = overlay.codex_connected ? Theme::primary_muted : kMuted;
+        draw_icon_glyph(kCodexGlyph, kCodexLeft, kCodexTop, strip, first_row, first_column,
+                        CODY2D::rgb565_native_to_stored(codex_ink, strip.byte_order));
+        draw_icon_glyph(overlay.codex_connected ? kConnectedMark : kDisconnectedMark,
+                        kLinkMarkLeft, kLinkMarkTop, strip, first_row, first_column,
+                        CODY2D::rgb565_native_to_stored(overlay.codex_connected ? kReady : kMuted, strip.byte_order));
+    }
     draw_wifi(overlay.wifi_bars, overlay.wifi_tone == StatusTone::Missing, strip, first_row, first_column, wifi_color);
     return ESP_OK;
 }

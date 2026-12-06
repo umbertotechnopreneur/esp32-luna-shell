@@ -387,6 +387,54 @@
       "generated_sdkconfig": "artifacts/sdkconfig/v1/cody-companion-wake-word",
       "default_build_dir": "artifacts/build-cody-companion-wake-word"
     },
+    "cody-standalone-wake-word": {
+      "profile": "cody-standalone",
+      "feature": "wake-word",
+      "defaults": [
+        "config/sdkconfig/v1/base.defaults",
+        "config/sdkconfig/v1/boards/waveshare-esp32s3-touch-amoled-1.75.defaults",
+        "config/sdkconfig/v1/products/lunashell.defaults",
+        "config/sdkconfig/v1/features/connectivity.defaults",
+        "config/sdkconfig/v1/profiles/cody-companion.defaults",
+        "config/sdkconfig/v1/profiles/cody-standalone.defaults",
+        "config/sdkconfig/v1/features/wake-word.defaults",
+        "config/sdkconfig/v1/features/tts-flash.defaults"
+      ],
+      "component_roots": [
+        "main",
+        "CODY_companion",
+        "CODY_domain",
+        "CODY2D",
+        "esp32_s3_touch_amoled_1_75",
+        "espressif__esp_lcd_co5300",
+        "waveshare__esp_lcd_touch_cst9217",
+        "espressif__esp_lcd_panel_io_additions",
+        "espressif__network_provisioning",
+        "esp_wifi",
+        "bt",
+        "esp_pm",
+        "esp_driver_i2s",
+        "espressif__esp_codec_dev",
+        "waveshare__qmi8658",
+        "cube32esp__xpowerslib",
+        "fatfs",
+        "espressif__esp-sr",
+        "LUNASHELL_tts"
+      ],
+      "component_dirs": [
+        "main",
+        "components/LUNASHELL_logger",
+        "components/LUNASHELL_platform",
+        "components/esp32_s3_touch_amoled_1_75",
+        "components/CODY2D",
+        "components/CODY_domain",
+        "components/CODY_companion",
+        "components/LUNASHELL_tts"
+      ],
+      "dependency_lock": "config/dependency-locks/v1/waveshare-esp32s3-touch-amoled-1.75/cody-companion-wake-word.lock",
+      "generated_sdkconfig": "artifacts/sdkconfig/v1/cody-standalone-wake-word",
+      "default_build_dir": "artifacts/build-cody-standalone-wake-word"
+    },
     "full-wake-word": {
       "profile": "full",
       "feature": "wake-word",

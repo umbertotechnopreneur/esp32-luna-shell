@@ -21,6 +21,7 @@ from pathlib import Path
 import argparse
 import hashlib
 from io import BytesIO
+from itertools import groupby
 import json
 import math
 import re
@@ -34,6 +35,16 @@ from scripts.common.asset_provenance import text_source_hash
 from scripts.common.cody_codex_audio import BOOT_IDENTITY, GENERATED, fields, load_selection, number, unique_mapping
 from scripts.generators.generate_cody_gentle_sfx import probe_source, run_media_tool, source_sha256
 from scripts.generators.generate_cody_personality_audio import note
+
+# These clips belong exclusively to the desktop link, Codex panels and their
+# remote events. Working is shared with Muse's working pose and stays local.
+DESKTOP_ONLY_CUES = frozenset({
+    "Reading", "Editing", "Running", "ResponseReady", "Paused", "Interrupted",
+    "SessionEnded", "ConnectionLost", "ConnectionRestored", "Question",
+    "AnswerReceived", "ChecksPassed", "ChecksFailed", "ApprovalRequired",
+    "QuestionReminder", "BookmarkSaved", "QuestionsOpen", "ActivityOpen",
+    "PcConnected", "PcLost",
+})
 
 PERSONALITY_AUDIO = ROOT / "cody-device/assets/cody/personality-icons/audio"
 MUSE_SELECTION = GENERATED.parent / "muse" / "selection.json"
@@ -256,26 +267,38 @@ def write_wav(path, pcm, rate):
 
 
 # prepared: Fully rendered cue samples and metadata, before any firmware file is replaced.
-# Raises OSError for an output failure.
+# Raises OSError for an output failure or ValueError when a desktop cue is missing.
 def write_catalog(prepared):
-    header = ['#pragma once', '#include <cstddef>', '#include <cstdint>', 'namespace CODY {',
+    header = ['#pragma once', '#include <cstddef>', '#include <cstdint>',
+              '#ifdef ESP_PLATFORM', '#include "sdkconfig.h"', '#endif', 'namespace CODY {',
               'enum class CodexAudioCue : uint32_t {', '    None = 0,']
     entries = [entry for entry in prepared if entry[2]["slug"] != BOOT_IDENTITY]
+    if not DESKTOP_ONLY_CUES.issubset({metadata["name"] for _, _, metadata in entries}):
+        raise ValueError("The authored catalog is missing a desktop-only cue")
     for _, _, metadata in entries:
         header.append(f"    {metadata['name']} = 0x{metadata['id']:08X}U,")
+    desktop_build = '#if !defined(CONFIG_LUNA_SHELL_CODY_STANDALONE) || !CONFIG_LUNA_SHELL_CODY_STANDALONE'
     header += ['};', 'namespace CodexAudioAssets {', 'struct Clip {', '    CodexAudioCue cue;',
                '    const int16_t *samples;', '    size_t sample_count;', '    uint32_t sample_rate_hz;', '};',
-               f'inline constexpr size_t clip_count = {len(entries)};', 'extern const Clip clips[clip_count];',
-               '} // namespace CodexAudioAssets', '} // namespace CODY', '']
+               desktop_build, f'inline constexpr size_t clip_count = {len(entries)};', '#else',
+               f'inline constexpr size_t clip_count = {len(entries) - len(DESKTOP_ONLY_CUES)};', '#endif',
+               'extern const Clip clips[clip_count];', '} // namespace CodexAudioAssets', '} // namespace CODY', '']
     source = ['#include "codex_audio_assets.hpp"', 'namespace CODY::CodexAudioAssets {', 'namespace {']
     views = []
-    for samples, _, metadata in entries:
-        name = f"k{metadata['name']}"
-        source.append(f"const int16_t {name}[] = {{")
-        for index in range(0, len(samples), 16):
-            source.append("    " + ", ".join(str(value) for value in samples[index:index + 16]) + ",")
-        source.append("};")
-        views.append(f"    {{CodexAudioCue::{metadata['name']}, {name}, {len(samples)}, {metadata['sample_rate_hz']}}},")
+    for desktop_only, group in groupby(entries, key=lambda entry: entry[2]["name"] in DESKTOP_ONLY_CUES):
+        if desktop_only:
+            source.append(desktop_build)
+            views.append(desktop_build)
+        for samples, _, metadata in group:
+            name = f"k{metadata['name']}"
+            source.append(f"const int16_t {name}[] = {{")
+            for index in range(0, len(samples), 16):
+                source.append("    " + ", ".join(str(value) for value in samples[index:index + 16]) + ",")
+            source.append("};")
+            views.append(f"    {{CodexAudioCue::{metadata['name']}, {name}, {len(samples)}, {metadata['sample_rate_hz']}}},")
+        if desktop_only:
+            source.append('#endif')
+            views.append('#endif')
     source += ['} // namespace', 'const Clip clips[clip_count] = {', *views, '};', '} // namespace CODY::CodexAudioAssets', '']
     (GENERATED / "codex_audio_assets.hpp").write_text("\n".join(header), encoding="utf-8")
     (GENERATED / "codex_audio_assets.cpp").write_text("\n".join(source), encoding="utf-8")

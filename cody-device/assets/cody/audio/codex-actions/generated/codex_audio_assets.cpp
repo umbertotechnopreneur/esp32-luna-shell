@@ -233,6 +233,7 @@ const int16_t kWorking[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
+#if !defined(CONFIG_LUNA_SHELL_CODY_STANDALONE) || !CONFIG_LUNA_SHELL_CODY_STANDALONE
 const int16_t kReading[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
@@ -6939,6 +6940,7 @@ const int16_t kActivityOpen[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
+#endif
 const int16_t kBatteryLow[] = {
     0, 0, 0, 0, 1, 1, 3, 4, 7, 9, 12, 15, 18, 19, 20, 19,
     16, 10, 2, -10, -25, -45, -68, -95, -125, -158, -192, -224, -253, -276, -289, -290,
@@ -7887,6 +7889,7 @@ const int16_t kWifiLost[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
+#if !defined(CONFIG_LUNA_SHELL_CODY_STANDALONE) || !CONFIG_LUNA_SHELL_CODY_STANDALONE
 const int16_t kPcConnected[] = {
     0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 6, 4, 1,
     -3, -9, -17, -27, -40, -54, -70, -85, -99, -110, -114, -110, -96, -71, -35, 12,
@@ -8471,6 +8474,7 @@ const int16_t kPcLost[] = {
     1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
+#endif
 const int16_t kProvisioningFailed[] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -30306,6 +30310,7 @@ const int16_t kMuseCryingB[] = {
 } // namespace
 const Clip clips[clip_count] = {
     {CodexAudioCue::Working, kWorking, 3680, 16000},
+#if !defined(CONFIG_LUNA_SHELL_CODY_STANDALONE) || !CONFIG_LUNA_SHELL_CODY_STANDALONE
     {CodexAudioCue::Reading, kReading, 3360, 16000},
     {CodexAudioCue::Editing, kEditing, 3840, 16000},
     {CodexAudioCue::Running, kRunning, 4480, 16000},
@@ -30324,12 +30329,15 @@ const Clip clips[clip_count] = {
     {CodexAudioCue::BookmarkSaved, kBookmarkSaved, 4480, 16000},
     {CodexAudioCue::QuestionsOpen, kQuestionsOpen, 3520, 16000},
     {CodexAudioCue::ActivityOpen, kActivityOpen, 3840, 16000},
+#endif
     {CodexAudioCue::BatteryLow, kBatteryLow, 4000, 16000},
     {CodexAudioCue::Charging, kCharging, 3680, 16000},
     {CodexAudioCue::WifiConnected, kWifiConnected, 3520, 16000},
     {CodexAudioCue::WifiLost, kWifiLost, 3840, 16000},
+#if !defined(CONFIG_LUNA_SHELL_CODY_STANDALONE) || !CONFIG_LUNA_SHELL_CODY_STANDALONE
     {CodexAudioCue::PcConnected, kPcConnected, 4800, 16000},
     {CodexAudioCue::PcLost, kPcLost, 4480, 16000},
+#endif
     {CodexAudioCue::ProvisioningFailed, kProvisioningFailed, 4480, 16000},
     {CodexAudioCue::VoiceStart, kVoiceStart, 3520, 16000},
     {CodexAudioCue::VoiceSend, kVoiceSend, 4000, 16000},

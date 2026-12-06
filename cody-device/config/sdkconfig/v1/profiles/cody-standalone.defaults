@@ -1,0 +1,3 @@
+# Muse uses the native Cody drivers and display without the desktop transport.
+CONFIG_LUNA_SHELL_CODY_STANDALONE=y
+CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX=n

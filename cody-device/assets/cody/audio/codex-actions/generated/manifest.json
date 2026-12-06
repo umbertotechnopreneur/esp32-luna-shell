@@ -2,7 +2,7 @@
   "schema_version": 1,
   "selection_sha256": "43cf8f77b74916be3a1f5a78a09bbde89b71a8c8c9adb14f262775c3cf4d5e47",
   "generator": "scripts/device.ps1 generate -Generator cody-codex-sfx",
-  "generator_sha256": "f71ca73ccf9655930cc27f4da959427eb6651d6b71539b91dbc906de4bfee59b",
+  "generator_sha256": "3432c97372d7d080b3b6ea7653c3432cf8e0d181c14583c7bcca04a53470fdd1",
   "contract_sha256": "a9c33e8830b6124c5595575777316487d31f5a12218e6efc35b4f58c9f4ad480",
   "licensing": {
     "status": "owner_confirmed_purchased_commercial",

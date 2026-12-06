@@ -94,6 +94,11 @@ using CODY::WidgetScreen;
 using CODY::WidgetStep;
 using LUNASHELL::DeviceSnapshotService;
 constexpr char kTag[] = "LUNA_device_ui";
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+constexpr bool kStandalonePet = true;
+#else
+constexpr bool kStandalonePet = false;
+#endif
 constexpr auto kGeometry = CODY::Waveshare::kDevice.geometry;
 // The original round 1.75C layout uses a 64-cell Muse grid at five pixels per cell.
 constexpr auto kMuseViewport = kGeometry.centered_grid(CODY::kPixelAvatarGridSize, 5);
@@ -327,6 +332,7 @@ struct UiState : CODY::DeviceUiModel {
     CODY::BootBranding::Presentation branding{};
     CODY::BootBranding::Scratch branding_scratch{};
     int64_t branding_due_us = 0;
+    int64_t muse_greeting_visible_since_us = -1;
     int64_t boot_ding_deadline_us = 0;
     int64_t first_boot_melody_deadline_us = 0;
     int64_t first_boot_storage_deadline_us = 0;
@@ -733,6 +739,11 @@ void queue_home()
 // No parameters: count physical short presses in the power owner's callback.
 void queue_boot_home()
 {
+    if constexpr (kStandalonePet) {
+        s_boot_activity.store(true, std::memory_order_release);
+        s_options_requested.store(true, std::memory_order_release);
+        return;
+    }
     static int64_t first_press_us = 0;
     static uint8_t presses = 0;
     const int64_t now_us = esp_timer_get_time();
@@ -1336,7 +1347,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
 #endif
     CODY::SettingsModel settings{};
     const auto settings_error = CODY::read_settings_model(settings);
-    if (settings_error == ESP_OK && settings.onboarding.setup_progress_pending) {
+    if (!kStandalonePet && settings_error == ESP_OK && settings.onboarding.setup_progress_pending) {
         const auto &data = ui.model.dashboard;
         const auto &wifi = data.hardware.wifi;
         const auto &link = data.codex_presence.codex_link;
@@ -1347,9 +1358,11 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             data.codex_presence.codex_app_open;
         if (ready) ui.state.setup_request.requested = true;
     }
-    const auto previous_voucher_series = ui.model.vouchers.series;
-    CODY::update_device_vouchers(ui.model);
-    if (previous_voucher_series != ui.model.vouchers.series) ui.state.voucher_first_row = 0;
+    if constexpr (!kStandalonePet) {
+        const auto previous_voucher_series = ui.model.vouchers.series;
+        CODY::update_device_vouchers(ui.model);
+        if (previous_voucher_series != ui.model.vouchers.series) ui.state.voucher_first_row = 0;
+    }
     CODY::update_device_battery(ui.model, ui.state, now_us);
     const LUNASHELL::VoiceSnapshot *voice = nullptr;
     bool voice_busy = false;
@@ -1599,7 +1612,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         CODY::observe_pixel_demo_motion(ui.character.pixel_demo, motion, esp_timer_get_time());
         auto activity = CODY::PixelDemoActivity::Idle;
         auto &turn = ui.model.dashboard.context;
-        if (DeviceSnapshotService::instance().readCodexTechnicalObservation(turn) == ESP_OK &&
+        if (!kStandalonePet && DeviceSnapshotService::instance().readCodexTechnicalObservation(turn) == ESP_OK &&
             CODY::current_turn_has_data(turn, now_us) && LUNASHELL::codex_presence::is_open(turn.link.app_presence, now_us)) {
             switch (turn.link.activity.state) {
             case LUNASHELL::CodexActivityState::Working: activity = CODY::PixelDemoActivity::Thinking; break;
@@ -1718,7 +1731,8 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
                 mascot.manual_elapsed_us = 0;
                 mascot.manual_needs_compose = true;
             }
-            const auto viewport = connection_lost ? CODY::LogicalRect{153, 130, 160, 160} :
+            const auto viewport = CODY::onboarding_muse_greeting_active() ? CODY::kMuseGreetingBounds :
+                connection_lost ? CODY::LogicalRect{153, 130, 160, 160} :
                 wifi_wait ? CODY::LogicalRect{169, 135, 128, 128} :
                 ui.state.scene.definition->id == CODY::SceneId::CodexChoice && connection_visual == 3 ?
                     CODY::LogicalRect{153, 63, 160, 160} :
@@ -1930,7 +1944,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
         reveal_age <= 3000000 ? 255 : static_cast<uint8_t>((3500000 - reveal_age) * 255 / 500000);
     CODY::SettingsModel settings{};
     const auto settings_error = CODY::read_settings_model(settings);
-    const bool setup_pending = settings_error == ESP_OK &&
+    const bool setup_pending = !kStandalonePet && settings_error == ESP_OK &&
         (settings.onboarding.setup_progress_pending || !settings.storage.setup_progress.valid);
     const bool onboarding_chrome = frame.message_mascot || (frame.layer == Layer::Scene &&
         (CODY::onboarding_first_run_active() || frame.guide_mascot || frame.waiting_mascot));
@@ -1971,7 +1985,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
         mascot_home, ui.character.pixel_demo.visual_style.character_theme);
     if (power_error != ESP_OK) return power_error;
     const auto &power_notice = ui.state.view.power_notice;
-    const bool status_surface_visible = frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
+    const bool status_surface_visible = !CODY::onboarding_muse_greeting_active() && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
         frame.layer != Layer::Birth && frame.layer != Layer::Surprise && (!qr_view || qr_opacity != 0);
     // The clock-only screensaver and the status icons follow separate visibility rules.
     const uint8_t interaction_opacity = ui.state.navigation.opacity(now_us);
@@ -1995,7 +2009,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
         options.preferences.assistant_quota_ring_error == ESP_OK && options.preferences.assistant_quota_ring_enabled;
     const bool battery_ring = options_error == ESP_OK && options.preferences.battery_ring_valid &&
         options.preferences.battery_ring_error == ESP_OK && options.preferences.battery_ring_enabled;
-    const uint16_t allowance = show_perimeter_status && quota_ring ? CODY::device_allowance_ring(ui.model.dashboard) : 0;
+    const uint16_t allowance = !kStandalonePet && show_perimeter_status && quota_ring ? CODY::device_allowance_ring(ui.model.dashboard) : 0;
     const auto &battery = ui.model.dashboard.hardware.battery;
     const bool battery_current = show_perimeter_status && battery_ring && ui.model.dashboard.hardware_error == ESP_OK &&
         battery.data_valid && !battery.data_stale && battery.last_error == ESP_OK &&
@@ -2349,7 +2363,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     }
     const auto message_symbol = frame.message_mascot ? ui.character.pixel_demo.manual_symbol :
         (frame.layer == Layer::Scene && CODY::onboarding_connection_mascot() == 2) ? CODY::MuseSymbol::Sweat : CODY::MuseSymbol::None;
-    if (frame.guide_mascot && (!old.valid || old.layer != Layer::Scene ||
+    if (frame.guide_mascot && !CODY::onboarding_muse_greeting_active() && (!old.valid || old.layer != Layer::Scene ||
         ui.state.completed_scene.content.control_revision != ui.state.scene.content.control_revision)) {
         const LUNASHELL::VoiceSnapshot *voice = nullptr;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -2359,6 +2373,24 @@ esp_err_t render(const FrameView &frame, bool force = false,
         const auto cue = visual == 3 ? CODY::PetCue::Jump :
             visual == 2 ? CODY::PetCue::Surprise : CODY::PetCue::Tap;
         (void)CODY::play_pet_cue(ui.character.effects, cue, voice);
+    }
+    if constexpr (kStandalonePet) {
+        const bool greeting = frame.layer == Layer::Scene && CODY::onboarding_muse_greeting_active();
+        if (greeting && ui.state.muse_greeting_visible_since_us < 0) {
+            // The physical touch controller timestamps a pending IRQ when read. Consume
+            // the contact already on the glass before admitting a new press on Muse.
+            LUNASHELL_touch_point_t contact{};
+            const auto result = LUNASHELL_touch_read_point(&contact);
+            if (result == ESP_OK) ui.state.pressed = contact.pressed;
+            else if (result != ESP_ERR_NOT_FOUND) {
+                ESP_LOGW(kTag, "Greeting touch handoff failed (%s); waiting for release", esp_err_to_name(result));
+                ui.state.pressed = true;
+            }
+            CODY::cancel_onboarding_touch();
+            ui.state.muse_greeting_visible_since_us = retired_at_us;
+        } else if (!greeting) {
+            ui.state.muse_greeting_visible_since_us = -1;
+        }
     }
     old = {frame.layer, screen, frame_revision, view.content.revision, power_notice.sequence,
         chrome.connection_revision, allowance, battery_percent, opacity, frame.connection_activity_phase,
@@ -2861,7 +2893,8 @@ esp_err_t sample_touch()
     const esp_err_t read = LUNASHELL_touch_read_point(&sample);
     if (read == ESP_ERR_NOT_FOUND) return ESP_OK;
     if (read == ESP_ERR_INVALID_RESPONSE || read == ESP_ERR_TIMEOUT) {
-        ui.state.pressed = false;
+        CODY::cancel_onboarding_touch();
+        ui.state.pressed = CODY::onboarding_muse_greeting_active();
         ui.state.home_swipe_active = false;
         ui.state.qr_touch_active = false;
         invalidate();
@@ -2876,6 +2909,12 @@ esp_err_t sample_touch()
         return ESP_OK;
     }
 #endif
+    if (CODY::onboarding_muse_greeting_active() &&
+        (ui.state.muse_greeting_visible_since_us < 0 || sample.sample_timestamp_us < ui.state.muse_greeting_visible_since_us)) {
+        ui.state.pressed = sample.pressed;
+        CODY::cancel_onboarding_touch();
+        return ESP_OK;
+    }
     const bool was_pressed = ui.state.pressed;
     if (!sample.pressed && !was_pressed) return ESP_OK;
     const bool pressed_edge = sample.pressed && !was_pressed;
@@ -3049,7 +3088,8 @@ esp_err_t sample_touch()
         }
         return ESP_OK;
     }
-    if (pressed_edge && ui.state.retired.valid && ui.state.retired.layer != Layer::Screensaver && point.y >= 0 && point.y < 73) {
+    if (pressed_edge && !CODY::onboarding_muse_greeting_active() && ui.state.retired.valid &&
+        ui.state.retired.layer != Layer::Screensaver && point.y >= 0 && point.y < 73) {
         ui.state.home_swipe_active = true;
         ui.state.home_swipe_valid = true;
         ui.state.home_swipe_start = ui.state.home_swipe_last = point;
@@ -3094,7 +3134,7 @@ esp_err_t sample_touch()
     }
     if (pressed_edge) {
         LUNASHELL_power_manager_note_activity();
-        if (ui.state.retired.layer != Layer::Mascot) play_touch_cue(ui);
+        if (ui.state.retired.layer != Layer::Mascot && !CODY::onboarding_muse_greeting_active()) play_touch_cue(ui);
     }
     if (ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible || ui.state.retired.layer == Layer::Screensaver) {
         CODY::dismiss_screensaver(ui.state.screensaver, esp_timer_get_time());
@@ -3350,6 +3390,12 @@ esp_err_t update_navigation()
             ui.state.audio_setting_error = error;
             ESP_LOGW(kTag, "Audio preferences refresh admission failed (%s)", esp_err_to_name(error));
         }
+    }
+    if (CODY::onboarding_muse_greeting_active()) {
+        // Physical navigation offered on Home must not skip or outlive the first meeting.
+        s_options_requested.store(false, std::memory_order_release);
+        s_boot_menu_requested.store(false, std::memory_order_release);
+        s_home_requested.store(false, std::memory_order_release);
     }
     if (s_boot_activity.exchange(false, std::memory_order_acq_rel)) {
         const int64_t button_at_us = esp_timer_get_time();
@@ -3631,16 +3677,18 @@ esp_err_t update_navigation()
         break;
     default: break;
     }
-    const auto inbox_error = DeviceSnapshotService::instance().readCodexInboxObservation(ui.model.inbox);
-    if (inbox_error != ESP_OK) {
-        ui.model.inbox.data_valid = false;
-        ui.model.inbox.last_error = inbox_error;
+    if constexpr (!kStandalonePet) {
+        const auto inbox_error = DeviceSnapshotService::instance().readCodexInboxObservation(ui.model.inbox);
+        if (inbox_error != ESP_OK) {
+            ui.model.inbox.data_valid = false;
+            ui.model.inbox.last_error = inbox_error;
+        }
+        CODY::set_onboarding_inbox_available(ui.model.inbox.last_success_at_us > 0);
+        const auto local_error = CODY::read_notifications(ui.state.notification_offset, ui.state.local_notifications);
+        ui.state.local_notifications_error = local_error;
+        if (local_error != ESP_OK && local_error != ESP_ERR_NOT_SUPPORTED)
+            ESP_LOGW(kTag, "Local notifications unavailable (%s)", esp_err_to_name(local_error));
     }
-    CODY::set_onboarding_inbox_available(ui.model.inbox.last_success_at_us > 0);
-    const auto local_error = CODY::read_notifications(ui.state.notification_offset, ui.state.local_notifications);
-    ui.state.local_notifications_error = local_error;
-    if (local_error != ESP_OK && local_error != ESP_ERR_NOT_SUPPORTED)
-        ESP_LOGW(kTag, "Local notifications unavailable (%s)", esp_err_to_name(local_error));
     bool changed = false;
     const auto error = CODY::update_onboarding(ui.state.scene, ui.state.completed_scene, ui.state.awake_us, ui.state.awake_us, changed,
         ui.state.retired.valid && ui.state.retired.layer == Layer::Scene);
@@ -3698,7 +3746,8 @@ esp_err_t apply_command(Command command)
         select_statistics();
         ui.state.statistics_entry = false;
         ui.state.activity_page = ActivityPage::Events;
-        ui.state.mascot_home = settings.onboarding.onboarding_tour_step == static_cast<uint8_t>(CODY::OnboardingTourStep::Completed);
+        ui.state.mascot_home = kStandalonePet ||
+            settings.onboarding.onboarding_tour_step == static_cast<uint8_t>(CODY::OnboardingTourStep::Completed);
         ui.character.pixel_demo.showcase.reset(static_cast<uint32_t>(now_us));
         ui.state.audio_refresh_needed = true;
         ui.state.audio_refresh_retry_us = 0;
@@ -3877,7 +3926,7 @@ esp_err_t update_and_draw(int64_t now_us)
         counter_options.preferences.counter_mode_error != ESP_OK ? counter_options.preferences.counter_mode_error :
         !counter_options.preferences.counter_mode_valid ? ESP_ERR_INVALID_STATE : ESP_OK;
     ui.settings.counter_mode_valid = ui.settings.counter_mode_error == ESP_OK;
-    if (ui.settings.counter_mode_valid &&
+    if (!kStandalonePet && ui.settings.counter_mode_valid &&
         ui.settings.counter_mode_enabled != counter_options.preferences.counter_mode_enabled) {
         ui.settings.counter_mode_enabled = counter_options.preferences.counter_mode_enabled;
         ui.state.counter_page = counter_start_page(ui.state.counter_pin);
@@ -3887,7 +3936,7 @@ esp_err_t update_and_draw(int64_t now_us)
         }
         invalidate();
     }
-    if (counter_error == ESP_OK && counter_options.preferences.weekly_alarm_valid &&
+    if (!kStandalonePet && counter_error == ESP_OK && counter_options.preferences.weekly_alarm_valid &&
         counter_options.preferences.weekly_alarm_error == ESP_OK &&
         (counter_options.preferences.weekly_alarm_enabled || ui.character.usage_alarm_state.weekly.initialized || ui.character.usage_alarm_active)) {
         const auto link_error = DeviceSnapshotService::instance().readCodexTechnicalObservation(ui.model.dashboard.context);
@@ -3981,7 +4030,7 @@ esp_err_t update_and_draw(int64_t now_us)
     } else if (idle_error != ESP_OK || !idle.valid || idle.last_error != ESP_OK) {
         ui.settings.idle_policy.valid = false;
     }
-    bool idle_eligible = ui.settings.idle_policy.valid && !ui.state.asleep && !ui.state.pressed && !ui.state.boot_menu_open &&
+    bool idle_eligible = !kStandalonePet && ui.settings.idle_policy.valid && !ui.state.asleep && !ui.state.pressed && !ui.state.boot_menu_open &&
         !ui.character.animation_active && !ui.character.usage_alarm_active && !ui.character.event_cody_active && !ui.state.audio_open && !ui.state.diagnostics &&
         CODY::onboarding_dashboard_active() && ui.state.retired.valid &&
         (ui.state.retired.layer == Layer::Counter || ui.state.retired.layer == Layer::Mascot || ui.state.retired.layer == Layer::Dashboard) &&
@@ -5435,7 +5484,7 @@ esp_err_t process_studio_request(DeviceRuntime &ui)
     CODY::update_device_vouchers(ui.model);
     LUNASHELL::CodyOptionsObservation options{};
     const auto options_error = DeviceSnapshotService::instance().readCodyOptionsObservation(options);
-    ui.settings.counter_mode_enabled = options_error == ESP_OK && options.preferences.counter_mode_valid &&
+    ui.settings.counter_mode_enabled = !kStandalonePet && options_error == ESP_OK && options.preferences.counter_mode_valid &&
         options.preferences.counter_mode_error == ESP_OK && options.preferences.counter_mode_enabled;
     const char *stage = "read-motion";
     auto error = DeviceSnapshotService::instance().readMotionPowerObservation(ui.model.motion);
@@ -5648,7 +5697,7 @@ void device_ui_worker(void *context)
 {
     (void)context;
     auto &ui = *s_ui;
-    esp_err_t error = CODY::initialize_empty_inbox_cody();
+    esp_err_t error = kStandalonePet ? ESP_OK : CODY::initialize_empty_inbox_cody();
     while (error == ESP_OK) {
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
         if (cody_host_manual_time_us.load(std::memory_order_acquire) > 0 || cody_host_audio_audition_active()) {
@@ -5768,7 +5817,7 @@ extern "C" esp_err_t CODY_companion_start(void)
         !startup_options.preferences.counter_mode_valid ? ESP_ERR_INVALID_STATE : ESP_OK;
     s_ui->settings.counter_mode_valid = s_ui->settings.counter_mode_error == ESP_OK;
     if (s_ui->settings.counter_mode_valid) {
-        s_ui->settings.counter_mode_enabled = startup_options.preferences.counter_mode_enabled;
+        s_ui->settings.counter_mode_enabled = !kStandalonePet && startup_options.preferences.counter_mode_enabled;
     }
     if (options_error == ESP_OK && startup_options.preferences.counter_pin_error == ESP_OK) {
         s_ui->state.counter_pin = startup_options.preferences.counter_pin;

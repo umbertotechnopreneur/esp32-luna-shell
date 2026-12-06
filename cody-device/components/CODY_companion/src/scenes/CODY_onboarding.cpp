@@ -235,7 +235,11 @@ constexpr uint8_t kContentLineCapacity = 8;
 constexpr size_t kDebugLineBytes = 64;
 constexpr int64_t kHelloReadableHoldUs = 1000000;
 constexpr bool kPairingDebugEnabled = LUNASHELL::build_mode::kDevelopmentDiagnosticsEnabled;
-constexpr bool kCodexIntegrationEnabled = CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX;
+#if CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX
+constexpr bool kCodexIntegrationEnabled = true;
+#else
+constexpr bool kCodexIntegrationEnabled = false;
+#endif
 using PairState = LUNASHELL::PairingSessionState;
 using CodexState = LUNASHELL::CodexLinkState;
 
@@ -1818,6 +1822,9 @@ bool released_options_confirmation(OnboardingAction action)
 bool options_next_page_available()
 {
     if (s_route != Route::MakeItYours10 || s_preference_error != ESP_OK) return false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (on_options_menu()) return false;
+#endif
     if (on_quick_guide()) return true; // The last guide page admits explicit completion.
     const auto *page = options_page_definition(s_options_page);
     if (page == nullptr || page->next == OptionsPage::None) return false;
@@ -3173,6 +3180,13 @@ esp_err_t attach_content(SceneFrame &scene)
         content.control_bounds[1].right == 456 && content.control_bounds[1].bottom == 263) {
         content.control_bounds[1] = {};
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (onboarding_muse_greeting_active()) {
+        content.bounds = {83, 365, 383, 402};
+        content.control_bounds[0] = {};
+        content.control_bounds[1] = {};
+    }
+#endif
     return set_scene_content(scene, content);
 }
 
@@ -3577,6 +3591,7 @@ MenuAppearance menu_appearance(OnboardingAction action)
 {
     using Icon = CODY2D::ActionIcon;
     switch (action) {
+    case OnboardingAction::NetworkSetup: return {Icon::Wifi, Theme::secondary_default};
     case OnboardingAction::Connections: return {Icon::Link, Theme::primary_muted};
     case OnboardingAction::CodexStatistics: return {Icon::Statistics, Theme::secondary_default};
     case OnboardingAction::AudioLevels: return {Icon::Microphone, Theme::accent_cyan};
@@ -3750,6 +3765,18 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
     if (on_options_menu()) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        constexpr OnboardingAction actions[] = {
+            OnboardingAction::NetworkSetup, OnboardingAction::AudioLevels,
+            OnboardingAction::ScheduleBirthIntro, OnboardingAction::OpenAbout
+        };
+        static_assert(std::size(actions) == kPreferencesPerPage);
+        for (const auto action : actions) {
+            error = append_options_action(action, !s_command_pending);
+            if (error != ESP_OK) return error;
+        }
+        return prepare_action(OnboardingAction::None, false);
+#else
         constexpr OnboardingAction legacy_actions[] = {
             OnboardingAction::Connections, OnboardingAction::CodexStatistics,
             OnboardingAction::DisplayOptions, OnboardingAction::BehaviorOptions,
@@ -3801,6 +3828,7 @@ esp_err_t prepare_options_content(SceneFrame &scene,
             return ESP_OK;
         }
         return prepare_action(OnboardingAction::Done, true);
+#endif
     }
     if (s_options_page == OptionsPage::CodyOptions) {
         error = append_options_action(OnboardingAction::CharacterThemes, !s_command_pending);
@@ -4466,6 +4494,18 @@ SceneDefinition with_pairing_theme(SceneDefinition base, uint16_t title_top)
 const SceneDefinition &device_scene_definition(Route route, const SceneDefinition &base)
 {
     switch (route) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case Route::MuseGreeting: {
+        static const auto greeting = [&base] {
+            auto definition = with_pairing_theme(base, 82);
+            definition.title_visible = false;
+            definition.navigation_visible = false;
+            definition.readout_visible = false;
+            return definition;
+        }();
+        return greeting;
+    }
+#endif
     case Route::Lost32: {
         static const auto definition = with_pairing_theme(base, 82);
         return definition;
@@ -4689,6 +4729,9 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
     }
     SceneId identity;
     switch (route) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case Route::MuseGreeting: identity = SceneId::Greeting; break;
+#endif
     case Route::Hello04:
         identity = kDeviceFirstSetup && s_first_run_intro == FirstRunIntro::None ?
             SceneId::ConnectionLost : SceneId::Greeting;
@@ -4810,6 +4853,14 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         return ESP_OK;
     }
     s_hello_waits_for_touch = false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (route == Route::MuseGreeting) {
+        s_view.line_count = 1;
+        s_view.instant_lines[0] = true;
+        error = prepare_caption("Touch Muse", 371, s_view.lines[0], 260);
+        if (error == ESP_OK) ESP_LOGI(kTag, "Standalone first meeting: Touch Muse");
+    } else
+#endif
     if (route == Route::Hello04) {
         static constexpr char title[] = "Not connected";
         static constexpr char welcome[] = "Welcome!";
@@ -6876,6 +6927,10 @@ esp_err_t start_device_setup(SceneFrame &scene, bool first_boot, uint8_t tour_st
     s_pairing_debug_dismissed = true;
     OnboardingTourStep decoded{};
     if (!decode_onboarding_tour_step(tour_step, decoded)) return ESP_ERR_INVALID_ARG;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    s_first_run_guide = decoded != OnboardingTourStep::Completed;
+    return enter_route(s_first_run_guide ? Route::MuseGreeting : Route::CompanionIdle16, scene);
+#endif
     if (kDeviceFirstSetup && decoded != OnboardingTourStep::Completed) {
         s_first_run_guide = true;
         if (first_boot && decoded == OnboardingTourStep::Buttons) {
@@ -6958,6 +7013,17 @@ bool onboarding_codex_tools_active()
         !maintenance_pending() && !s_command_pending;
 }
 
+// No parameters. The standalone welcome is distinct from setup and the ordinary Home.
+// Exception: None.
+bool onboarding_muse_greeting_active()
+{
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return s_route == Route::MuseGreeting;
+#else
+    return false;
+#endif
+}
+
 // No parameters: true on the existing connected dashboard route.
 bool onboarding_dashboard_active()
 {
@@ -6999,6 +7065,7 @@ bool onboarding_first_run_active()
 // No parameters: decorative pose follows the visible guide, never a sensor claim.
 uint8_t onboarding_guide_visual()
 {
+    if (onboarding_muse_greeting_active()) return 1;
     if (s_first_run_guide && ((s_route == Route::Hello04 && s_first_run_intro != FirstRunIntro::None) ||
         (s_route == Route::Online09 && s_first_run_wifi_pending))) return 3;
     if (!on_quick_guide() || s_options_page == OptionsPage::GuideProject) return 0;
@@ -7939,6 +8006,12 @@ esp_err_t open_companion_options(SceneFrame &scene)
     if (s_route == Route::MakeItYours10) {
         return s_options_page == OptionsPage::Menu ? ESP_OK : show_options_page(scene, OptionsPage::Menu);
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (!can_open_setup_menu()) return ESP_ERR_NOT_FINISHED;
+    s_setup_return = Route::CompanionIdle16;
+    s_options_from_setup = false;
+    return enter_route(Route::MakeItYours10, scene);
+#else
     const bool entered_from_setup = s_route == Route::SetupMenu;
     if (!entered_from_setup) {
         if (!can_open_setup_menu()) {
@@ -7951,6 +8024,7 @@ esp_err_t open_companion_options(SceneFrame &scene)
     }
     s_options_from_setup = !kDeviceFirstSetup || entered_from_setup;
     return enter_route(Route::MakeItYours10, scene);
+#endif
 }
 
 // scene: Restores Tools without losing the route retained by the original Options entry.
@@ -8674,6 +8748,7 @@ esp_err_t open_device_dashboard(SceneFrame &scene)
 // Exception: Returns NOT_FINISHED while cleanup runs or the original admission error.
 esp_err_t open_device_home(SceneFrame &scene)
 {
+    if (onboarding_muse_greeting_active()) return ESP_ERR_NOT_FINISHED;
     if (s_route == Route::WhatsAppSetup) {
         const auto observation_error = read_whatsapp(s_whatsapp_observation);
         const bool running = s_whatsapp_observation.running;
@@ -9073,6 +9148,17 @@ esp_err_t evaluate_saved_setup(SceneFrame &scene, bool &changed)
 esp_err_t finish_wifi_setup(SceneFrame &scene, bool &changed)
 {
     s_pairing_owned = false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    s_pairing_guide_return = Route::None;
+    s_home_wifi_flow = false;
+    s_home_wifi_pairing_direct = false;
+    const auto home = enter_route(Route::CompanionIdle16, scene);
+    if (home == ESP_OK) {
+        changed = true;
+        s_widget_open_request = WidgetOpenRequest::Home;
+    }
+    return home;
+#endif
     if (s_pairing_guide_return == Route::ConnectCodex12) {
         s_pairing_guide_return = Route::None;
         s_home_wifi_flow = false;
@@ -9175,6 +9261,19 @@ esp_err_t update_whatsapp_setup(SceneFrame &scene, bool &changed)
     return error == ESP_OK ? attach_content(scene) : error;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// scene: Live first meeting. Muse remains touchable after a failed write.
+// Exception: Returns caption or view attachment errors.
+static esp_err_t show_muse_save_failure(SceneFrame &scene)
+{
+    const auto error = prepare_caption("Could not save. Tap Muse.", 371, s_view.lines[0], 300);
+    s_view.lines[0].color = Theme::status_error;
+    ++s_navigation_revision;
+    ++s_text_generation;
+    return error == ESP_OK ? attach_content(scene) : error;
+}
+#endif
+
 // scene: Current first-setup scene, always owned by the existing display worker.
 // completed_scene: Last fully retired text; never advance from a failed/partial frame.
 // active_time_us: Existing animation time, excluding standby and pause.
@@ -9230,6 +9329,28 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         s_result_ready.store(false, std::memory_order_release);
         s_work_busy.store(false, std::memory_order_release);
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // Neither the first touch nor idle Home depends on a radio observation.
+    if (onboarding_muse_greeting_active()) {
+        if (have_result && result.command.generation == s_generation &&
+            result.command.work == Work::SaveTourStep) {
+            s_command_pending = false;
+            changed = true;
+            if (result.error != ESP_OK) {
+                ESP_LOGE(kTag, "First meeting persistence failed (%s)", esp_err_to_name(result.error));
+                return show_muse_save_failure(scene);
+            }
+            const auto error = enter_route(Route::CompanionIdle16, scene);
+            if (error == ESP_OK) {
+                s_first_run_guide = false;
+                s_widget_open_request = WidgetOpenRequest::Home;
+            }
+            return error;
+        }
+        return ESP_OK;
+    }
+    if (s_route == Route::CompanionIdle16 && !have_result) return ESP_OK;
+#endif
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
     if (have_result && result.command.work == Work::CheckRelay) {
         if (result.command.generation == s_generation && s_route == Route::SetupMenu) {
@@ -10146,6 +10267,13 @@ esp_err_t activate_options_action(SceneFrame &scene, OnboardingAction action, in
         }
     }
     switch (action) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    case OnboardingAction::NetworkSetup: {
+        const auto error = open_wifi_setup_from_home(scene);
+        if (error == ESP_OK) s_pairing_guide_return = Route::MakeItYours10;
+        return error;
+    }
+#endif
     case OnboardingAction::Connections:
         s_connections_from_options = kDeviceFirstSetup;
         return enter_route(Route::SetupMenu, scene);
@@ -10372,7 +10500,8 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
                 }
                 return error;
             }
-            if (s_pairing_guide_return == Route::SetupMenu || s_pairing_guide_return == Route::Hello04 ||
+            if (s_pairing_guide_return == Route::MakeItYours10 ||
+                s_pairing_guide_return == Route::SetupMenu || s_pairing_guide_return == Route::Hello04 ||
                 s_pairing_guide_return == Route::NetworkWait) {
                 const auto error = enter_route(s_pairing_guide_return, scene);
                 if (error == ESP_OK) {
@@ -10485,7 +10614,11 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
         }
         if (kDeviceFirstSetup && !s_options_from_setup) {
             if (s_setup_return == Route::None || is_companion_route(s_setup_return)) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+                s_widget_open_request = WidgetOpenRequest::Home;
+#else
                 s_widget_open_request = WidgetOpenRequest::ReturnFromOptions;
+#endif
                 return ESP_OK;
             }
             if (s_setup_return == Route::Install06) return open_installation_qr(scene);
@@ -10889,6 +11022,26 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
     if (s_route == Route::None) {
         return ESP_OK;
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (onboarding_muse_greeting_active()) {
+        consumed = true;
+        if (pressed_edge) {
+            // The display owner dispatches only fresh contacts after the first greeting frame retires.
+            s_swipe_active = !s_command_pending && kMuseGreetingBounds.contains(point.x, point.y);
+            s_swipe_start = point;
+            s_swipe_rotation = rotation_degrees;
+        }
+        if (pressed && (std::abs(point.x - s_swipe_start.x) > 12 || std::abs(point.y - s_swipe_start.y) > 12 ||
+            !kMuseGreetingBounds.contains(point.x, point.y))) s_swipe_active = false;
+        if (rotation_degrees != s_swipe_rotation) s_swipe_active = false;
+        if (!pressed && s_swipe_active) {
+            s_swipe_active = false;
+            const auto error = enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Completed));
+            if (error != ESP_OK) return show_muse_save_failure(scene);
+        }
+        return ESP_OK;
+    }
+#endif
     const bool guide_qr = on_quick_guide() && s_options_page == OptionsPage::GuideProject;
     if ((s_route == Route::Install06 || s_route == Route::Pairing07 ||
          s_route == Route::WhatsAppSetup || guide_qr) && s_view.qr.side != 0) {

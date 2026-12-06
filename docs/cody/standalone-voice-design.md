@@ -27,6 +27,33 @@ Phase one delivers a standalone speaking pet. Each milestone ends with something
 
 A nickname, a mood and a voice turn have distinct owners. Changing the nickname never changes the detector. Hunger cannot fabricate a battery measurement. An API key for spoken conversations is not evidence of access to Codex account limits. The interpreter and explicitly saved ideas are candidates for subsequent product review.
 
+### Trying milestone 1A on the 1.75C
+
+Select the `cody-standalone` profile. On its first cold boot the device plays the existing VibeWare floppy sequence and one-time melody, subject to sound settings. Muse fades in and greets the owner. The next screen keeps Muse on the display with **Touch Muse**. A fresh press and release on the portrait saves the meeting locally and opens Muse Home. A touch held during the introduction, a tap outside the portrait or a drag does not complete the meeting. If the write fails, the same screen invites another tap. Subsequent boots open Home. The greeting, birth and music use standalone settings so installing this profile on a previously configured Companion still gives Muse a first meeting.
+
+```mermaid
+flowchart LR
+    Boot["First cold boot"] --> Floppy["Floppy and first-boot melody"]
+    Floppy --> Birth["Muse appears and greets you"]
+    Birth --> Touch["Touch Muse"]
+    Touch -->|Fresh tap on portrait| Save["Save meeting locally"]
+    Save -->|Confirmed| Home["Muse Home"]
+    Save -->|Write or readback failed| Touch
+    Again["Later boot after the meeting"] --> Home
+    Home -->|Press BOOT| Settings["Local preferences"]
+    Settings -->|Back| Home
+```
+
+From Home, press **BOOT** to open preferences. Wi-Fi setup can be started there whenever the owner chooses. **Replay intro** schedules the birth animation for the next restart and keeps the completed meeting. The guidance for name, appearance and voice below describes later milestones. Physical display, touch, sound and power acceptance are tracked in [active work](../../TODO.md).
+
+```powershell
+# Run set-target once in an empty build directory.
+.\scripts\device.ps1 set-target -Board waveshare-esp32s3-touch-amoled-1.75c -Profile cody-standalone -BuildMode Debug -BuildDir artifacts/fw-1a
+.\scripts\device.ps1 build -Board waveshare-esp32s3-touch-amoled-1.75c -Profile cody-standalone -BuildMode Debug -BuildDir artifacts/fw-1a -Jobs 8
+```
+
+The 1A Debug app built for the 1.75C is 6,343,392 bytes. Each 7,798,784-byte OTA slot has 1,455,392 bytes free (18.66%). The speech model image is 873,366 bytes in its own partition. The native simulator exercised the first meeting with Wi-Fi disconnected and existing Companion settings, followed by another boot with the same saved state. It reached Muse Home and local preferences on both runs. On the physical 1.75C, USB flashing preserved the settings partition. The board reported completion of the birth sequence and entry into the greeting at 20.8 seconds. A later snapshot during the greeting reported 62,011 bytes of free internal RAM (largest block 38,912) and 5,061,012 bytes of free PSRAM. The board had a synchronized network clock during this run.
+
 ## A day with Cody
 
 ### First meeting and appearance

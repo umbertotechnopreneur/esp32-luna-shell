@@ -34,7 +34,7 @@ param(
     [string]$BuildDir,
     [ValidateSet('waveshare-esp32s3-touch-amoled-1.75','waveshare-esp32s3-touch-amoled-1.75c')]
     [string]$Board = 'waveshare-esp32s3-touch-amoled-1.75',
-    [ValidateSet('full','connected','ui-minimal','display-touch','headless','leg-edition','cody-companion')]
+    [ValidateSet('full','connected','ui-minimal','display-touch','headless','leg-edition','cody-companion','cody-standalone')]
     [string]$Profile = 'cody-companion',
     [ValidateSet('Debug','Release')]
     [string]$BuildMode = 'Debug',

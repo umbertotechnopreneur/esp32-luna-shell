@@ -1,5 +1,5 @@
 > **File name** `TODO.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\TODO.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\TODO.md`<br>
 > **Path relative to the repository root** `TODO.md`
 
 # Active work
@@ -11,6 +11,12 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - On a voice-enabled 1.75C, measure first audible response time for Ask Cody after Send. Verify Italian speech, transcription, playback and behavior on loss of the paired link.
 - For Live, measure speaker and microphone under double talk at several levels. Check manual and voice interruption, stale-packet rejection, speaker drain and session closure after link loss.
 - Check Ask Cody and Live on the physical speaker when Test voice was already playing. Confirm the speaker becomes available again after Finish, Cancel and transport failure. Keep ordinary Codex WAV attachment verification separate.
+
+## Standalone 1A on the 1.75C
+
+- With the PC and access point off, verify the first-boot floppy, melody, Muse greeting, release on the portrait, local Home and access to preferences through BOOT.
+- Verify first boot after a Companion installation, retry on a failed meeting write, ordinary restart and explicit replay. Check the speaker with Sounds on and the silent path with Sounds off.
+- Measure free internal RAM, largest internal block and available PSRAM after the first Home frame on the board. Keep runtime measurements separate from the executable and linker section sizes.
 
 ## Current owner queue
 
@@ -319,5 +325,5 @@ After the updated plugin loads, use a genuine new prompt to verify one advisory 
 If an authorized build reproduces the ESP-DSP GCC internal segmentation fault in `dspi_conv_f32_ansi.c`, retain the invocation and diagnostic. Establish a reason beyond reproduction and obtain fresh authorization before any rerun.
 
 > **File name** `TODO.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\TODO.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\TODO.md`<br>
 > **Path relative to the repository root** `TODO.md`

@@ -113,7 +113,7 @@ function Edit-DeviceMenuSettings([hashtable]$Settings) {
         }
         Rotation { if ($value -notin @('0','90','180','270')) { throw 'Rotation must be 0, 90, 180 or 270.' }; $value = [int]$value }
         Profile {
-            if ($value -notin @('full','connected','ui-minimal','display-touch','headless','leg-edition','cody-companion')) { throw 'Unknown firmware profile.' }
+            if ($value -notin @('full','connected','ui-minimal','display-touch','headless','leg-edition','cody-companion','cody-standalone')) { throw 'Unknown firmware profile.' }
             $Settings.Remove('BoardConfig')
         }
         BoardConfig {
@@ -146,7 +146,11 @@ function Show-DeviceMenu([System.Collections.IDictionary]$InitialSettings) {
             'Choose when needed'
         }
         Write-Host "`n  CODY COMPANION  /  DEVELOPMENT CONSOLE" -ForegroundColor Cyan
-        $defaultFeature = if (-not $settings.BoardConfig -and (-not $settings.Profile -or $settings.Profile -eq 'cody-companion')) { 'tts-flash' } else { 'none' }
+        $defaultFeature = if ($settings.Profile -eq 'cody-standalone') {
+            'wake-word'
+        } elseif (-not $settings.BoardConfig -and (-not $settings.Profile -or $settings.Profile -eq 'cody-companion')) {
+            'tts-flash'
+        } else { 'none' }
         Write-Host "  Firmware: $selector    Build mode: $($settings.BuildMode)    Feature: $(if ($settings.Feature) { $settings.Feature } else { $defaultFeature })    Port: $portDescription    Rotation: $($settings.Rotation) degrees" -ForegroundColor Gray
         Write-Host "  Physical board: $($settings.Board)" -ForegroundColor Gray
         Write-Host '  Output: artifacts/    Opening the menu does not access hardware.' -ForegroundColor DarkGray

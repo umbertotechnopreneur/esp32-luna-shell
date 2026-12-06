@@ -1,8 +1,10 @@
 """Reproduce setup, Wi-Fi and Notifications navigation through native device touch."""
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -249,19 +251,30 @@ def password_field_matcher():
 def exercise(directory, mode):
     from cody_native_device import NativeDevice
 
-    log = directory / "native.log"
+    standalone = mode in ("--standalone-boot", "--standalone-restart")
+    if standalone:
+        os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
+    log = directory / ("restart.log" if mode == "--standalone-restart" else "native.log")
     notice_audio = mode in NOTICE_AUDIO_CASES
     event_audio = mode in EVENT_AUDIO_CASES
     test_voice = mode in VOICE_CASES
     touch_voice = mode == "--voice-tools-touch"
     voice_probe = mode == VOICE_CASES[0]
-    audio_mode = ("test-probe" if notice_audio or voice_probe or touch_voice or mode == EVENT_AUDIO_CASES[0]
+    audio_mode = ("test-probe" if standalone or notice_audio or voice_probe or touch_voice or mode == EVENT_AUDIO_CASES[0]
                   else "host-output" if test_voice or event_audio else "silent")
     device = NativeDevice({"reason": "SIMULATED-NAV"},
-                          directory / "session.nvs", 80, True, 1, simulated_wifi_scenario="secured",
-                          simulated_pairing="ready", simulated_codex="pairing",
+                          directory / "session.nvs", 80, True, 1,
+                          simulated_wifi_scenario="empty" if standalone else "secured",
+                          simulated_pairing=None if standalone else "ready",
+                          simulated_codex=None if standalone else "pairing",
                           audio_mode=audio_mode)
-    if mode != "--welcome":
+    if mode == "--standalone-boot":
+        seed = device.api.cody_host_seed_previous_companion
+        seed.argtypes, seed.restype = [], ctypes.c_int
+        error = seed()
+        if error:
+            raise RuntimeError(f"Could not seed the previous Companion installation: {error:#x}")
+    elif not standalone and mode != "--welcome":
         seed = device.api.cody_host_seed_codex_choice
         seed.argtypes, seed.restype = [], ctypes.c_int
         error = seed()
@@ -269,10 +282,31 @@ def exercise(directory, mode):
             raise RuntimeError(f"Could not resume the simulated tour: {error:#x}")
     device.apply_snapshot({"network": {"connected": False, "ssid": "", "rssi": None},
                            "battery": {"level_percent": 75},
-                           "clock": {"epoch_seconds": AUDIO_TEST_NOON if test_voice or touch_voice or event_audio else None,
-                                     "utc_offset_minutes": 0 if test_voice or touch_voice or event_audio else None}})
+                           "clock": {"epoch_seconds": AUDIO_TEST_NOON if standalone or test_voice or touch_voice or event_audio else None,
+                                     "utc_offset_minutes": 0 if standalone or test_voice or touch_voice or event_audio else None}})
     device.start()
-    device.boot_completed()
+    if mode == "--standalone-boot":
+        # Hold through the birth. Only a fresh touch after the first visible prompt may lead to Home.
+        device.touch(True, 233, 200)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            ready = workers.submit(device.boot_completed)
+            playback = device.api.cody_host_audio_test_playback
+            playback.argtypes, playback.restype = [ctypes.POINTER(PlaybackProbe), ctypes.c_size_t], ctypes.c_int
+            heard_melody = False
+            deadline = time.monotonic() + 50
+            while not ready.done() and time.monotonic() < deadline:
+                cue = PlaybackProbe()
+                error = playback(ctypes.byref(cue), ctypes.sizeof(cue))
+                if error:
+                    raise RuntimeError(f"Cannot observe startup playback: {error:#x}")
+                if cue.state == 2 and cue.cue_id == 0x50450007 and cue.data_valid and not cue.last_error:
+                    heard_melody = True
+                time.sleep(0.05)
+            ready.result(timeout=5)
+        if not heard_melody:
+            raise AssertionError("The first-boot melody did not play through the native test sink")
+    else:
+        device.boot_completed()
 
     # point: Actual logical display coordinates while down. The BSP supplies no valid release coordinates.
     # Raises the native admission error or a stalled framebuffer assertion.
@@ -370,6 +404,38 @@ def exercise(directory, mode):
             stream.seek(offset)
             if b"Atlas route entered:" in stream.read():
                 raise AssertionError(f"Invisible navigation accepted a touch at {point}")
+
+    if standalone:
+        if device.read_snapshot()["network"]["connected"] is not False:
+            raise AssertionError("The standalone journey requires an explicitly disconnected Wi-Fi radio")
+        lines = log.read_text(encoding="utf-8", errors="replace")
+        if "Boot disk animation completed:" not in lines:
+            raise AssertionError("No retired floppy animation")
+        if mode == "--standalone-boot":
+            birth = lines.find("Muse introduction completed")
+            if birth < 0 or lines.find("Standalone first meeting: Touch Muse") < birth:
+                raise AssertionError("The local invitation must follow the retired birth animation")
+            device.touch(False, 0, 0)
+            time.sleep(0.7)
+            assert_inert((233, 420))
+            if "Atlas route entered: companion-idle" in log.read_text(encoding="utf-8", errors="replace"):
+                raise AssertionError("A held or outside touch acknowledged the first greeting")
+            capture("standalone-greeting")
+            navigate((233, 200), "companion-idle")
+        else:
+            wait_route("companion-idle")
+            if "Muse introduction completed" in lines or "Standalone first meeting:" in lines:
+                raise AssertionError("Restart repeated a completed standalone birth or first meeting")
+        home = capture("standalone-home" if mode == "--standalone-boot" else "standalone-restart")
+        if home.crop((150, 140, 316, 280)).convert("L").getextrema()[1] < 80:
+            raise AssertionError("The mascot viewport on the retired offline Home frame is blank")
+        offset = log.stat().st_size
+        device.boot()
+        wait_route("make-it-yours", offset)
+        time.sleep(1.2)
+        capture("standalone-settings")
+        print(f"Standalone {mode} reached Home and local Settings with Wi-Fi disconnected", flush=True)
+        return
 
     retry, back = (233, 388), (40, 233)
     back_edge, next_edge = (14, 233), (452, 233)
@@ -1876,12 +1942,12 @@ def main():
         exercise(directory, sys.argv[3] if len(sys.argv) == 4 else "")
         return
     arguments = sys.argv[1:]
-    if arguments not in ([], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
+    if arguments not in ([], ["--standalone-boot"], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
                          ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
-        raise ValueError("Run without arguments for recovery, or choose --boot-menu, --wifi-password, "
+        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
                          "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
                          "--codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "
@@ -1902,12 +1968,17 @@ def main():
     for case in cases:
         directory = OUTPUT / uuid4().hex
         directory.mkdir(parents=True)
-        with (directory / "native.log").open("wb") as stream:
-            worker = subprocess.run([sys.executable, "-B", __file__, "--worker", str(directory), *case],
-                                    cwd=ROOT, stderr=stream, timeout=120, check=False)
-        if worker.returncode:
-            log = (directory / "native.log").read_text(encoding="utf-8", errors="replace")
-            raise RuntimeError(f"Native navigation failed in {directory}\n{log[-3000:]}")
+        boots = [("native.log", case)]
+        if case == ["--standalone-boot"]:
+            boots.append(("restart.log", ["--standalone-restart"]))
+        for filename, worker_case in boots:
+            path = directory / filename
+            with path.open("wb") as stream:
+                worker = subprocess.run([sys.executable, "-B", __file__, "--worker", str(directory), *worker_case],
+                                        cwd=ROOT, stderr=stream, timeout=120, check=False)
+            if worker.returncode:
+                log = path.read_text(encoding="utf-8", errors="replace")
+                raise RuntimeError(f"Native navigation failed in {directory}\n{log[-3000:]}")
 
 
 if __name__ == "__main__":

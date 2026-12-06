@@ -94,8 +94,17 @@ static void update_assistant_observations(DeviceDashboardData &data)
 void update_device_observations(DeviceDashboardData &data)
 {
     read_pet_status(data.pet);
-    update_assistant_observations(data);
     const auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    data.hardware_error = snapshots.readHardwareStatus(data.hardware);
+    if (data.hardware_error != ESP_OK) data.hardware = {};
+    data.clock = data.hardware.clock;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // The offline Home has no desktop source of account, voucher or presence data.
+    data.codex_presence_error = ESP_ERR_NOT_SUPPORTED;
+    data.assistants_error = ESP_ERR_NOT_SUPPORTED;
+    return;
+#endif
+    update_assistant_observations(data);
     if (snapshots.readCodexWeeklyLimit(data.weekly) != ESP_OK) data.weekly = {};
     const auto previous_voucher_error = data.vouchers.last_error;
     const auto voucher_error = snapshots.readCodexVouchers(data.vouchers);
@@ -106,11 +115,8 @@ void update_device_observations(DeviceDashboardData &data)
         data.vouchers = {};
         data.vouchers.last_error = voucher_error;
     }
-    data.hardware_error = snapshots.readHardwareStatus(data.hardware);
-    if (data.hardware_error != ESP_OK) data.hardware = {};
     data.codex_presence_error = snapshots.readCodexPresenceStatus(data.codex_presence);
     if (data.codex_presence_error != ESP_OK) data.codex_presence = {};
-    data.clock = data.hardware.clock;
     if (data.codex_presence_error == ESP_OK && !data.codex_presence.codex_app_open) {
         const auto error = snapshots.readCodexSaved(data.saved);
         if (error != ESP_OK) {

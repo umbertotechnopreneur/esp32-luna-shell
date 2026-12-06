@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstddef>
 #include "CODY_scene.hpp"
+#include "CODY_device_capabilities.hpp"
 #include "LUNASHELL_codex_events.hpp"
 #include "LUNASHELL_speech_state.hpp"
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
@@ -90,6 +91,13 @@ MuseSymbol onboarding_startup_retired_symbol(const SceneFrame &completed_scene);
 // first_boot: Effective local setup setting from the existing persistence owner.
 // tour_step: Persisted first-run tour page or completion, independent of connectivity setup.
 esp_err_t start_device_setup(SceneFrame &scene, bool first_boot, uint8_t tour_step);
+
+// The rendered character and the first-touch target share one native viewport.
+inline constexpr LogicalRect kMuseGreetingBounds{89, 74, 288, 288};
+
+// No parameters. Reports whether the first meeting owns the display.
+// Exception: None.
+bool onboarding_muse_greeting_active();
 
 enum class OnboardingArtwork : uint8_t { None = 0, Sofia = 2 };
 // No parameters: current guide background, independent of sensor state.

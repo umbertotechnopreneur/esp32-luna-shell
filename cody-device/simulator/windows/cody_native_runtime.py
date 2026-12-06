@@ -63,10 +63,16 @@ def immutable_runtime_copy(library, driver, payload, expected_digest):
     return destination
 
 
-# driver: Selects the existing graphics bridge or the separate full-device runtime.
+# driver: Selects the graphics bridge or the full device owner. The process profile selects its firmware build.
 # Raises OSError, ValueError or AttributeError for missing, stale or incompatible output.
 def load_runtime_library(driver="graphics"):
-    if driver not in ("graphics", "graphics-device"):
+    if driver == "graphics-device":
+        profile = os.environ.get("CODY_SIMULATOR_PROFILE", "companion")
+        if profile not in ("companion", "standalone"):
+            raise ValueError(f"Unknown Cody device profile: {profile}")
+        if profile == "standalone":
+            driver = "graphics-standalone"
+    if driver not in ("graphics", "graphics-device", "graphics-standalone"):
         raise ValueError(f"Unknown graphics runtime: {driver}")
     library = simulator_library_path(ROOT, driver)
     directory = library.parent
@@ -77,7 +83,7 @@ def load_runtime_library(driver="graphics"):
     required = {"scripts/generators/generate_cody_simulator_graphics.py",
                 "cody-device/simulator/native/CODY_host_snapshot.cpp",
                 "cody-device/simulator/native/CODY_host_snapshot.hpp"}
-    if driver == "graphics-device":
+    if driver in ("graphics-device", "graphics-standalone"):
         required |= {"cody-device/simulator/native/CODY_host_display.cpp",
                      "cody-device/simulator/native/CODY_host_input.cpp",
                      "cody-device/simulator/native/CODY_host_studio_domain.cpp",

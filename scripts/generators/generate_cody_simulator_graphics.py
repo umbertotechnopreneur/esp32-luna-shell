@@ -163,8 +163,7 @@ DEVICE_DEFINITIONS = ("CODY_HOST_DEVICE_RUNTIME=1",
     "CODY_DEVICE_UI_ONLY=1", "CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION=1",
     "CONFIG_LUNASHELL_BUILD_ENABLE_DISPLAY=1", "CONFIG_LUNASHELL_BUILD_ENABLE_TOUCH=1",
     "CONFIG_LUNASHELL_BUILD_ENABLE_POWER_INPUTS=1",
-    "CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX=1",
-    "CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD=1", "CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT=1",
+    "CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD=1",
     "CONFIG_LUNASHELL_BUILD_ENABLE_WIFI=1", "CONFIG_LUNASHELL_BUILD_ENABLE_PROVISIONING=1",
     "CONFIG_LUNASHELL_BUILD_ENABLE_BLUETOOTH=1", "CODY_HOST_REAL_AUDIO=1",
     "CONFIG_LWIP_SNTP_MAX_SERVERS=3",
@@ -177,10 +176,12 @@ DEVICE_AUDIO_SOURCES = (
     "cody-device/simulator/native/CODY_host_audio_winmm.cpp",
     "cody-device/simulator/native/CODY_host_audio_alsa.cpp",
     "cody-device/simulator/native/CODY_host_audio_afe.cpp",
+    "cody-device/simulator/native/CODY_host_audio_runtime.cpp",
+)
+PC_VOICE_SOURCES = (
     "cody-device/simulator/native/CODY_host_voice.cpp",
     "cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_voice_input.cpp",
     "cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_voice_reply.cpp",
-    "cody-device/simulator/native/CODY_host_audio_runtime.cpp",
 )
 TTS_COMPONENT = ROOT / "cody-device/components/LUNASHELL_tts"
 TTS_VENDOR = ROOT / "cody-device/third_party/espeak-ng"
@@ -230,14 +231,15 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# device_runtime: Whether the full native simulator's hardware-facing sources are included.
+# device_runtime: Whether the full native simulator uses its hardware-facing sources.
+# audio_sources: Playback and optional PC voice files selected for this device profile.
 # Raises OSError for unreadable inputs or ValueError for escaped sources or unpinned managed QR bytes.
-def source_provenance(device_runtime=False):
+def source_provenance(device_runtime=False, audio_sources=()):
     paths = {ROOT / source for source in (*SOURCES, MUSE_SOURCE)}
     paths.add(ROOT / "cody-device/simulator/native/CODY_host_settings.cpp")
     if device_runtime:
         paths.update(ROOT / source for source in QR_INPUT_HASHES)
-        paths.update(ROOT / source for source in DEVICE_AUDIO_SOURCES)
+        paths.update(ROOT / source for source in audio_sources)
         paths.update((ROOT / "cody-device/components/LUNASHELL_platform/src/audio").glob("*.hpp"))
         paths.update(ROOT / source for source in DEVICE_UI_SOURCES)
         paths.update(ROOT / path for path in (
@@ -338,7 +340,7 @@ def publish_runtime_build(staged_library, library, manifest_path, inputs, comman
     os.replace(staged_manifest, manifest_path)
 
 
-# argv: Optional existing compiler selection and explicit cache rebuild request.
+# argv: Optional host compiler, native device profile and explicit cache rebuild request.
 # Raises original compiler, file, timeout or build errors; no simulator is executed.
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -346,13 +348,20 @@ def main(argv=None):
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--device-runtime", action="store_true",
                         help="Build the isolated, experimental native device-owner variant")
+    parser.add_argument("--standalone", action="store_true", help="Compile the 1.75C standalone device profile")
     args = parser.parse_args(argv)
-    library = simulator_library_path(ROOT, "graphics-device" if args.device_runtime else "graphics")
+    if args.standalone and not args.device_runtime:
+        parser.error("--standalone requires --device-runtime")
+    driver = "graphics-device" if args.device_runtime else "graphics"
+    library = simulator_library_path(ROOT, "graphics-standalone" if args.standalone else driver)
     output = library.parent
     manifest_path = output / "manifest.json"
     compiler = select_pet_compiler(args.compiler) if args.device_runtime else (
         resolve_compiler(args.compiler) if args.compiler else prepare_host_compiler())
-    inputs = source_provenance(args.device_runtime)
+    audio_sources = ()
+    if args.device_runtime:
+        audio_sources = DEVICE_AUDIO_SOURCES if args.standalone else DEVICE_AUDIO_SOURCES + PC_VOICE_SOURCES
+    inputs = source_provenance(args.device_runtime, audio_sources)
     output.mkdir(parents=True, exist_ok=True)
     muse_object = output / "muse_pixel.obj"
     qr_object = output / "qrcodegen.obj"
@@ -374,8 +383,13 @@ def main(argv=None):
     pet_object_template = output / "{pet-object}.obj" if args.device_runtime else None
     image_object_template = output / "{image-object}.obj" if args.device_runtime else None
     objects = (muse_object, qr_object, pet_object_template, image_object_template) if args.device_runtime else (muse_object,)
-    definitions = (("CODY_ENABLE_PEARL_JELLY=0", "CODY_HOST_SIMULATOR=1") + DEVICE_DEFINITIONS
-                   if args.device_runtime else BASE_DEFINITIONS)
+    definitions = BASE_DEFINITIONS
+    if args.device_runtime:
+        definitions = ("CODY_ENABLE_PEARL_JELLY=0", "CODY_HOST_SIMULATOR=1") + DEVICE_DEFINITIONS
+        definitions += (f"CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX={int(not args.standalone)}",
+                        f"CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT={int(not args.standalone)}")
+        if args.standalone:
+            definitions += ("CONFIG_LUNA_SHELL_CODY_STANDALONE=1",)
     includes = (("cody-device/simulator/native/audio_platform",) + INCLUDES +
                 ("cody-device/assets/cody/audio/codex-actions/generated", qr_inputs, qr_inputs / "include")) if args.device_runtime else INCLUDES
     speech_commands = []
@@ -392,7 +406,7 @@ def main(argv=None):
                            for source, obj in zip(speech_sources, speech_objects, strict=True)]
         sources += (TTS_OWNER, output / "speech/tts_assets.cpp")
         objects += speech_objects
-    template_command = compile_command(compiler, includes, (*sources, *(DEVICE_AUDIO_SOURCES if args.device_runtime else ()),
+    template_command = compile_command(compiler, includes, (*sources, *audio_sources,
                                               *(DEVICE_UI_SOURCES if args.device_runtime else ()),
                                               *objects), library, definitions, cxx_standard=20)
     if args.device_runtime and sys.platform == "win32":
@@ -445,7 +459,7 @@ def main(argv=None):
         for compile_speech in speech_commands:
             run_stage(staged_command(compile_speech), staging, f"speech-{Path(compile_speech[-1]).stem}")
     run_stage(staged_command(command), staging, "compile")
-    if source_provenance(args.device_runtime) != inputs:
+    if source_provenance(args.device_runtime, audio_sources) != inputs:
         raise ValueError("Native runtime inputs changed during compilation; previous build retained")
     publish_runtime_build(staging / library.name, library, manifest_path, inputs, commands)
     print(f"Cody C++ graphics driver compiled: {library}")
