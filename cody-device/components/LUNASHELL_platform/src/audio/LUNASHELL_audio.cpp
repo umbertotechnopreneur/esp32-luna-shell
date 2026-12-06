@@ -1989,6 +1989,7 @@ std::mutex s_cue_worker_prepare_mutex;
 LUNASHELL::AudioStreamPipe s_audio_stream;
 std::atomic<uint32_t> s_audio_stream_generation{0};
 std::atomic<uint32_t> s_audio_stream_rate{0};
+std::atomic<int64_t> s_audio_stream_audible_until_us{0};
 std::atomic<uint16_t> s_audio_stream_gain{1000};
 std::atomic_bool s_audio_stream_reserved{false};
 
@@ -2019,6 +2020,7 @@ void commit_audio_stream_slot(uint32_t generation)
             slot.yielding = true;
     }
     s_cue_owner.prospective_speech_victim = 0;
+    s_audio_stream_audible_until_us.store(0, std::memory_order_relaxed);
     s_audio_stream_generation.store(generation, std::memory_order_release);
     portEXIT_CRITICAL(&s_cue_mux);
 }
@@ -2520,6 +2522,9 @@ void cue_worker(void *context)
                     stream.mixed_any = true;
                     stream.offset += frames;
                     stream.drain_until_us = submitted_at + cue_drain_us(rate);
+                    if (volume > 0) {
+                        s_audio_stream_audible_until_us.store(stream.drain_until_us, std::memory_order_release);
+                    }
                 }
 #endif
                 for (size_t voice_index = 0; voice_index < cue_voice_count; ++voice_index) {
@@ -3054,6 +3059,13 @@ esp_err_t LUNASHELL::begin_conversation_speech(uint32_t request, uint32_t &gener
     const auto error = LUNASHELL_audio_begin_speech(16000, request);
     if (error == ESP_OK) generation = s_speech_audio.generation;
     return error;
+}
+
+bool LUNASHELL::conversation_speech_playing(uint32_t generation)
+{
+    return generation != 0 && s_audio_stream_generation.load(std::memory_order_acquire) == generation &&
+        discarded_conversation_generation.load(std::memory_order_acquire) != generation &&
+        s_audio_stream_audible_until_us.load(std::memory_order_acquire) > esp_timer_get_time();
 }
 
 // samples: Borrowed mono PCM input, consumed or copied before returning.

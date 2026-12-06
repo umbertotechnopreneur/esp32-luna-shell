@@ -12,6 +12,7 @@ struct Status {
     bool writable;
     uint32_t retired_frames;
     esp_err_t error;
+    bool playing = false;
 };
 
 // No parameters: reserve speech output for one conversation, including any gaps between Live segments.

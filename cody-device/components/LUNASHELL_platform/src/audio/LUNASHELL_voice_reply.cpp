@@ -175,7 +175,8 @@ Status status()
 {
     std::lock_guard<std::mutex> guard(s_lock);
     return {s_active, conversation_speech_reserved.load(std::memory_order_acquire) &&
-        s_count < kCapacity && !s_closing && s_error == ESP_OK, s_retired, s_error};
+        s_count < kCapacity && !s_closing && s_error == ESP_OK, s_retired, s_error,
+        conversation_speech_playing(s_mixer_generation)};
 }
 
 // pcm: Borrowed authenticated mono PCM16LE.

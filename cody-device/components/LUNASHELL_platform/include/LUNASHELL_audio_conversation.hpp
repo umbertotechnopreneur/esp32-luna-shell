@@ -18,5 +18,8 @@ inline std::atomic<uint32_t> discarded_conversation_generation{0};
 // generation: Receives the mixer generation after successful admission.
 // Exception: Returns the original mixer admission failure.
 esp_err_t begin_conversation_speech(uint32_t request, uint32_t &generation);
+// generation: Exact mixer stream identity returned by the conversation admission.
+// True from the first successful audible codec write until its DMA tail expires.
+bool conversation_speech_playing(uint32_t generation);
 
 } // namespace LUNASHELL

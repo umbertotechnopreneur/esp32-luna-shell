@@ -1,0 +1,34 @@
+/* Copyright (c) 2026 Umberto Giacobbi */
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include "esp_err.h"
+
+namespace CODY::RecordedVoiceClient {
+inline constexpr int kCaptureRate = 16000;
+inline constexpr std::size_t kMaximumFrames = kCaptureRate * 30;
+inline constexpr std::size_t kMaximumReviewBytes = 4096;
+inline constexpr esp_err_t kRateLimited = 0xCA01;
+inline constexpr esp_err_t kProviderUnavailable = 0xCA02;
+struct Callbacks {
+    void *context = nullptr;
+    bool (*cancelled)(void *) = nullptr;
+    esp_err_t (*play)(void *, const int16_t *, std::size_t) = nullptr;
+};
+
+// pcm and frames: One reviewed local recording, mono PCM16 at 16 kHz.
+// text and capacity: Caller-owned NUL-terminated UTF-8 transcript on success.
+// callbacks: Cancellation for the synchronous network worker.
+// Exception: Preserves network and provider failures. Does not retry an upload.
+esp_err_t transcribe(const int16_t *pcm, std::size_t frames, char *text, std::size_t capacity,
+    const Callbacks &callbacks);
+
+// pcm and frames: Use a recorded turn when pcm is present.
+// text: UTF-8 submitted instead of audio when pcm is absent and frames is zero.
+// nickname: Saved pet name included as quoted data in the session instructions.
+// response and capacity: Caller-owned UTF-8 reply transcript, bounded at a code point.
+// callbacks: Cancellation and a synchronous 16-kHz playback consumer.
+// Exception: Preserves network, protocol and playback failures. Never retries a turn.
+esp_err_t reply(const int16_t *pcm, std::size_t frames, const char *text, const char *nickname,
+    char *response, std::size_t capacity, const Callbacks &callbacks);
+} // namespace CODY::RecordedVoiceClient

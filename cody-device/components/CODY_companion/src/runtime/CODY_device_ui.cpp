@@ -33,6 +33,8 @@
 #include "CODY_standalone_pet.hpp"
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 #include "CODY_standalone_profile.hpp"
+#include "CODY_recorded_voice.hpp"
+#include "CODY_text_entry.hpp"
 #endif
 #include "CODY_screensaver.hpp"
 #include "CODY_status_overlay.hpp"
@@ -131,7 +133,7 @@ constexpr uint32_t kWorkerStackBytes = 12288;
 enum class Layer : uint8_t {
     Branding, Birth, Mascot, Animation, Message, Scene, Dashboard, AboutLink, Voice, Diagnostics,
     VoucherWarning, Events, CurrentTurn, CodexBrowser, Screensaver, Blank, Audio, Surprise, Counter, UsageAlarm, BootMenu, EventCody, ThirdParty, Prices,
-    CodyNow, VoiceTools
+    CodyNow, VoiceTools, RecordedVoice
 };
 enum class Command : uint8_t { Ready = 1, Sleep, Wake, Shutdown, ShutdownFailed };
 enum class ActivityPage : uint8_t { Events, CurrentTurn, Statistics };
@@ -144,6 +146,57 @@ enum class Target : uint8_t {
     AudioVolumeDown, AudioVolumeUp, AudioGainDown, AudioGainUp, ThirdPartyBack, ReturnToBootMenu,
     CounterNextPage, NotificationsBackToStatistics, VoiceTools
 };
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+using RecordedMode = CODY::RecordedVoiceMode;
+using RecordedPhase = CODY::RecordedVoicePhase;
+
+enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next };
+
+struct RecordedVoiceButton {
+    RecordedAction action = RecordedAction::None;
+    const char *label = nullptr;
+    CODY2D::Rect bounds{};
+};
+
+struct RecordedVoiceUi {
+    CODY::RecordedVoiceView view{};
+    CODY2D::TextLine home_caption{};
+    CODY2D::TextLine home_hint{};
+    std::array<CODY2D::TextLine, 16> lines{};
+    uint8_t line_count = 0;
+    char status[37]{}, page_caption[16]{}, text_rows[6][37]{};
+    uint16_t page_offset = 0;
+    uint16_t next_offset = 0;
+    std::array<uint16_t, 128> page_starts{};
+    uint8_t page = 0;
+    uint32_t revision = 1;
+    uint32_t observed_generation = 0;
+    RecordedPhase observed_phase = RecordedPhase::Idle;
+    esp_err_t observed_error = ESP_OK;
+    uint32_t text_hash = 0;
+    uint32_t wrapped_hash = UINT32_MAX;
+    uint16_t wrapped_offset = UINT16_MAX;
+    uint16_t second = UINT16_MAX;
+    int64_t keep_awake_us = 0;
+    CODY::TextEntry entry{};
+    CODY::TextEntryView entry_view{};
+    CODY::TextEntryTouch entry_touch{};
+    bool editing = false;
+    bool append_note = false;
+    bool entry_problem = false;
+    bool announcing = false;
+    uint32_t contact_revision = 0;
+    uint32_t contact_generation = 0;
+    uint32_t quick_generation = 0;
+    CODY2D::Point quick_origin{};
+    uint16_t quick_rotation = 0;
+    int64_t quick_due_us = 0;
+    RecordedAction contact = RecordedAction::None;
+    esp_err_t local_error = ESP_OK;
+    bool home_action_pressed = false;
+};
+#endif
 
 struct FrameView {
     CODY::DeviceFrameContent presentation{};
@@ -160,6 +213,10 @@ struct FrameView {
     bool message_mascot = false;
     bool cody_now_live = false;
     CODY::SceneContent message_mascot_content{};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    bool recorded_home_action = false;
+    uint32_t recorded_generation = 0;
+#endif
 };
 
 struct RetiredFrame {
@@ -197,6 +254,10 @@ struct RetiredFrame {
     bool onboarding_chrome = false;
     bool battery_charging = false;
     bool counter_pin_visible = false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    bool recorded_home_action = false;
+    uint32_t recorded_generation = 0;
+#endif
 };
 
 // heading: Current borrowed title; hash the bytes because view owners can reuse their buffers.
@@ -229,6 +290,7 @@ struct CharacterModel {
     CODY::DeviceEffectsModel effects{};
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     CODY::StandalonePet pet{};
+    RecordedVoiceUi recorded_voice{};
     CODY2D::Point stroke_origin{};
     int64_t stroke_started_us = 0;
     int64_t stroke_sample_us = 0;
@@ -1340,6 +1402,345 @@ esp_err_t prepare_voice_frame(DeviceRuntime &ui, FrameView &frame, int64_t now_u
 }
 #endif
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+constexpr auto kRecordHomeButton = CODY2D::Rect{121, 363, 224, 45};
+constexpr auto kRecordHomeHint = CODY2D::Rect{112, 405, 242, 22};
+constexpr auto kRecordVoiceBounds = CODY::DamageRect{65, 54, 401, 422};
+constexpr int64_t kQuickTalkHoldUs = 400000;
+
+bool recorded_voice_text(RecordedPhase phase)
+{
+    return phase == RecordedPhase::Transcript || phase == RecordedPhase::Answer;
+}
+
+bool recorded_editable_text(const char *text)
+{
+    const size_t size = std::strlen(text);
+    if (size > CODY::kTextEntryCapacity) return false;
+    for (size_t i = 0; i < size; ++i) {
+        const unsigned char byte = text[i];
+        if (byte < 32 || byte > 126) return false;
+    }
+    return true;
+}
+
+void recorded_ui_changed(RecordedVoiceUi &ui)
+{
+    if (++ui.revision == 0) ++ui.revision;
+}
+
+void capture_recorded_voice(RecordedVoiceUi &ui)
+{
+    CODY::read_recorded_voice(ui.view);
+    uint32_t hash = 2166136261U;
+    for (const unsigned char *c = reinterpret_cast<const unsigned char *>(ui.view.text); *c; ++c)
+        hash = (hash ^ *c) * 16777619U;
+    const bool new_generation = ui.observed_generation != ui.view.generation;
+    const bool new_view = new_generation || ui.observed_phase != ui.view.phase;
+    const bool preview_transition = !new_generation &&
+        ((ui.observed_phase == RecordedPhase::Transcript && ui.view.phase == RecordedPhase::Previewing) ||
+         (ui.observed_phase == RecordedPhase::Previewing && ui.view.phase == RecordedPhase::Transcript));
+    const auto seconds = static_cast<uint16_t>(ui.view.elapsed_ms / 1000U);
+    if (new_view) ui.contact = RecordedAction::None;
+    if ((new_view && !preview_transition) || ui.text_hash != hash) {
+        ui.wrapped_offset = UINT16_MAX;
+        ui.page = 0;
+        ui.page_offset = 0;
+        ui.next_offset = 0;
+        ui.page_starts[0] = 0;
+    }
+    if (new_view && ui.editing) {
+        ui.editing = false;
+        CODY::clear_text_entry(ui.entry);
+        ui.entry_touch = {};
+    }
+    if (new_view || ui.observed_error != ui.view.error || ui.text_hash != hash || ui.second != seconds ||
+        ui.announcing != ui.view.announcing) recorded_ui_changed(ui);
+    ui.announcing = ui.view.announcing;
+    ui.observed_generation = ui.view.generation;
+    ui.observed_phase = ui.view.phase;
+    ui.observed_error = ui.view.error;
+    ui.text_hash = hash;
+    ui.second = seconds;
+}
+
+// text: Retained UTF-8 message. Only this local projection falls back for glyphs missing from the screen font.
+// offset: Byte boundary of the next displayed glyph, never the editor's or transport's source data.
+char recorded_preview_glyph(const char *text, uint16_t &offset)
+{
+    const auto head = static_cast<unsigned char>(text[offset++]);
+    if (head < 128) return head == '\t' || head == '\r' ? ' ' : head < 32 && head != '\n' ? '?' : head;
+    unsigned index = head >= 0xf0 ? 3 : head >= 0xe0 ? 2 : head >= 0xc2 ? 1 : 0;
+    uint32_t codepoint = head & ((1U << (6 - index)) - 1U);
+    while (index-- > 0 && (static_cast<unsigned char>(text[offset]) & 0xc0U) == 0x80U)
+        codepoint = (codepoint << 6U) | (static_cast<unsigned char>(text[offset++]) & 0x3fU);
+    if (codepoint >= 0x00c0 && codepoint <= 0x00ff) {
+        constexpr char latin[] = "AAAAAA?CEEEEIIIIDNOOOOO?OUUUUYTsaaaaaa?ceeeeiiiidnooooo?ouuuuyty";
+        return latin[codepoint - 0x00c0];
+    }
+    if (codepoint == 0x00a0) return ' ';
+    if (codepoint >= 0x2010 && codepoint <= 0x2015) return '-';
+    if (codepoint == 0x2018 || codepoint == 0x2019) return '\'';
+    if (codepoint == 0x201c || codepoint == 0x201d) return '"';
+    return '?';
+}
+
+void wrap_recorded_preview(RecordedVoiceUi &ui)
+{
+    if (ui.wrapped_hash == ui.text_hash && ui.wrapped_offset == ui.page_offset) return;
+    ui.wrapped_hash = ui.text_hash;
+    ui.wrapped_offset = ui.page_offset;
+    const char *text = ui.view.text;
+    uint16_t offset = ui.page_offset;
+    const auto &font = CODY::Typography::secondary();
+    for (auto &row : ui.text_rows) {
+        size_t count = 0;
+        size_t soft_break = 0;
+        uint16_t soft_offset = 0;
+        while (text[offset] == ' ') ++offset;
+        while (text[offset] != '\0' && count + 1 < sizeof(row)) {
+            const auto before = offset;
+            const char glyph = recorded_preview_glyph(text, offset);
+            if (glyph == '\n') break;
+            row[count] = glyph;
+            row[count + 1] = '\0';
+            CODY2D::TextLine scratch{};
+            if (CODY::UI::prepare_text(font, row, {77, 0, 312, 24},
+                CODY::Theme::text_bright, scratch, sizeof(row) - 1, CODY::UI::TextAlignment::Left) != ESP_OK) {
+                offset = before;
+                break;
+            }
+            ++count;
+            if (glyph == ' ') {
+                soft_break = count;
+                soft_offset = offset;
+            }
+        }
+        if (soft_break > 10 && text[offset] != '\0' && text[offset - 1] != '\n' && text[offset] != ' ') {
+            count = soft_break;
+            offset = soft_offset;
+        }
+        while (count > 0 && row[count - 1] == ' ') --count;
+        row[count] = '\0';
+    }
+    ui.next_offset = text[offset] != '\0' ? offset : 0;
+}
+
+using RecordedButtons = std::array<RecordedVoiceButton, 6>;
+
+RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
+{
+    constexpr CODY2D::Rect left{111, 369, 120, 45};
+    constexpr CODY2D::Rect right{235, 369, 120, 45};
+    constexpr CODY2D::Rect center{143, 369, 180, 45};
+    constexpr CODY2D::Rect review_left{105, 319, 126, 46};
+    constexpr CODY2D::Rect review_right{235, 319, 126, 46};
+    constexpr CODY2D::Rect edit{82, 92, 110, 44};
+    constexpr CODY2D::Rect listen{274, 92, 110, 44};
+    constexpr CODY2D::Rect previous{76, 323, 92, 42};
+    constexpr CODY2D::Rect next{298, 323, 92, 42};
+    const RecordedVoiceButton discard{RecordedAction::Back, "Discard", left};
+    const RecordedVoiceButton send{RecordedAction::Send, "Send", right};
+    const RecordedVoiceButton prev = ui.page == 0 ? RecordedVoiceButton{} :
+        RecordedVoiceButton{RecordedAction::Previous, "Previous", previous};
+    const RecordedVoiceButton more = ui.next_offset == 0 ? RecordedVoiceButton{} :
+        RecordedVoiceButton{RecordedAction::Next, "Next", next};
+    switch (ui.view.phase) {
+    case RecordedPhase::Recording:
+        if (ui.view.mode == RecordedMode::Review)
+            return {{discard, {RecordedAction::Stop, "Stop", right}}};
+        return {{{RecordedAction::Back, "Cancel", center}}};
+    case RecordedPhase::Draft:
+        return {{discard, send, {RecordedAction::Listen, "Listen", review_left},
+            {RecordedAction::Transcribe, "Transcribe", review_right}}};
+    case RecordedPhase::Transcript: {
+        const bool short_text = recorded_editable_text(ui.view.text);
+        const bool can_edit = short_text || std::strlen(ui.view.text) + 2U < sizeof(ui.view.text);
+        return {{discard, send, can_edit ? RecordedVoiceButton{RecordedAction::Edit,
+            short_text ? "Edit" : "Add note", edit} : RecordedVoiceButton{}, prev, more,
+            {RecordedAction::Listen, "Listen", listen}}};
+    }
+    case RecordedPhase::Introducing:
+    case RecordedPhase::Sending:
+    case RecordedPhase::Transcribing:
+        return {{{RecordedAction::Back, "Cancel", center}}};
+    case RecordedPhase::Speaking:
+        return {{{RecordedAction::Back, "Stop", center}}};
+    case RecordedPhase::Previewing:
+        return {{{RecordedAction::Stop, "Stop", center}}};
+    case RecordedPhase::Answer:
+        return {{{RecordedAction::Back, "Done", center}, prev, more}};
+    default:
+        return {{{RecordedAction::Back, "Back", center}}};
+    }
+}
+
+const char *recorded_voice_error(esp_err_t error)
+{
+    switch (error) {
+    case ESP_ERR_NOT_FOUND: return "Add an OpenAI key in Web setup";
+    case ESP_ERR_INVALID_STATE: return "Check Wi-Fi and try again";
+    case ESP_ERR_TIMEOUT: return "Connection timed out";
+    case ESP_ERR_INVALID_SIZE: return "Recording or reply is too long";
+    case ESP_ERR_NO_MEM: return "Not enough memory for recording";
+    case ESP_ERR_NOT_SUPPORTED: return "Voice unavailable here";
+    case CODY::kRecordedVoicePlaybackMuted: return "Playback blocked by audio settings";
+    case ESP_ERR_NOT_ALLOWED: return "Check the OpenAI key in Web setup";
+    case ESP_ERR_NOT_FINISHED: return "Speak before sending";
+    default: return "Could not complete the request";
+    }
+}
+
+esp_err_t add_recorded_line(RecordedVoiceUi &view, const char *text, CODY2D::Rect bounds,
+    uint16_t color = CODY::Theme::text_bright,
+    CODY::UI::TextAlignment alignment = CODY::UI::TextAlignment::Center)
+{
+    if (text[0] == 0) return ESP_OK;
+    if (view.line_count >= view.lines.size()) return ESP_ERR_INVALID_SIZE;
+    auto error = CODY::UI::prepare_text(CODY::Typography::secondary(), text, bounds, color,
+        view.lines[view.line_count], 37, alignment);
+    if (error == ESP_OK) ++view.line_count;
+    return error;
+}
+
+esp_err_t draw_recorded_voice(const void *owner, CODY2D::Surface strip, uint16_t top, uint16_t left)
+{
+    const auto &view = *static_cast<const RecordedVoiceUi *>(owner);
+    auto error = ESP_OK;
+    for (uint8_t i = 0; i < view.line_count && error == ESP_OK; ++i) {
+        const auto &line = view.lines[i];
+        error = CODY2D::draw_text_rows(line, line.text.length, strip, top, left);
+    }
+    return error;
+}
+
+esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t now_us)
+{
+    auto &record = ui.character.recorded_voice;
+    frame.layer = Layer::RecordedVoice;
+    frame.recorded_generation = record.view.generation;
+    if (record.editing) {
+        frame.navigation_opacity = 0;
+        auto &content = frame.presentation.content;
+        const char *title = record.entry_problem ? "Type a note first" : record.append_note ? "Add a note" : "Edit transcript";
+        const auto error = CODY::prepare_text_entry_view(record.entry, title, record.append_note ? "Add" : "Save",
+            record.entry_view, content);
+        content.revision = record.revision;
+        return error;
+    }
+
+    record.line_count = 0;
+    const auto phase = record.view.phase;
+    const auto visible_error = record.local_error != ESP_OK ? record.local_error : record.view.error;
+    const bool text_mode = recorded_voice_text(phase);
+    const char *heading = "Voice";
+    const char *detail = "";
+    auto pose = CODY::PixelAvatarPose::Idle;
+    auto symbol = CODY::MuseSymbol::None;
+    using Pose = CODY::PixelAvatarPose;
+    using Symbol = CODY::MuseSymbol;
+
+    switch (phase) {
+    case RecordedPhase::Introducing:
+        heading = "Cody";
+        detail = record.view.announcing ? "Listen, then speak" : "Get ready";
+        pose = record.view.announcing ? Pose::Reply : Pose::Idle;
+        break;
+    case RecordedPhase::Previewing:
+        heading = "Playing recording";
+        pose = record.view.announcing ? Pose::Reply : Pose::Idle;
+        break;
+    case RecordedPhase::Recording:
+        heading = "Listening";
+        pose = Pose::Listening;
+        std::snprintf(record.status, sizeof(record.status), "%s  %u:%02u",
+            record.view.mode == RecordedMode::Quick ? "Release to send" : "Recording locally",
+            static_cast<unsigned>(record.second / 60), static_cast<unsigned>(record.second % 60));
+        detail = record.status;
+        break;
+    case RecordedPhase::Draft:
+        heading = "Recording ready";
+        detail = "Send audio or transcribe first";
+        symbol = Symbol::Question;
+        break;
+    case RecordedPhase::Transcript: heading = "Review transcript"; break;
+    case RecordedPhase::Transcribing:
+        heading = "Transcribing";
+        detail = "Preparing text for review";
+        pose = Pose::Thinking;
+        symbol = Symbol::Thinking;
+        break;
+    case RecordedPhase::Sending:
+        heading = "Thinking";
+        detail = "Waiting for a reply";
+        pose = Pose::Thinking;
+        symbol = Symbol::Thinking;
+        break;
+    case RecordedPhase::Speaking: heading = "Speaking"; pose = Pose::Reply; break;
+    case RecordedPhase::Answer: heading = "Cody's reply"; break;
+    default: heading = "Voice unavailable"; pose = Pose::Error; symbol = Symbol::Sweat; break;
+    }
+
+    auto error = add_recorded_line(record, heading, {78, 54, 310, 29}, CODY::Theme::accent_cyan);
+    if (text_mode) {
+        wrap_recorded_preview(record);
+        if (record.page != 0 || record.next_offset != 0) {
+            std::snprintf(record.page_caption, sizeof(record.page_caption), "Page %u",
+                static_cast<unsigned>(record.page) + 1U);
+            if (error == ESP_OK) error = add_recorded_line(record, record.page_caption,
+                {110, 291, 246, 23}, CODY::Theme::primary_muted);
+        }
+        for (size_t i = 0; i < std::size(record.text_rows) && error == ESP_OK; ++i)
+            error = add_recorded_line(record, record.text_rows[i], {77, static_cast<uint16_t>(145 + i * 24), 312, 24},
+                CODY::Theme::text_bright, CODY::UI::TextAlignment::Left);
+    } else if (error == ESP_OK && visible_error == ESP_OK) {
+        error = add_recorded_line(record, detail, {70, 287, 326, 29}, CODY::Theme::primary_muted);
+    }
+    if (phase == RecordedPhase::Recording && record.view.mode == RecordedMode::Quick && error == ESP_OK)
+        error = add_recorded_line(record, "Slide away to cancel", {89, 317, 288, 26}, CODY::Theme::primary_muted);
+    if (visible_error != ESP_OK && error == ESP_OK)
+        error = add_recorded_line(record, recorded_voice_error(visible_error),
+            {69, static_cast<uint16_t>(text_mode ? 315 : 286), 328, 25}, CODY::Theme::chrome_status_warning);
+    for (const auto &button : recorded_voice_buttons(record)) {
+        if (error == ESP_OK && button.label)
+            error = add_recorded_line(record, button.label, button.bounds,
+                button.action == RecordedAction::Send || button.action == RecordedAction::Stop
+                    ? CODY::Theme::accent_cyan : CODY::Theme::text_bright);
+    }
+    if (error != ESP_OK) return error;
+
+    auto &content = frame.presentation.content;
+    content.bounds = kRecordVoiceBounds;
+    content.revision = record.revision;
+    content.state = &record;
+    content.draw_rows = draw_recorded_voice;
+
+    auto &muse = ui.character.pixel_demo;
+    const bool work = phase == RecordedPhase::Transcribing || phase == RecordedPhase::Sending;
+    if (!muse.manual || muse.manual_pose != pose || muse.manual_symbol != symbol ||
+        muse.manual_working != work) {
+        muse.manual = true;
+        muse.manual_playing = true;
+        muse.manual_pose = pose;
+        muse.manual_symbol = symbol;
+        muse.manual_working = work;
+        muse.manual_elapsed_us = 0;
+        muse.manual_needs_compose = true;
+    }
+    muse.override_background = true;
+    muse.background_color = CODY::Theme::surface_pairing;
+    muse.suppress_particles = text_mode;
+    error = CODY::set_pixel_demo_viewport(muse, text_mode ? CODY2D::Rect{197, 78, 72, 72} :
+        CODY2D::Rect{97, 62, 272, 272});
+    if (error == ESP_OK) error = CODY::prepare_pixel_demo(muse, ui.state.awake_us, frame.message_mascot_content);
+    if (error == ESP_OK) {
+        frame.message_mascot = true;
+        ui.character.muse_frame_due_us = now_us + kMuseFramePeriodUs;
+    }
+    return error;
+}
+#endif
+
 // ui: Owner of message glyph buffers and the shared animated Cody.
 // frame: Receives a factual failure without inventing recovery actions.
 // now_us: Monotonic animation timestamp.
@@ -1473,6 +1874,26 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         if (previous_voucher_series != ui.model.vouchers.series) ui.state.voucher_first_row = 0;
     }
     CODY::update_device_battery(ui.model, ui.state, now_us);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    auto &recorded = ui.character.recorded_voice;
+    capture_recorded_voice(recorded);
+    const bool show_recorded_voice = ui.state.mascot_home && !ui.state.asleep && !ui.state.boot_menu_open &&
+        !ui.state.audio_open && !ui.state.diagnostics &&
+        CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active() &&
+        (recorded.view.phase != RecordedPhase::Idle || recorded.local_error != ESP_OK);
+    if (show_recorded_voice) {
+        const auto phase = recorded.view.phase;
+        const bool foreground_audio = phase == RecordedPhase::Introducing || phase == RecordedPhase::Recording ||
+            phase == RecordedPhase::Previewing || phase == RecordedPhase::Transcribing ||
+            phase == RecordedPhase::Sending || phase == RecordedPhase::Speaking;
+        if (foreground_audio && now_us >= recorded.keep_awake_us) {
+            LUNASHELL_power_manager_note_activity();
+            recorded.keep_awake_us = now_us + 1000000;
+        }
+        CODY::dismiss_screensaver(ui.state.screensaver, now_us);
+        return prepare_recorded_voice(ui, frame, now_us);
+    }
+#endif
     const LUNASHELL::VoiceSnapshot *voice = nullptr;
     bool voice_busy = false;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -1743,6 +2164,15 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         if (result != ESP_OK) return result;
         const auto art = standalone_muse_acting(pet.view(), now_us);
         if (art.resting) ui.character.muse_frame_due_us = now_us + 160000;
+        frame.recorded_home_action = !art.resting && ui.character.pixel_demo.elapsed_us >= CODY::kPixelDemoWakingUs;
+        if (frame.recorded_home_action) {
+            const auto caption = CODY::UI::prepare_text(CODY::Typography::secondary(), "Record & review",
+                kRecordHomeButton, CODY::Theme::accent_cyan, ui.character.recorded_voice.home_caption, 17);
+            if (caption != ESP_OK) return caption;
+            const auto hint = CODY::UI::prepare_text(CODY::Typography::secondary(), "Hold Muse to talk",
+                kRecordHomeHint, CODY::Theme::primary_muted, ui.character.recorded_voice.home_hint, 17);
+            if (hint != ESP_OK) return hint;
+        }
         return CODY::prepare_pixel_demo(ui.character.pixel_demo, ui.state.awake_us, frame.presentation.content,
             CODY::PixelDemoActivity::Idle, &art);
 #else
@@ -2192,7 +2622,12 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const auto heading_offset = CODY::styled_title_scroll_offset(heading_width, slot.width,
         ui.state.awake_us - heading_started_us);
     const bool heading_changed = !same_heading || heading_offset != old.heading_offset;
-    const bool content_changed = old.content_revision != view.content.revision ||
+    const bool content_changed =
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        old.recorded_home_action != frame.recorded_home_action ||
+        old.recorded_generation != frame.recorded_generation ||
+#endif
+        old.content_revision != view.content.revision ||
         !same_bounds(old.content_bounds, view.content.bounds) ||
         !same_bounds(old.bottom_action_bounds, view.content.bottom_action_bounds);
     uint8_t carousel_page = 0;
@@ -2264,6 +2699,12 @@ esp_err_t render(const FrameView &frame, bool force = false,
             std::max(bounds.right, changed.right), std::max(bounds.bottom, changed.bottom)};
     };
     if (!redraw_all) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (old.recorded_home_action != frame.recorded_home_action)
+            include_damage({kRecordHomeButton.x, kRecordHomeButton.y,
+                static_cast<uint16_t>(kRecordHomeButton.x + kRecordHomeButton.width),
+                static_cast<uint16_t>(kRecordHomeHint.y + kRecordHomeHint.height)});
+#endif
         if (startup_animation_changed) include_damage(startup_animation_bounds);
         if (content_changed) {
             include_damage(old.content_bounds);
@@ -2388,6 +2829,14 @@ esp_err_t render(const FrameView &frame, bool force = false,
                     view.content.heading.bounds.height + 2U);
                 if (accent_top + 2U <= 134U) error = draw_onboarding_title_accent(strip, row, left, accent_top);
             }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            if (error == ESP_OK && frame.recorded_home_action) {
+                const auto &caption = ui.character.recorded_voice.home_caption;
+                error = CODY2D::draw_text_rows(caption, caption.text.length, strip, row, left);
+                const auto &hint = ui.character.recorded_voice.home_hint;
+                if (error == ESP_OK) error = CODY2D::draw_text_rows(hint, hint.text.length, strip, row, left);
+            }
+#endif
             if (error == ESP_OK && carousel_count > 1) {
                 error = CODY::draw_page_marks(carousel_page, carousel_count, strip, row, left, 435, true);
             }
@@ -2500,7 +2949,9 @@ esp_err_t render(const FrameView &frame, bool force = false,
         CODY::acknowledge_battery_alert(ui.model.battery, ui.state.battery_banner)) {
         ui.state.battery_banner_until_us = retired_at_us + kBatteryWarningDwellUs;
     }
-    const auto message_symbol = frame.message_mascot ? ui.character.pixel_demo.manual_symbol :
+    // The recorded voice owner alone uses the speaker across the spoken cue, playback and network turn.
+    const auto message_symbol = frame.message_mascot && frame.layer != Layer::RecordedVoice
+        ? ui.character.pixel_demo.manual_symbol :
         (frame.layer == Layer::Scene && CODY::onboarding_connection_mascot() == 2) ? CODY::MuseSymbol::Sweat : CODY::MuseSymbol::None;
     if (frame.guide_mascot && !CODY::onboarding_muse_setup_active() && (!old.valid || old.layer != Layer::Scene ||
         ui.state.completed_scene.content.control_revision != ui.state.scene.content.control_revision)) {
@@ -2549,6 +3000,10 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old.voice_ribbon_at_us = frame.voice_ribbon_at_us;
     old.content_bounds = view.content.bounds;
     old.bottom_action_bounds = view.content.bottom_action_bounds;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    old.recorded_home_action = frame.recorded_home_action;
+    old.recorded_generation = frame.recorded_generation;
+#endif
     old.selected_label_offset = has_selected_label ? selected_label_offset : UINT16_MAX;
     old.page_mark_mask = carousel_mask;
     old.settings_notice = settings_notice;
@@ -3078,6 +3533,207 @@ void observe_home_caress(DeviceRuntime &ui, CODY2D::Point point, const LUNASHELL
 }
 #endif
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+bool recorded_at(CODY2D::Rect rect, CODY2D::Point point)
+{
+    return point.x >= rect.x && point.x < rect.x + rect.width &&
+        point.y >= rect.y && point.y < rect.y + rect.height;
+}
+
+void abandon_quick_recording(RecordedVoiceUi &voice)
+{
+    if (voice.quick_generation != 0) CODY::cancel_recorded_voice(voice.quick_generation);
+    voice.quick_generation = 0;
+    voice.quick_due_us = 0;
+    voice.home_action_pressed = false;
+}
+
+// Leaving the foreground interrupts microphone and speaker work while retaining an explicit unsent draft.
+void suspend_recorded_voice_ui(RecordedVoiceUi &voice)
+{
+    if (voice.quick_generation != 0 && voice.view.phase != RecordedPhase::Draft)
+        abandon_quick_recording(voice);
+    else {
+        voice.quick_generation = 0;
+        voice.quick_due_us = 0;
+        voice.home_action_pressed = false;
+    }
+    capture_recorded_voice(voice);
+    if (voice.view.phase == RecordedPhase::Previewing)
+        (void)CODY::stop_recorded_voice(voice.view.generation);
+    else if (voice.view.phase == RecordedPhase::Recording || voice.view.phase == RecordedPhase::Introducing ||
+        voice.view.phase == RecordedPhase::Sending || voice.view.phase == RecordedPhase::Transcribing ||
+        voice.view.phase == RecordedPhase::Speaking)
+        CODY::cancel_recorded_voice(voice.view.generation);
+    voice.contact = RecordedAction::None;
+    voice.editing = false;
+    voice.entry_touch = {};
+    CODY::clear_text_entry(voice.entry);
+}
+
+void begin_recorded_ui(DeviceRuntime &ui, RecordedMode mode)
+{
+    auto &voice = ui.character.recorded_voice;
+    voice.local_error = CODY::begin_recorded_voice(mode);
+    capture_recorded_voice(voice);
+    if (voice.local_error == ESP_OK && mode == RecordedMode::Quick)
+        voice.quick_generation = voice.view.generation;
+    ui.character.stroke_started_us = 0;
+    recorded_ui_changed(voice);
+    invalidate();
+}
+
+void maybe_begin_quick_recording(DeviceRuntime &ui, CODY2D::Point point, int64_t now_us)
+{
+    auto &voice = ui.character.recorded_voice;
+    if (voice.quick_due_us == 0) return;
+    if (s_options_requested.load(std::memory_order_acquire) || s_home_requested.load(std::memory_order_acquire)) {
+        voice.quick_due_us = 0;
+        return;
+    }
+    const int dx = point.x - voice.quick_origin.x;
+    const int dy = point.y - voice.quick_origin.y;
+    if (ui.state.retired.layer != Layer::Mascot || !ui.state.retired.recorded_home_action ||
+        ui.state.asleep || !ui.state.pressed || !ui.state.retired.valid ||
+        ui.state.retired.display_revision != LUNASHELL_display_runtime_content_revision() ||
+        ui.model.motion.rendering_rotation_degrees != voice.quick_rotation || dx * dx + dy * dy > 17 * 17) {
+        voice.quick_due_us = 0;
+        return;
+    }
+    if (now_us < voice.quick_due_us) return;
+    voice.quick_due_us = 0;
+    begin_recorded_ui(ui, RecordedMode::Quick);
+}
+
+void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
+{
+    auto &voice = ui.character.recorded_voice;
+    const auto generation = voice.view.generation;
+    voice.local_error = ESP_OK;
+    switch (action) {
+    case RecordedAction::Back:
+        CODY::cancel_recorded_voice(generation);
+        voice.quick_generation = 0;
+        break;
+    case RecordedAction::Stop: voice.local_error = CODY::stop_recorded_voice(generation); break;
+    case RecordedAction::Listen: voice.local_error = CODY::play_recorded_voice(generation); break;
+    case RecordedAction::Transcribe: voice.local_error = CODY::transcribe_recorded_voice(generation); break;
+    case RecordedAction::Send: voice.local_error = CODY::send_recorded_voice(generation); break;
+    case RecordedAction::Edit: {
+        voice.append_note = !recorded_editable_text(voice.view.text);
+        const auto size = std::strlen(voice.view.text);
+        const auto available = static_cast<uint8_t>(voice.append_note
+            ? std::min<size_t>(sizeof(voice.view.text) - size - 2, CODY::kTextEntryCapacity) : CODY::kTextEntryCapacity);
+        voice.local_error = CODY::begin_text_entry(voice.entry, available);
+        if (voice.local_error == ESP_OK && !voice.append_note)
+            voice.local_error = CODY::set_text_entry_text(voice.entry, voice.view.text);
+        voice.editing = voice.local_error == ESP_OK;
+        voice.entry_problem = false;
+        voice.entry_touch = {};
+        break;
+    }
+    case RecordedAction::Previous:
+        if (voice.page > 0) voice.page_offset = voice.page_starts[--voice.page];
+        break;
+    case RecordedAction::Next:
+        if (voice.next_offset != 0 && voice.page + 1U < voice.page_starts.size()) {
+            voice.page_offset = voice.next_offset;
+            voice.page_starts[++voice.page] = voice.page_offset;
+        }
+        break;
+    default: return;
+    }
+    capture_recorded_voice(voice);
+    recorded_ui_changed(voice);
+    invalidate();
+}
+
+void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
+    const LUNASHELL_touch_point_t &sample, bool pressed_edge)
+{
+    auto &voice = ui.character.recorded_voice;
+    const auto &retired = ui.state.retired;
+    if (voice.quick_generation != 0 &&
+        (s_options_requested.load(std::memory_order_acquire) || s_home_requested.load(std::memory_order_acquire))) {
+        abandon_quick_recording(voice);
+        return;
+    }
+    if (voice.quick_generation != 0) {
+        const int dx = point.x - voice.quick_origin.x;
+        const int dy = point.y - voice.quick_origin.y;
+        if (ui.model.motion.rendering_rotation_degrees != voice.quick_rotation || dx * dx + dy * dy > 66 * 66) {
+            abandon_quick_recording(voice);
+            invalidate();
+        } else if (!sample.pressed) {
+            // At the cap the service has an unsent Draft. Require an explicit Send.
+            capture_recorded_voice(voice);
+            if (voice.view.generation == voice.quick_generation && voice.view.phase == RecordedPhase::Recording)
+                voice.local_error = CODY::stop_recorded_voice(voice.quick_generation);
+            voice.quick_generation = 0;
+            recorded_ui_changed(voice);
+            invalidate();
+        }
+        return;
+    }
+    if (retired.recorded_generation != voice.view.generation || retired.content_revision != voice.revision) {
+        voice.contact = RecordedAction::None;
+        voice.entry_touch = {};
+        return;
+    }
+    if (voice.editing) {
+        CODY::TextEntryResult result{};
+        bool consumed = false;
+        const auto error = CODY::handle_text_entry_touch(voice.entry_touch, voice.entry, point,
+            sample.pressed, pressed_edge, ui.model.motion.rendering_rotation_degrees, result, consumed);
+        if (error != ESP_OK || result == CODY::TextEntryResult::None) return;
+        if (result == CODY::TextEntryResult::Submit) {
+            if (voice.entry.length == 0) voice.entry_problem = true;
+            else {
+                char approved[CODY::kRecordedVoiceTextCapacity]{};
+                if (voice.append_note) {
+                    const size_t prefix = std::strlen(voice.view.text);
+                    std::memcpy(approved, voice.view.text, prefix);
+                    approved[prefix] = '\n';
+                    std::memcpy(approved + prefix + 1, voice.entry.text, voice.entry.length + 1);
+                } else {
+                    std::memcpy(approved, voice.entry.text, voice.entry.length + 1);
+                }
+                voice.local_error = CODY::edit_recorded_voice(voice.view.generation, approved);
+                result = CODY::TextEntryResult::Cancel;
+            }
+        }
+        if (result == CODY::TextEntryResult::Cancel) {
+            voice.editing = false;
+            CODY::clear_text_entry(voice.entry);
+            voice.entry_touch = {};
+        }
+        if (result == CODY::TextEntryResult::Changed) voice.entry_problem = false;
+        if (result != CODY::TextEntryResult::Full) {
+            capture_recorded_voice(voice);
+            recorded_ui_changed(voice);
+            invalidate();
+        }
+        return;
+    }
+
+    auto action = RecordedAction::None;
+    for (const auto &button : recorded_voice_buttons(voice))
+        if (button.label != nullptr && recorded_at(button.bounds, point)) { action = button.action; break; }
+    if (pressed_edge) {
+        voice.contact = action;
+        voice.contact_generation = retired.recorded_generation;
+        voice.contact_revision = retired.content_revision;
+    }
+    if (voice.contact != action || voice.contact_generation != retired.recorded_generation ||
+        voice.contact_revision != retired.content_revision) voice.contact = RecordedAction::None;
+    if (!sample.pressed) {
+        const auto selected = voice.contact;
+        voice.contact = RecordedAction::None;
+        if (selected != RecordedAction::None) activate_recorded_voice(ui, selected);
+    }
+}
+#endif
+
 // No parameters: read touch and dispatch it only to the retired visible route.
 // Exception: Returns a mandatory input acquisition or route error.
 // Pet delivery is optional for display operation; its failure remains in dashboard.pet.
@@ -3086,8 +3742,18 @@ esp_err_t sample_touch()
     auto &ui = *s_ui;
     LUNASHELL_touch_point_t sample{};
     const esp_err_t read = LUNASHELL_touch_read_point(&sample);
-    if (read == ESP_ERR_NOT_FOUND) return ESP_OK;
+    if (read == ESP_ERR_NOT_FOUND) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        maybe_begin_quick_recording(ui, ui.state.last_pressed_point, esp_timer_get_time());
+#endif
+        return ESP_OK;
+    }
     if (read == ESP_ERR_INVALID_RESPONSE || read == ESP_ERR_TIMEOUT) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        abandon_quick_recording(ui.character.recorded_voice);
+        ui.character.recorded_voice.contact = RecordedAction::None;
+        ui.character.recorded_voice.entry_touch = {};
+#endif
         CODY::cancel_onboarding_touch();
         ui.state.pressed = CODY::onboarding_muse_greeting_active() ||
             (kStandalonePet && ui.state.retired.valid && ui.state.retired.layer == Layer::Mascot);
@@ -3304,6 +3970,10 @@ esp_err_t sample_touch()
             const int dx = ui.state.home_swipe_last.x - ui.state.home_swipe_start.x;
             const int dy = ui.state.home_swipe_last.y - ui.state.home_swipe_start.y;
             if (ui.state.home_swipe_valid && dy >= 60 && dy * 2 > std::abs(dx) * 3) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+                if (ui.state.retired.layer == Layer::RecordedVoice)
+                    suspend_recorded_voice_ui(ui.character.recorded_voice);
+#endif
                 LUNASHELL_power_manager_note_activity();
                 queue_home();
             } else if (ui.state.home_swipe_valid && dx * dx + dy * dy <= 12 * 12 &&
@@ -3326,11 +3996,22 @@ esp_err_t sample_touch()
         ui.state.contact = Target::None;
         ui.state.qr_touch_active = false;
         ui.character.pixel_demo.touch_candidate = false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        // A release during our own Home-to-Listening redraw still belongs to the Quick hold.
+        if (ui.character.recorded_voice.quick_generation != 0 && !sample.pressed && !ui.state.asleep &&
+            (ui.state.retired.layer == Layer::Mascot || ui.state.retired.layer == Layer::RecordedVoice) &&
+            ui.model.motion.rendering_rotation_degrees == ui.character.recorded_voice.quick_rotation) {
+            recorded_voice_touch(ui, point, sample, pressed_edge);
+        } else {
+            abandon_quick_recording(ui.character.recorded_voice);
+        }
+#endif
         return ESP_OK;
     }
     if (pressed_edge) {
         LUNASHELL_power_manager_note_activity();
-        if (ui.state.retired.layer != Layer::Mascot && !CODY::onboarding_muse_greeting_active()) play_touch_cue(ui);
+        if (ui.state.retired.layer != Layer::Mascot && ui.state.retired.layer != Layer::RecordedVoice &&
+            !CODY::onboarding_muse_greeting_active()) play_touch_cue(ui);
     }
     if (ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible || ui.state.retired.layer == Layer::Screensaver) {
         const int64_t wake_us = esp_timer_get_time();
@@ -3378,9 +4059,35 @@ esp_err_t sample_touch()
         if (ui.state.retired.layer == Layer::AboutLink) return ESP_OK;
         // The scene owns the right-swipe and closes any pairing session before leaving.
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (ui.state.retired.layer == Layer::RecordedVoice || ui.character.recorded_voice.quick_generation != 0) {
+        recorded_voice_touch(ui, point, sample, pressed_edge);
+        return ESP_OK;
+    }
+#endif
     if (ui.state.retired.layer == Layer::Mascot) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        observe_home_caress(ui, point, sample, pressed_edge);
+        auto &voice = ui.character.recorded_voice;
+        const auto &retired = ui.state.retired;
+        const bool action = retired.recorded_home_action && retired.battery_sequence == 0 &&
+            !retired.battery_charging && recorded_at(kRecordHomeButton, point);
+        if (pressed_edge) {
+            voice.home_action_pressed = action;
+            if (retired.recorded_home_action && !action && retired.battery_sequence == 0 && !retired.battery_charging &&
+                CODY::pixel_demo_head_at(ui.character.pixel_demo, point)) {
+                voice.quick_origin = point;
+                voice.quick_rotation = ui.model.motion.rendering_rotation_degrees;
+                voice.quick_due_us = sample.sample_timestamp_us + kQuickTalkHoldUs;
+            }
+        }
+        if (voice.home_action_pressed) {
+            voice.home_action_pressed = sample.pressed && action;
+            if (!sample.pressed && action) begin_recorded_ui(ui, RecordedMode::Review);
+            return ESP_OK;
+        }
+        if (!sample.pressed) voice.quick_due_us = 0;
+        else maybe_begin_quick_recording(ui, point, sample.sample_timestamp_us);
+        if (voice.quick_generation == 0) observe_home_caress(ui, point, sample, pressed_edge);
 #else
         if (CODY::observe_pixel_demo_touch(ui.character.pixel_demo, point, sample.pressed, pressed_edge,
                 sample.sample_timestamp_us, ui.state.retired.display_revision)) {
@@ -3707,6 +4414,9 @@ esp_err_t update_navigation()
     if (can_open_options && !s_home_requested.load(std::memory_order_acquire) &&
         !s_surprise_requested.load(std::memory_order_acquire) &&
         s_boot_menu_requested.exchange(false, std::memory_order_acq_rel)) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        suspend_recorded_voice_ui(ui.character.recorded_voice);
+#endif
         if (ui.character.usage_alarm_active) close_usage_alarm(ui);
         if (ui.character.event_cody_active) close_event_cody(ui);
         ui.state.boot_menu_open = true;
@@ -3755,6 +4465,10 @@ esp_err_t update_navigation()
     if (can_open_options && !s_home_requested.load(std::memory_order_acquire) &&
         !s_surprise_requested.load(std::memory_order_acquire) &&
         s_options_requested.load(std::memory_order_acquire)) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (ui.state.retired.layer == Layer::RecordedVoice || ui.character.recorded_voice.quick_due_us != 0)
+            suspend_recorded_voice_ui(ui.character.recorded_voice);
+#endif
         const int64_t button_at_us = esp_timer_get_time();
         const bool in_options = ui.state.scene.valid && ui.state.scene.definition->id == CODY::SceneId::MakeItYours;
         const bool returning_to_options = in_options || ui.state.about_from_options ||
@@ -3960,6 +4674,17 @@ esp_err_t apply_command(Command command)
         ui.state.audio_refresh_retry_us = 0;
     }
     if (command == Command::Sleep || command == Command::Shutdown) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        auto &record = ui.character.recorded_voice;
+        abandon_quick_recording(record);
+        capture_recorded_voice(record);
+        if (record.view.phase != RecordedPhase::Idle)
+            CODY::cancel_recorded_voice(record.view.generation);
+        record.local_error = ESP_OK;
+        record.contact = RecordedAction::None;
+        record.editing = false;
+        CODY::clear_text_entry(record.entry);
+#endif
         if (ui.character.usage_alarm_active) close_usage_alarm(ui);
         if (ui.character.event_cody_active) close_event_cody(ui);
         if (ui.character.animation_active) CODY::reset_muse_animation(0);

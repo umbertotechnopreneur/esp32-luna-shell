@@ -28,6 +28,9 @@
 #include "LUNASHELL_task_affinity.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_voice_input.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "LUNASHELL_recorded_voice.hpp"
+#endif
 #include "LUNASHELL_pcm16_levels.hpp"
 #include "LUNASHELL_snapshot_internal.hpp"
 #include "LUNASHELL_voice_capture_guard.hpp"
@@ -61,6 +64,40 @@ std::mutex &voice_capture_guard()
     return guard;
 }
 }
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+namespace LUNASHELL::recorded_voice {
+namespace {
+Source s_source{};
+std::atomic_bool s_bound{false};
+std::mutex s_binding;
+
+void publish_unavailable()
+{
+    if (s_bound.load(std::memory_order_acquire)) s_source.unavailable();
+}
+
+void publish_samples(const int16_t *pcm, std::size_t frames)
+{
+    if (s_bound.load(std::memory_order_acquire)) s_source.samples(pcm, frames);
+}
+} // namespace
+
+void bind_source(Source source)
+{
+    if (!source.samples || !source.unavailable) return;
+    std::lock_guard<std::mutex> lock(s_binding);
+    if (s_bound.load(std::memory_order_relaxed)) return;
+    s_source = source;
+    s_bound.store(true, std::memory_order_release);
+}
+
+bool source_available()
+{
+    return s_bound.load(std::memory_order_acquire) && LUNASHELL_voice_afe_capture_active();
+}
+} // namespace LUNASHELL::recorded_voice
+#endif
 
 namespace {
 
@@ -535,6 +572,9 @@ void voice_fetch_task(void *arg)
 #endif
     while (s_running.load(std::memory_order_acquire)) {
         if (s_standby_requested.load(std::memory_order_acquire)) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            LUNASHELL::recorded_voice::publish_unavailable();
+#endif
             park_paused_worker(s_fetch_paused);
             continue;
         }
@@ -608,7 +648,20 @@ void voice_fetch_task(void *arg)
                 result->vad_state == VAD_SPEECH, ESP_OK);
         }
 #endif
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (s_standby_requested.load(std::memory_order_acquire) ||
+            !s_running.load(std::memory_order_acquire)) continue;
+        if (!result->data || result->data_size <= 0 || result->data_size % int(sizeof(int16_t)) != 0) {
+            LUNASHELL::recorded_voice::publish_unavailable();
+        } else {
+            LUNASHELL::recorded_voice::publish_samples(result->data,
+                static_cast<size_t>(result->data_size) / sizeof(int16_t));
+        }
+#endif
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    LUNASHELL::recorded_voice::publish_unavailable();
+#endif
     s_fetch_paused.store(false, std::memory_order_release);
     park_finished_worker();
 }
