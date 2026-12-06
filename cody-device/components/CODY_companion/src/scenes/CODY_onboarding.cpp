@@ -1335,7 +1335,11 @@ void execute_command(const Command &command, Result &result)
 #if CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
         result.error = start_audio_audition();
 #else
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        constexpr char text[] = "Hi, I'm Cody. I'm happy you're here.";
+#else
         constexpr char text[] = "Hello from Cody";
+#endif
         LUNASHELL::SpeechRequest request{};
         request.language = LUNASHELL::SpeechLanguage::English;
         request.text = text;
@@ -1908,10 +1912,16 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = s_birth_intro_scheduled ? "Next restart" : "Replay intro";
         break;
     case OnboardingAction::SynthOptions:
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        label = "Audio";
+#else
         label = "Read aloud";
+#endif
         break;
     case OnboardingAction::TestSynthVoice:
-#if CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        label = "Say hello";
+#elif CONFIG_LUNASHELL_CODY_AUDIO_AUDITION
         label = "Test sounds";
 #else
         label = "Test voice";
@@ -1921,7 +1931,11 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = "Codex stats";
         break;
     case OnboardingAction::AudioLevels:
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        label = "Audio levels";
+#else
         label = "Audio";
+#endif
         break;
     case OnboardingAction::QuickGuide:
         label = "Replay tutorial";
@@ -3357,6 +3371,9 @@ void notify_companion_transition(Route previous, Route destination,
 const char *options_title()
 {
     if (s_preference_error != ESP_OK) return "Save failed";
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_options_page == OptionsPage::SynthVoice) return "Audio";
+#endif
     if (s_options_page == OptionsPage::QuietEdit) return s_quiet_draft.editing_start ? "Start time" : "End time";
     if (s_options_page == OptionsPage::RestartConfirm && s_restart_error != ESP_OK) return "Restart failed";
     if (!kDeviceFirstSetup && s_options_page == OptionsPage::Menu) return "Options 1/2";
@@ -3558,9 +3575,33 @@ esp_err_t prepare_maintenance_content(SceneFrame &scene)
     return prepare_action(OnboardingAction::None, false);
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+enum class GreetingAudioPolicy : uint8_t { Ready, Quiet, TimeUnknown, SettingsUnknown, VolumeOff };
+GreetingAudioPolicy s_presented_greeting_audio = GreetingAudioPolicy::SettingsUnknown;
+
+// view: Current local clock policy and applied speaker volume from the snapshot owner.
+GreetingAudioPolicy greeting_audio_policy(const SettingsView &view)
+{
+    if (view.clock_error != ESP_OK) return GreetingAudioPolicy::SettingsUnknown;
+    switch (LUNASHELL::clock_cue_policy(view.clock)) {
+    case LUNASHELL::ClockCuePolicy::QuietHours: return GreetingAudioPolicy::Quiet;
+    case LUNASHELL::ClockCuePolicy::TimeUnavailable: return GreetingAudioPolicy::TimeUnknown;
+    case LUNASHELL::ClockCuePolicy::SettingsUnavailable: return GreetingAudioPolicy::SettingsUnknown;
+    case LUNASHELL::ClockCuePolicy::Allowed: break;
+    }
+    const auto volume = project_settings_preference(PreferenceId::PlaybackVolume, view);
+    if (!volume.available) return GreetingAudioPolicy::SettingsUnknown;
+    return volume.value == 0 ? GreetingAudioPolicy::VolumeOff : GreetingAudioPolicy::Ready;
+}
+#endif
+
 // observation: New bounded settings capture; compare with the values actually shown.
 bool options_presentation_changed(const SettingsView &observation)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_options_page == OptionsPage::SynthVoice && greeting_audio_policy(observation) != s_presented_greeting_audio)
+        return true;
+#endif
     if (s_options_page == OptionsPage::QuietHours || s_options_page == OptionsPage::QuietEdit)
         return !same_quiet_hours_presentation(s_presented_quiet, project_quiet_hours(observation));
     for (uint8_t index = 0; index < s_view.preference_count; ++index) {
@@ -3574,6 +3615,10 @@ bool options_presentation_changed(const SettingsView &observation)
 // page: Visible Options page, whose sources are captured once before preparation or refresh.
 SettingsDomains options_settings_domains(OptionsPage page)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (page == OptionsPage::SynthVoice)
+        return settings_domain(SettingsDomain::Clock) | settings_domain(SettingsDomain::Options);
+#endif
     if (page == OptionsPage::QuietHours || page == OptionsPage::QuietEdit) return settings_domain(SettingsDomain::Clock);
     if (page == OptionsPage::IdleOptions) return settings_domain(SettingsDomain::Idle) |
         settings_domain(SettingsDomain::Events) | settings_domain(SettingsDomain::Parallax);
@@ -3767,7 +3812,7 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     if (on_options_menu()) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         constexpr OnboardingAction actions[] = {
-            OnboardingAction::NetworkSetup, OnboardingAction::AudioLevels,
+            OnboardingAction::NetworkSetup, OnboardingAction::SynthOptions,
             OnboardingAction::ScheduleBirthIntro, OnboardingAction::OpenAbout
         };
         static_assert(std::size(actions) == kPreferencesPerPage);
@@ -3883,7 +3928,7 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     const auto sounds = voice_test_page ? project_settings_preference(PreferenceId::Sounds, observation)
                                        : PreferencePresentation{};
     const bool sounds_on = sounds.available && sounds.active;
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS && !CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (voice_test_page && sounds_on &&
         (s_speech_test_state == LUNASHELL::SpeechState::Failed ||
          s_speech_test_state == LUNASHELL::SpeechState::Unavailable)) {
@@ -3924,7 +3969,9 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         {PreferenceId::AutoTime, "Auto time", Icon::Clock, Theme::accent_warm},
     };
     static constexpr Row synth_rows[] = {
+#if !CONFIG_LUNA_SHELL_CODY_STANDALONE
         {PreferenceId::SynthEnabled, "Read aloud", Icon::Sound, Theme::accent_warm},
+#endif
         {PreferenceId::Sounds, ScreenText::kSoundsLabel, Icon::Sound, Theme::accent_warm},
     };
     static constexpr Row more_behavior_rows[] = {
@@ -3961,7 +4008,11 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         {PreferenceId::Sounds, ScreenText::kSoundsLabel, Icon::Sound, Theme::accent_warm},
     };
     static_assert(std::size(display_rows) + 1U <= kPreferencesPerPage);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    static_assert(std::size(synth_rows) + 3U <= kPreferencesPerPage);
+#else
     static_assert(std::size(synth_rows) + 1U <= kPreferencesPerPage);
+#endif
     static_assert(std::size(behavior_rows) + 1U <= kPreferencesPerPage);
     static_assert(std::size(more_behavior_rows) + 2U <= kPreferencesPerPage);
     static_assert(std::size(more_settings_rows) + 3U <= kPreferencesPerPage);
@@ -4210,7 +4261,39 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     if (voice_test_page) {
         const char *hint = !sounds.available ? ScreenText::kVoiceTestSoundsUnknown :
             !sounds_on ? ScreenText::kVoiceTestEnableSounds : nullptr;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        s_presented_greeting_audio = greeting_audio_policy(observation);
+        if (sounds_on) {
+            switch (s_presented_greeting_audio) {
+            case GreetingAudioPolicy::Quiet: hint = "Quiet hours are active"; break;
+            case GreetingAudioPolicy::TimeUnknown: hint = "Quiet hours need local time"; break;
+            case GreetingAudioPolicy::SettingsUnknown: hint = "Audio settings unavailable"; break;
+            case GreetingAudioPolicy::VolumeOff: hint = "Raise the speaker volume"; break;
+            case GreetingAudioPolicy::Ready: break;
+            }
+        }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+        bool can_test = hint == nullptr && !s_command_pending;
+        if (hint == nullptr) {
+            using State = LUNASHELL::SpeechState;
+            switch (s_speech_test_state) {
+            case State::Queued: case State::Preparing: case State::WaitingForStorage: case State::Synthesizing:
+                hint = "Preparing voice"; can_test = false; break;
+            case State::Playing: hint = "Cody is speaking"; can_test = false; break;
+            case State::Suppressed: hint = "Voice paused"; break;
+            case State::Failed: case State::Unavailable:
+                if (s_speech_test_error == ESP_ERR_NOT_FINISHED) hint = "Speaker busy. Try again.";
+                else if (s_speech_test_error == ESP_ERR_NO_MEM) hint = "Voice needs more memory";
+                else hint = "Voice unavailable. Try again.";
+                break;
+            default: break;
+            }
+        }
+#else
+        constexpr bool can_test = false;
+        if (sounds_on) hint = ScreenText::kVoiceTestUnavailable;
+#endif
+#elif CONFIG_LUNASHELL_BUILD_ENABLE_TTS
         const bool can_test = sounds_on && !s_command_pending && (s_speech_test_id == 0 ||
             s_speech_test_state == LUNASHELL::SpeechState::Completed ||
             s_speech_test_state == LUNASHELL::SpeechState::Cancelled ||
@@ -4220,6 +4303,10 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         if (sounds_on) hint = ScreenText::kVoiceTestUnavailable;
 #endif
         error = append_options_action(OnboardingAction::TestSynthVoice, can_test);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (error == ESP_OK) error = append_options_action(OnboardingAction::AudioLevels, !s_command_pending);
+        if (error == ESP_OK) error = append_options_action(OnboardingAction::QuietHours, !s_command_pending);
+#endif
         if (error == ESP_OK && hint != nullptr) {
             const auto y = static_cast<uint16_t>(kPreferenceTop + s_view.preference_count * kPreferenceStep + 10U);
             error = UI::prepare_text(Typography::secondary(), hint, {kPreferenceLeft, y, kPreferenceWidth, 24},
@@ -10606,6 +10693,10 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
             s_preference_error = ESP_OK;
             if (s_options_page == OptionsPage::GuideButtons && s_first_run_guide) return ESP_OK;
             auto parent = options_parent_page(s_options_page);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            if (s_options_page == OptionsPage::SynthVoice) parent = OptionsPage::Menu;
+            if (s_options_page == OptionsPage::QuietHours) parent = OptionsPage::SynthVoice;
+#endif
 #if !CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
             if (on_quick_guide() && parent == OptionsPage::GuideSofia) parent = OptionsPage::GuideTouch;
 #endif

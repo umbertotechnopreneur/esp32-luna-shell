@@ -6,6 +6,15 @@
 #include "LUNASHELL_device_snapshot.hpp"
 
 namespace CODY {
+// battery: Canonical aged source; valid percentages never substitute for a failed PMU read.
+bool current_battery_level(const LUNASHELL::BatterySnapshot &battery)
+{
+    return battery.health == LUNASHELL::DeviceHealth::Ready && battery.last_error == ESP_OK &&
+        battery.data_valid && !battery.data_stale && battery.last_success_at_us > 0 &&
+        battery.battery_present && battery.level_percent_valid &&
+        battery.level_percent >= 0 && battery.level_percent <= 100;
+}
+
 namespace {
 
 struct Threshold {
@@ -15,13 +24,12 @@ struct Threshold {
 
 constexpr Threshold kThresholds[]{
     {BatteryAlertKind::Level50, 50},
-    {BatteryAlertKind::Level20, 20},
+    {BatteryAlertKind::Level20, kLowBatteryPercent},
     {BatteryAlertKind::Level10, 10},
     {BatteryAlertKind::Level5, 5},
     {BatteryAlertKind::Empty, 0},
 };
 constexpr size_t kThresholdCount = sizeof(kThresholds) / sizeof(kThresholds[0]);
-constexpr uint8_t kRechargeHysteresis = 3;
 
 // model: Current display owner whose old pending warning must no longer be shown.
 // notice: Caller output cleared with the model's pending warning.
@@ -31,22 +39,13 @@ void suppress_notice(BatteryAlertModel &model, BatteryAlertNotice &notice)
     notice = {};
 }
 
-// battery: Canonical aged source; valid percentages never substitute for a failed PMU read.
-bool current_battery(const LUNASHELL::BatterySnapshot &battery)
-{
-    return battery.health == LUNASHELL::DeviceHealth::Ready && battery.last_error == ESP_OK &&
-        battery.data_valid && !battery.data_stale && battery.last_success_at_us > 0 &&
-        battery.battery_present && battery.level_percent_valid &&
-        battery.level_percent >= 0 && battery.level_percent <= 100;
-}
-
 // model: Source and delivery state, already confirmed current and on external power.
 void rearm_recharged_thresholds(BatteryAlertModel &model)
 {
     // A gauge rebound on battery cannot replay a warning. Charging must actually
     // recover beyond this threshold before a later discharge may announce it again.
     for (size_t index = 0; index < kThresholdCount; ++index) {
-        if (model.observed_level_percent >= kThresholds[index].percent + kRechargeHysteresis) {
+        if (model.observed_level_percent >= kThresholds[index].percent + kBatteryRechargeHysteresis) {
             model.acknowledged_mask &= static_cast<uint8_t>(~(1U << index));
         }
     }
@@ -63,7 +62,7 @@ esp_err_t update_battery_alert(BatteryAlertModel &model, const LUNASHELL::Batter
 {
     const bool previous_current = model.source_current;
     model.source_error = battery.last_error;
-    model.source_current = current_battery(battery);
+    model.source_current = current_battery_level(battery);
     if (!model.source_current) {
         suppress_notice(model, notice);
         return ESP_OK;

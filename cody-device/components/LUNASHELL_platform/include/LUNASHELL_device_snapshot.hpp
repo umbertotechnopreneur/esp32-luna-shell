@@ -200,6 +200,10 @@ struct PlaybackSnapshot : ComponentSnapshot {
 };
 
 struct AudioSnapshot {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // Original microphone block time of the last confirmed external onset; zero before the first.
+    int64_t last_external_sound_at_us = 0;
+#endif
     PlaybackSnapshot playback;
     ComponentSnapshot speaker;
     ComponentSnapshot microphone;

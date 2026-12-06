@@ -54,6 +54,26 @@ From Home, press **BOOT** to open preferences. Wi-Fi setup can be started there 
 
 The 1A Debug app built for the 1.75C is 6,343,392 bytes. Each 7,798,784-byte OTA slot has 1,455,392 bytes free (18.66%). The speech model image is 873,366 bytes in its own partition. The native simulator exercised the first meeting with Wi-Fi disconnected and existing Companion settings, followed by another boot with the same saved state. It reached Muse Home and local preferences on both runs. On the physical 1.75C, USB flashing preserved the settings partition. The board reported completion of the birth sequence and entry into the greeting at 20.8 seconds. A later snapshot during the greeting reported 62,011 bytes of free internal RAM (largest block 38,912) and 5,061,012 bytes of free PSRAM. The board had a synchronized network clock during this run.
 
+### Milestone 1B on the 1.75C
+
+The standalone Home owns Muse's care and rest while the pet is on screen. A stroke across the head or cheek is a caress. Tilt changes Muse's balance, and a distinct shake gives one hop. A sudden sound in a quiet room can startle Muse. Stroke again to reassure it. Low battery supplies the hunger signal; confirmed charging supplies the feeding signal. When the battery observation is unavailable, the device suspends that interpretation.
+
+On an idle Home, the initial daytime timings are 25 seconds to doze and 50 seconds to sleep. At night or during a confirmed quiet period they are 15 and 35 seconds. Both sequences fit within the default 60-second panel standby delay on battery. An unset clock uses the daytime nap timings. The change to morning alone does not wake Muse. The power service still owns the panel and standby. The first hunger threshold is 20%. It clears at 23% or when the power-management chip confirms a full charge. Transient emotions stay in memory.
+
+To hear the voice from flash, open **BOOT → Preferences → Audio → Say hello**. Cody says “Hi, I'm Cody. I'm happy you're here.” The installed voice is English. Sounds, output volume and quiet hours apply to playback through the shared mixer.
+
+```mermaid
+flowchart LR
+    Touch["Home touch on Muse"] -->|Care or wake| Pet["Local pet state"]
+    Sensors["DeviceSnapshotService"] -->|Motion, battery, clock| Pet
+    Mic["Microphone levels from the existing audio feed"] -->|Abrupt rise over room level| Sensors
+    Mixer["Shared speaker mixer"] -->|Playback inhibits startle| Sensors
+    Pet -->|Pose and manga symbol| Muse["Home on the round display"]
+    Audio["Audio: Say hello"] -->|Local English synthesis| Mixer
+```
+
+The source is implemented. Build, simulator and physical acceptance for 1B are pending. [Deferred checks](../../TODO.md#standalone-1b-on-the-175c)
+
 ## A day with Cody
 
 ### First meeting and appearance

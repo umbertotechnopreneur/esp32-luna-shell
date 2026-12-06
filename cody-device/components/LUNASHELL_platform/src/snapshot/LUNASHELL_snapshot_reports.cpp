@@ -327,6 +327,71 @@ esp_err_t DeviceSnapshotService::reportVoice(VoiceState state, esp_err_t error,
     return publication_error != ESP_OK ? publication_error : event_error;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// snapshot: Canonical audio, speech and capture observations under the snapshot lock.
+// sampled_at_us: Monotonic completion time of the current microphone block.
+// Exception: None. Inhibit even a short cue that finished between microphone blocks.
+static bool local_audio_overlaps(const DeviceSnapshot &snapshot, int64_t sampled_at_us)
+{
+    constexpr int64_t kEchoTailUs = 350000;
+    const auto &output = snapshot.audio.playback;
+    if (output.state == PlaybackState::Playing || (output.last_attempt_at_us > 0 &&
+        sampled_at_us - output.last_attempt_at_us <= kEchoTailUs)) return true;
+#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
+    const auto speech = snapshot.speech.state;
+    if (speech == SpeechState::Queued || speech == SpeechState::Preparing ||
+        speech == SpeechState::Synthesizing || speech == SpeechState::Playing) return true;
+#endif
+    return voice_input_phase_active(snapshot.voice.input.phase) || snapshot.voice.input.reply_playing;
+}
+
+// snapshot: Canonical owner; only the microphone feed calls this with the snapshot lock held.
+// audio: Levels of the original microphone block. Raw audio is never retained here.
+// sampled_at_us: Monotonic time the block was acquired.
+// error: Underlying capture error; a discontinuity starts a fresh room baseline.
+// Exception: None. Publish the onset only after a short window for the mixer's first write to arrive.
+static void observe_external_sound(DeviceSnapshot &snapshot, const AudioSnapshot &audio,
+                                   int64_t sampled_at_us, esp_err_t error)
+{
+    struct RoomLevel {
+        int64_t last_block_us = 0;
+        int64_t settling_since_us = 0;
+        int64_t candidate_us = 0;
+        uint32_t mean = 0;
+        bool armed = false;
+    };
+    static RoomLevel room;
+    constexpr int64_t kMaxBlockGapUs = 250000;
+    constexpr int64_t kRoomWarmupUs = 500000;
+    constexpr int64_t kConfirmUs = 80000;
+    if (sampled_at_us <= room.last_block_us) return;
+    if (error != ESP_OK || local_audio_overlaps(snapshot, sampled_at_us)) {
+        room = {};
+        room.last_block_us = sampled_at_us;
+        return;
+    }
+    const uint32_t level = audio.microphone_mean_level;
+    if (room.settling_since_us == 0 || sampled_at_us - room.last_block_us > kMaxBlockGapUs) {
+        room = {sampled_at_us, sampled_at_us, 0, level, false};
+        return;
+    }
+    room.last_block_us = sampled_at_us;
+    if (room.candidate_us && sampled_at_us - room.candidate_us >= kConfirmUs) {
+        snapshot.audio.last_external_sound_at_us = room.candidate_us;
+        room.candidate_us = 0;
+    }
+    // Compare before adapting: quiet rooms still require an audible peak, loud rooms a distinct rise.
+    if (room.armed && level > 3U * room.mean + 400U && audio.microphone_peak_level >= 3200U) {
+        room.candidate_us = sampled_at_us;
+        room.armed = false;
+    } else if (!room.candidate_us && sampled_at_us - room.settling_since_us >= kRoomWarmupUs &&
+               level <= 2U * room.mean + 120U) {
+        room.armed = true;
+    }
+    room.mean = (31U * room.mean + level + 16U) / 32U;
+}
+#endif
+
 // audio: Statistics computed from one successfully captured real microphone block.
 // sampled_at_us: Original capture completion timestamp.
 // error: Capture failure preserved independently of snapshot publication errors.
@@ -356,6 +421,9 @@ esp_err_t DeviceSnapshotService::reportVoiceMicrophones(const AudioSnapshot &aud
     }
     const esp_err_t publication_error = update_snapshot([&](DeviceSnapshot &snapshot) {
         AudioSnapshot &target = snapshot.audio;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        observe_external_sound(snapshot, audio, sampled_at_us, error);
+#endif
         if (error != ESP_OK) {
             mark_sample_failure(target.microphone, error, sampled_at_us);
             return;

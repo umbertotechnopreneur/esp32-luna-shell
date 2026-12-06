@@ -30,6 +30,7 @@
 #include "CODY_pixel_demo.hpp"
 #include "CODY_muse_presentation_audio.hpp"
 #include "CODY_pet_service.hpp"
+#include "CODY_standalone_pet.hpp"
 #include "CODY_screensaver.hpp"
 #include "CODY_status_overlay.hpp"
 #include "LUNASHELL_audio_controls.h"
@@ -223,6 +224,14 @@ struct RuntimeSettingsProjection {
 // persisted settings. Pet facts remain owned by the domain pet service.
 struct CharacterModel {
     CODY::DeviceEffectsModel effects{};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    CODY::StandalonePet pet{};
+    CODY2D::Point stroke_origin{};
+    int64_t stroke_started_us = 0;
+    int64_t stroke_sample_us = 0;
+    uint32_t stroke_revision = 0;
+    uint16_t stroke_rotation = 0;
+#endif
     CODY::ParallaxState parallax{};
     uint8_t applied_character_theme = UINT8_MAX;
     esp_err_t theme_error = ESP_ERR_NOT_FINISHED;
@@ -555,6 +564,9 @@ void invalidate()
 {
     s_ui->state.retired.valid = false;
     s_ui->state.contact = Target::None;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    s_ui->character.stroke_started_us = 0;
+#endif
     s_ui->state.counter_tapped_at_us = 0;
     s_ui->state.counter_pressed_at_us = 0;
     CODY::hide_pixel_demo(s_ui->character.pixel_demo);
@@ -1318,11 +1330,81 @@ esp_err_t prepare_failure_message(DeviceRuntime &ui, FrameView &frame, int64_t n
     return error == ESP_OK ? prepare_message_mascot(ui, frame, now_us) : error;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// pet: Single local expression and measured energy selected for the visible Home.
+// now_us: Monotonic frame time after acquisition.
+// Exception: None. All offsets stay within the existing Muse art controls.
+CODY::PixelDemoActing standalone_muse_acting(const CODY::StandalonePetView &pet, int64_t now_us)
+{
+    using Expression = CODY::StandalonePetExpression;
+    using Energy = CODY::StandalonePetEnergy;
+    CODY::PixelDemoActing art{};
+    const int64_t age = std::max<int64_t>(0, now_us - pet.expression_started_at_us) / 1000;
+    art.pose.pose_ms = static_cast<uint32_t>(std::min<int64_t>(age, UINT32_MAX));
+    switch (pet.expression) {
+    case Expression::Calm:
+    case Expression::WantsAffection:
+        if (pet.energy == Energy::Hungry) {
+            art.pose.symbol = CODY::MuseSymbol::Tension;
+            art.face.mouth = CODY::MuseMouthStyle::Thoughtful;
+            art.body.eye_openness = 0.72f;
+        } else if (pet.energy == Energy::Feeding) {
+            art.face.mouth = CODY::MuseMouthStyle::Grin;
+            art.body.right_hand_y = -2.0f;
+        } else if (pet.expression == Expression::WantsAffection) {
+            art.pose.symbol = CODY::MuseSymbol::Question;
+            art.body.gaze_y = -0.4f;
+        }
+        break;
+    case Expression::Content:
+        art.pose.symbol = CODY::MuseSymbol::Heart;
+        art.pose.emotion = CODY::MuseEmotion::Joy;
+        art.face.left_eye = art.face.right_eye = CODY::MuseEyeStyle::Happy;
+        art.body.body_x = 1.2f;
+        break;
+    case Expression::Startled:
+        art.pose.pose = CODY::PixelAvatarPose::Error;
+        art.pose.symbol = CODY::MuseSymbol::Sweat;
+        art.pose.emotion = CODY::MuseEmotion::Fear;
+        art.body.left_hand_y = art.body.right_hand_y = -4.0f;
+        break;
+    case Expression::Playful: {
+        const float t = std::min(1.0f, art.pose.pose_ms / 560.0f);
+        art.body.body_y = -24.0f * t * (1.0f - t);
+        art.body.left_hand_y = art.body.right_hand_y = art.body.body_y * 0.6f;
+        art.face.mouth = CODY::MuseMouthStyle::Grin;
+        art.pose.symbol = CODY::MuseSymbol::Exclamation;
+        break;
+    }
+    case Expression::Dozing:
+    case Expression::Sleeping:
+        art.resting = true;
+        art.dim = pet.night && pet.expression == Expression::Sleeping;
+        art.body.motion = 0.35f;
+        art.body.breathing_speed = 0.8f;
+        art.body.eye_openness = 0.35f;
+        art.pose.symbol = CODY::MuseSymbol::Sleep;
+        if (pet.expression == Expression::Sleeping) {
+            art.pose.pose = CODY::PixelAvatarPose::Sleep;
+            art.pose.pose_ms = 1020; // Hold the eyes-closed frame before the power-off fade.
+            art.face.left_eye = art.face.right_eye = CODY::MuseEyeStyle::Closed;
+        }
+        break;
+    case Expression::Waking:
+        art.pose.pose = CODY::PixelAvatarPose::Waking;
+        break;
+    }
+    return art;
+}
+#endif
+
 // frame: Receives one visible surface and its native content.
 // now_us: Monotonic time for the reset and recording views.
 // motion_error: Result of the canonical motion/audio read in this update, if any.
+// shaken: True only for the newly admitted shake on this tick.
 // Exception: Returns original native preparation failures.
-esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motion_error = ESP_ERR_NOT_FINISHED)
+esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motion_error = ESP_ERR_NOT_FINISHED,
+    [[maybe_unused]] bool shaken = false)
 {
     auto &ui = *s_ui;
     if (ui.state.surprise_page != 0) {
@@ -1393,7 +1475,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         }
     }
     const bool connection_lost = ui.state.mascot_home && CODY::onboarding_connection_lost_active();
-    const bool saver_eligible = !connection_lost &&
+    const bool saver_eligible = !kStandalonePet && !connection_lost &&
         CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active() &&
         (ui.settings.counter_mode_enabled
         ? (ui.state.mascot_home || CODY::onboarding_dashboard_active())
@@ -1585,10 +1667,11 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         ui.character.pixel_demo.override_background = false;
         ui.character.pixel_demo.suppress_particles = false;
         ui.character.pixel_demo.fixed_touch_bounds = true;
-        const CODY::LogicalRect viewport{
-            static_cast<uint16_t>(static_cast<int>(kMuseViewport.x) + ui.character.parallax.x),
-            static_cast<uint16_t>(static_cast<int>(kMuseViewport.y) + ui.character.parallax.y),
-            kMuseViewport.width, kMuseViewport.height};
+        auto viewport = kMuseViewport;
+        if constexpr (!kStandalonePet) {
+            viewport.x = static_cast<uint16_t>(static_cast<int>(viewport.x) + ui.character.parallax.x);
+            viewport.y = static_cast<uint16_t>(static_cast<int>(viewport.y) + ui.character.parallax.y);
+        }
         const auto viewport_error = CODY::set_pixel_demo_viewport(ui.character.pixel_demo, viewport);
         if (viewport_error != ESP_OK) return viewport_error;
         ui.character.muse_frame_due_us = now_us + kMuseFramePeriodUs;
@@ -1610,9 +1693,22 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         }
 #endif
         CODY::observe_pixel_demo_motion(ui.character.pixel_demo, motion, esp_timer_get_time());
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        const bool receiving = ui.state.retired.valid && ui.state.retired.layer == Layer::Mascot && motion_error == ESP_OK;
+        auto &pet = ui.character.pet;
+        const auto &data = ui.model.dashboard;
+        const auto result = pet.advance(now_us, true, data.hardware_error == ESP_OK ? &data.hardware : nullptr,
+            receiving && shaken ? ui.model.motion.imu.gesture_sampled_at_us : 0,
+            receiving ? ui.model.motion.audio.last_external_sound_at_us : 0);
+        if (result != ESP_OK) return result;
+        const auto art = standalone_muse_acting(pet.view(), now_us);
+        if (art.resting) ui.character.muse_frame_due_us = now_us + 160000;
+        return CODY::prepare_pixel_demo(ui.character.pixel_demo, ui.state.awake_us, frame.presentation.content,
+            CODY::PixelDemoActivity::Idle, &art);
+#else
         auto activity = CODY::PixelDemoActivity::Idle;
         auto &turn = ui.model.dashboard.context;
-        if (!kStandalonePet && DeviceSnapshotService::instance().readCodexTechnicalObservation(turn) == ESP_OK &&
+        if (DeviceSnapshotService::instance().readCodexTechnicalObservation(turn) == ESP_OK &&
             CODY::current_turn_has_data(turn, now_us) && LUNASHELL::codex_presence::is_open(turn.link.app_presence, now_us)) {
             switch (turn.link.activity.state) {
             case LUNASHELL::CodexActivityState::Working: activity = CODY::PixelDemoActivity::Thinking; break;
@@ -1622,6 +1718,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             }
         }
         return CODY::prepare_pixel_demo(ui.character.pixel_demo, ui.state.awake_us, frame.presentation.content, activity);
+#endif
     }
     if (!connection_lost && CODY::onboarding_dashboard_active()) {
         auto &model = ui.model;
@@ -2392,6 +2489,13 @@ esp_err_t render(const FrameView &frame, bool force = false,
             ui.state.muse_greeting_visible_since_us = -1;
         }
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (frame.layer != Layer::Mascot) {
+        ui.character.stroke_started_us = 0;
+        const auto pet_error = ui.character.pet.advance(retired_at_us, false, nullptr, 0, 0);
+        if (pet_error != ESP_OK) ESP_LOGW(kTag, "Pet pause rejected (%s)", esp_err_to_name(pet_error));
+    }
+#endif
     old = {frame.layer, screen, frame_revision, view.content.revision, power_notice.sequence,
         chrome.connection_revision, allowance, battery_percent, opacity, frame.connection_activity_phase,
         frame.statistics_unavailable, frame.back, frame.next, true};
@@ -2883,6 +2987,52 @@ void play_activity_cue(DeviceRuntime &ui)
     CODY::play_device_activity_cue(ui.character.effects, voice);
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// ui: Sole display owner holding the current pet and the retired portrait geometry.
+// point: Last physical coordinate measured while this finger was down.
+// sample: Acquired contact with its original timestamp; a release has no new position.
+// pressed_edge: True only for a new contact on the already-visible Home.
+// Exception: Failed care events are logged and never stop the display worker.
+void observe_home_caress(DeviceRuntime &ui, CODY2D::Point point, const LUNASHELL_touch_point_t &sample, bool pressed_edge)
+{
+    auto &character = ui.character;
+    const auto &frame = ui.state.retired;
+    if (!sample.pressed || frame.battery_sequence != 0 || frame.battery_charging ||
+        target_at(point) != Target::None || !CODY::pixel_demo_head_at(character.pixel_demo, point)) {
+        character.stroke_started_us = 0;
+        return;
+    }
+    const auto at_us = sample.sample_timestamp_us;
+    if (pressed_edge) {
+        character.pet.touch(at_us);
+        character.stroke_started_us = at_us;
+        character.stroke_sample_us = at_us;
+        character.stroke_origin = point;
+        character.stroke_revision = frame.display_revision;
+        character.stroke_rotation = ui.model.motion.rendering_rotation_degrees;
+        return;
+    }
+    if (character.stroke_started_us <= 0 || at_us == character.stroke_sample_us) return;
+    const auto elapsed = at_us - character.stroke_started_us;
+    if (at_us < character.stroke_sample_us || at_us - character.stroke_sample_us > 250000 ||
+        elapsed > 1500000 || frame.display_revision != character.stroke_revision ||
+        ui.model.motion.rendering_rotation_degrees != character.stroke_rotation) {
+        character.stroke_started_us = 0;
+        return;
+    }
+    character.stroke_sample_us = at_us;
+    const int dx = point.x - character.stroke_origin.x;
+    const int dy = point.y - character.stroke_origin.y;
+    // Four native art cells distinguish a stroke from tap jitter at any viewport scale.
+    const int distance = 4 * character.pixel_demo.retired_viewport.width / CODY::kPixelAvatarGridSize;
+    if (elapsed >= 80000 && dx * dx + dy * dy >= distance * distance) {
+        character.stroke_started_us = 0;
+        const auto result = character.pet.caress(at_us);
+        if (result != ESP_OK) ESP_LOGW(kTag, "Pet stroke rejected (%s)", esp_err_to_name(result));
+    }
+}
+#endif
+
 // No parameters: read touch and dispatch it only to the retired visible route.
 // Exception: Returns a mandatory input acquisition or route error.
 // Pet delivery is optional for display operation; its failure remains in dashboard.pet.
@@ -2894,7 +3044,8 @@ esp_err_t sample_touch()
     if (read == ESP_ERR_NOT_FOUND) return ESP_OK;
     if (read == ESP_ERR_INVALID_RESPONSE || read == ESP_ERR_TIMEOUT) {
         CODY::cancel_onboarding_touch();
-        ui.state.pressed = CODY::onboarding_muse_greeting_active();
+        ui.state.pressed = CODY::onboarding_muse_greeting_active() ||
+            (kStandalonePet && ui.state.retired.valid && ui.state.retired.layer == Layer::Mascot);
         ui.state.home_swipe_active = false;
         ui.state.qr_touch_active = false;
         invalidate();
@@ -3179,6 +3330,9 @@ esp_err_t sample_touch()
         // The scene owns the right-swipe and closes any pairing session before leaving.
     }
     if (ui.state.retired.layer == Layer::Mascot) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        observe_home_caress(ui, point, sample, pressed_edge);
+#else
         if (CODY::observe_pixel_demo_touch(ui.character.pixel_demo, point, sample.pressed, pressed_edge,
                 sample.sample_timestamp_us, ui.state.retired.display_revision)) {
             const auto pet_error = CODY::record_pet_tap(sample.sample_timestamp_us, ui.model.dashboard.pet);
@@ -3189,6 +3343,7 @@ esp_err_t sample_touch()
             }
             CODY::start_pixel_demo_reaction(ui.character.pixel_demo);
         }
+#endif
         return ESP_OK;
     }
     if (ui.state.retired.layer == Layer::Scene) {
@@ -3735,6 +3890,9 @@ esp_err_t apply_command(Command command)
     CODY::dismiss_screensaver(ui.state.screensaver, now_us);
     CODY::suspend_companion_shake(ui.state.shake, now_us);
     if (command == Command::Ready || command == Command::Wake) ui.state.navigation.interact(now_us);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (command == Command::Wake) ui.character.pet.wake(now_us);
+#endif
     FrameView frame{};
     if (command == Command::Ready) {
         CODY::SettingsModel settings{};
@@ -4191,7 +4349,7 @@ esp_err_t update_and_draw(int64_t now_us)
     }
 #endif
     FrameView frame{};
-    error = prepare_current_view(frame, frame_now_us, navigation.motion_error);
+    error = prepare_current_view(frame, frame_now_us, navigation.motion_error, navigation.shaken);
     if (error == ESP_OK) error = render(frame);
     if (error == ESP_OK) admit_event_cody(ui, frame_now_us);
     if (error == ESP_OK && ui.character.usage_alarm_active && !ui.character.usage_alarm_presented && ui.state.retired.valid &&

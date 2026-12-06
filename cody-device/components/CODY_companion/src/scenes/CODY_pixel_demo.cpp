@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "esp_log.h"
+#include "muse_pixel.h"
 
 namespace CODY {
 namespace {
@@ -137,12 +138,29 @@ esp_err_t set_pixel_demo_viewport(PixelDemoView &view, LogicalRect viewport)
     return ESP_OK;
 }
 
+// view: Last successfully retired indexed frame, including its actual viewport.
+// point: Acquired logical touch coordinate.
+// Exception: None. Hidden artwork, particles and empty cells are outside the target.
+bool pixel_demo_head_at(const PixelDemoView &view, CODY2D::Point point)
+{
+    const auto &area = view.retired_viewport;
+    if (!view.visible || !view.retired_valid || !area.contains(point.x, point.y)) return false;
+    const int x = (point.x - area.x) * kPixelAvatarGridSize / area.width;
+    const int y = (point.y - area.y) * kPixelAvatarGridSize / area.height;
+    const auto ink = view.frames[1U - view.write_buffer].cells[y * kPixelAvatarGridSize + x];
+    // The upper coat shares its inks with the feet. Face and cheek inks move with Muse.
+    return (y <= 33 && ink >= MUSE_PX_FUR_DARK && ink <= MUSE_PX_RIM) ||
+        (ink >= MUSE_PX_FACE_DARK && ink <= MUSE_PX_MOUTH);
+}
+
 // view: Display-owned state and two borrowed indexed frames.
 // active_us: Existing awake clock, excluding standby.
 // content: Mascot-only scene callback and its centered draw bounds.
 // activity: Current Home work pose admitted by the display owner, or standalone showcase.
+// acting: Optional local pet expression; its timing and state come from the display owner.
 // Exception: Rejects a negative or reversed clock.
-esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content, PixelDemoActivity activity)
+esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content, PixelDemoActivity activity,
+    const PixelDemoActing *acting)
 {
     if (active_us < 0 || (view.visible && active_us < view.observed_active_us)) {
         ESP_LOGE(kTag, "Mascot clock rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_ARG));
@@ -156,13 +174,13 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
     view.observed_active_us = active_us;
     view.visible = true;
 
-    auto pose = view.showcase.sample(view.elapsed_us / 1000U);
+    auto pose = acting ? acting->pose : view.showcase.sample(view.elapsed_us / 1000U);
     if (view.manual) {
         uint32_t pose_ms = static_cast<uint32_t>(std::min<uint64_t>(view.manual_elapsed_us / 1000U, UINT32_MAX));
         if (view.manual_pose == PixelAvatarPose::Sleep) pose_ms = std::min(pose_ms, uint32_t{1020});
         const auto emotion = activity == PixelDemoActivity::ConnectionLost ? MuseEmotion::Sadness : MuseEmotion::None;
         pose = {view.manual_pose, pose_ms, view.manual_working, view.manual_symbol, emotion};
-    } else if (activity != PixelDemoActivity::Showcase && view.elapsed_us >= kPixelDemoWakingUs) {
+    } else if (!acting && activity != PixelDemoActivity::Showcase && view.elapsed_us >= kPixelDemoWakingUs) {
         const auto pose_ms = static_cast<uint32_t>(view.elapsed_us / 1000U);
         if (activity == PixelDemoActivity::Thinking || activity == PixelDemoActivity::Typing) {
             pose = {PixelAvatarPose::Thinking, pose_ms, activity == PixelDemoActivity::Typing, MuseSymbol::None};
@@ -183,9 +201,21 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
     }
     auto style = view.visual_style;
     if (view.suppress_particles) style.particles.count = 0;
-    apply_pixel_demo_motion(style, view.motion);
-    const bool showing_tap = !view.manual && view.tap_expression_active;
-    view.prepared_surprise = view.motion.surprised && !showing_tap && !view.reaction_active && !view.manual &&
+    if (acting) {
+        style.face = acting->face;
+        style.pose = acting->body;
+        if (acting->resting) style.particles.count = 0;
+    }
+    if (!acting || !acting->resting) {
+        apply_pixel_demo_motion(style, view.motion);
+        if (acting) {
+            // On a tilt the uphill mitten lifts as the body leans against gravity.
+            style.pose.left_hand_y = std::clamp(style.pose.left_hand_y - std::max(0.0f, style.pose.body_x), -8.0f, 8.0f);
+            style.pose.right_hand_y = std::clamp(style.pose.right_hand_y + std::min(0.0f, style.pose.body_x), -8.0f, 8.0f);
+        }
+    }
+    const bool showing_tap = !acting && !view.manual && view.tap_expression_active;
+    view.prepared_surprise = !acting && view.motion.surprised && !showing_tap && !view.reaction_active && !view.manual &&
         pose.pose != PixelAvatarPose::Waking && pose.pose != PixelAvatarPose::Sleep &&
         (style.face.left_eye == MuseEyeStyle::Automatic || style.face.right_eye == MuseEyeStyle::Automatic ||
          style.face.mouth == MuseMouthStyle::Automatic);
@@ -206,7 +236,7 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
 
     // The incidental thoughtful mouth belongs to plain idle.
     const uint64_t since_interaction = view.elapsed_us - view.last_interaction_us;
-    const bool neutral_idle = !view.manual && pose.emotion == MuseEmotion::None &&
+    const bool neutral_idle = !acting && !view.manual && pose.emotion == MuseEmotion::None &&
         pose.pose == PixelAvatarPose::Idle && !pose.working && pose.symbol == MuseSymbol::None;
     if (neutral_idle && since_interaction >= kIdleVariationUs &&
         since_interaction % kIdleVariationUs < kExpressionUs &&
@@ -227,6 +257,12 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
             reaction_ms, 0.0f, pose.working, style);
     }
 
+    if (acting && acting->dim) {
+        // Halve each native RGB565 channel while retaining contrast in the pixel grid.
+        auto &frame = view.frames[view.write_buffer];
+        for (auto &color : frame.palette) color = (color >> 1) & 0x7befU;
+        for (auto &color : frame.dim_palette) color = (color >> 1) & 0x7befU;
+    }
     if (view.override_background) {
         view.frames[view.write_buffer].palette[0] = view.background_color;
         view.frames[view.write_buffer].dim_palette[0] = view.background_color;

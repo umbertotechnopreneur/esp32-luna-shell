@@ -18,6 +18,13 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - Verify first boot after a Companion installation, retry on a failed meeting write, ordinary restart and explicit replay. Check the speaker with Sounds on and the silent path with Sounds off.
 - Measure free internal RAM, largest internal block and available PSRAM after the first Home frame on the board. Keep runtime measurements separate from the executable and linker section sizes.
 
+## Standalone 1B on the 1.75C
+
+- Try the offline Home on battery. Stroke the head/cheek, tilt in each orientation, shake once and hold still. Check that a stroke calms a startled Muse and that each gesture earns only one reaction.
+- Compare an abrupt nearby sound with steady room noise, a local effect and the spoken greeting. Adjust sensitivity and echo timing using the actual microphones and speaker.
+- With and without a valid local clock, observe daytime rest, night rest, panel standby and a deliberate wake. Compare low charge, confirmed charging, recovered charge and an unavailable battery reading.
+- With Wi-Fi off, use the local greeting. Exercise Sounds off, quiet hours, an occupied mixer and cancellation before judging the physical voice and character timing.
+
 ## Current owner queue
 
 0. Complete the device-code simulator and native screen atlas under

@@ -233,15 +233,16 @@ def digest(path):
 
 # device_runtime: Whether the full native simulator uses its hardware-facing sources.
 # audio_sources: Playback and optional PC voice files selected for this device profile.
+# ui_sources: Native display and pet sources admitted by this profile.
 # Raises OSError for unreadable inputs or ValueError for escaped sources or unpinned managed QR bytes.
-def source_provenance(device_runtime=False, audio_sources=()):
+def source_provenance(device_runtime=False, audio_sources=(), ui_sources=DEVICE_UI_SOURCES):
     paths = {ROOT / source for source in (*SOURCES, MUSE_SOURCE)}
     paths.add(ROOT / "cody-device/simulator/native/CODY_host_settings.cpp")
     if device_runtime:
         paths.update(ROOT / source for source in QR_INPUT_HASHES)
         paths.update(ROOT / source for source in audio_sources)
         paths.update((ROOT / "cody-device/components/LUNASHELL_platform/src/audio").glob("*.hpp"))
-        paths.update(ROOT / source for source in DEVICE_UI_SOURCES)
+        paths.update(ROOT / source for source in ui_sources)
         paths.update(ROOT / path for path in (
             "cody-device/simulator/native/CODY_host_device_bootstrap.hpp",
             "cody-device/simulator/native/CODY_host_audio_codec.hpp",
@@ -361,7 +362,10 @@ def main(argv=None):
     audio_sources = ()
     if args.device_runtime:
         audio_sources = DEVICE_AUDIO_SOURCES if args.standalone else DEVICE_AUDIO_SOURCES + PC_VOICE_SOURCES
-    inputs = source_provenance(args.device_runtime, audio_sources)
+    ui_sources = DEVICE_UI_SOURCES if args.device_runtime else ()
+    if args.standalone:
+        ui_sources += ("cody-device/components/CODY_companion/src/model/CODY_standalone_pet.cpp",)
+    inputs = source_provenance(args.device_runtime, audio_sources, ui_sources)
     output.mkdir(parents=True, exist_ok=True)
     muse_object = output / "muse_pixel.obj"
     qr_object = output / "qrcodegen.obj"
@@ -407,7 +411,7 @@ def main(argv=None):
         sources += (TTS_OWNER, output / "speech/tts_assets.cpp")
         objects += speech_objects
     template_command = compile_command(compiler, includes, (*sources, *audio_sources,
-                                              *(DEVICE_UI_SOURCES if args.device_runtime else ()),
+                                              *ui_sources,
                                               *objects), library, definitions, cxx_standard=20)
     if args.device_runtime and sys.platform == "win32":
         template_command[1:1] = ["-include", str(ROOT / "cody-device/simulator/native/platform/cody_host_posix_time.h")]
@@ -459,7 +463,7 @@ def main(argv=None):
         for compile_speech in speech_commands:
             run_stage(staged_command(compile_speech), staging, f"speech-{Path(compile_speech[-1]).stem}")
     run_stage(staged_command(command), staging, "compile")
-    if source_provenance(args.device_runtime, audio_sources) != inputs:
+    if source_provenance(args.device_runtime, audio_sources, ui_sources) != inputs:
         raise ValueError("Native runtime inputs changed during compilation; previous build retained")
     publish_runtime_build(staging / library.name, library, manifest_path, inputs, commands)
     print(f"Cody C++ graphics driver compiled: {library}")

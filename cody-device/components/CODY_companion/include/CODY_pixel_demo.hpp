@@ -110,13 +110,28 @@ esp_err_t set_pixel_demo_viewport(PixelDemoView &view, LogicalRect viewport);
 
 enum class PixelDemoActivity : uint8_t { Showcase, Idle, Thinking, Typing, ConnectionLost };
 
+// Standalone Home supplies one expression selected by its local pet state.
+struct PixelDemoActing {
+    MuseShowcasePose pose{PixelAvatarPose::Idle, 0, false, MuseSymbol::None};
+    MusePoseStyle body{};
+    MuseFaceStyle face{};
+    bool resting = false;
+    bool dim = false;
+};
+
+// view: Last successfully retired indexed frame.
+// point: Acquired logical touch coordinate.
+// Returns true for the visible upper coat or face inside Muse's portrait.
+bool pixel_demo_head_at(const PixelDemoView &view, CODY2D::Point point);
+
 // view: Display-owned state and two indexed frames.
 // active_us: Existing awake clock, excluding standby.
 // content: Mascot-only scene callback and its centered draw bounds.
 // activity: Owner-admitted Home animation or the independent showcase for other callers.
+// acting: Optional locally directed pose for the standalone Home.
 // Exception: Rejects a negative or reversed clock.
 esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content,
-    PixelDemoActivity activity = PixelDemoActivity::Showcase);
+    PixelDemoActivity activity = PixelDemoActivity::Showcase, const PixelDemoActing *acting = nullptr);
 
 // view: Fully retired mascot frame whose grid becomes the damage baseline.
 void retire_pixel_demo(PixelDemoView &view);

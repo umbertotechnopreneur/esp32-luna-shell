@@ -8,6 +8,12 @@ namespace LUNASHELL { struct BatterySnapshot; }
 
 namespace CODY {
 
+inline constexpr uint8_t kLowBatteryPercent = 20;
+inline constexpr uint8_t kBatteryRechargeHysteresis = 3;
+
+// battery: Canonical PMU projection including presence, battery gauge health and sample freshness.
+bool current_battery_level(const LUNASHELL::BatterySnapshot &battery);
+
 enum class BatteryAlertKind : uint8_t { None, Level50, Level20, Level10, Level5, Empty };
 
 // A notice describes an observed level, never a predicted shutdown time or cutoff.
