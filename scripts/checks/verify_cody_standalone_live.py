@@ -1,4 +1,4 @@
-"""Drive two interruption journeys against the native Cody Standalone simulator."""
+"""Drive interruption and reconnection journeys against the native Cody Standalone simulator."""
 from ctypes import c_bool, c_int, c_int16, c_size_t, c_uint32, POINTER
 from pathlib import Path
 import os
@@ -110,10 +110,21 @@ class Scenario:
             raise AssertionError(f"Duplicate or stale interruption: {state}")
         return state
 
-    def end(self, expected_opened, rejected):
-        self.tap(171, 390)
+    def end(self, expected_opened, rejected, *, reconnect_during_press=False):
+        x, y = 171, 390
+        if reconnect_during_press:
+            self.device.touch(True, x, y)
+            time.sleep(.12)
+            self.invoke("ready", (c_uint32,), (expected_opened,), None)
+            self.wait("replacement ready while End is held",
+                      lambda s: s["ready"] == expected_opened and s["phase"] == LIVE)
+            self.capture("03-ready-with-end-held", LIVE)
+            self.device.touch(False, x, y)
+        else:
+            self.tap(x, y)
         self.wait("return to Home and worker retired",
-                  lambda s: s["phase"] == IDLE and s["workers"] == 0 and s["late_rejected"] == rejected)
+                  lambda s: s["phase"] == IDLE and s["workers"] == 0 and s["late_rejected"] == rejected,
+                  timeout=4)
         self.invoke("ready", (c_uint32,), (expected_opened,), None)
         time.sleep(.6)
         state = self.state()
@@ -126,7 +137,7 @@ def run_worker(directory, case):
     directory.mkdir(parents=True, exist_ok=True)
     test = Scenario(directory)
     test.start()
-    test.cut(1, touch=case == "end")
+    test.cut(1, touch=case != "twice")
     if case == "twice":
         test.release_socket(2)
         test.assert_correction(1)
@@ -136,11 +147,15 @@ def run_worker(directory, case):
         test.assert_correction(2)
         test.capture("05-speaking", LIVE, speaking=True)
         test.end(3, 3)
-    else:
-        test.end(2, 2)
+    elif case in ("end", "end-at-ready"):
+        ready_before_release = case == "end-at-ready"
+        test.end(2, 2, reconnect_during_press=ready_before_release)
         state = test.state()
-        if state["ready"] != 1 or state["canceled"] != 1 or state["correction_1"]:
-            raise AssertionError(f"End allowed the replacement to start: {state}")
+        expected_ready = 2 if ready_before_release else 1
+        if state["ready"] != expected_ready or state["canceled"] != 1 or state["correction_1"]:
+            raise AssertionError(f"Unexpected replacement activity after End: {state}")
+    else:
+        raise ValueError(f"Unknown Standalone Live scenario: {case}")
     print(f"{case}: synthetic Live scenario passed.")
 
 
@@ -185,7 +200,7 @@ def main():
     directory = OUTPUT / uuid4().hex
     directory.mkdir(parents=True)
     failures = []
-    for case in ("twice", "end"):
+    for case in ("twice", "end", "end-at-ready"):
         output = directory / case
         output.mkdir()
         log = output / "native.log"

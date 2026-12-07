@@ -151,7 +151,7 @@ enum class Target : uint8_t {
 using RecordedMode = CODY::RecordedVoiceMode;
 using RecordedPhase = CODY::RecordedVoicePhase;
 
-enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next, Interrupt };
+enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next, Interrupt, EndLive };
 
 struct RecordedVoiceButton {
     RecordedAction action = RecordedAction::None;
@@ -190,6 +190,7 @@ struct RecordedVoiceUi {
     bool announcing = false;
     uint32_t contact_revision = 0;
     uint32_t contact_generation = 0;
+    uint16_t contact_rotation = 0;
     uint32_t quick_generation = 0;
     CODY2D::Point quick_origin{};
     uint16_t quick_rotation = 0;
@@ -1414,6 +1415,12 @@ constexpr auto kRecordHomeHint = CODY2D::Rect{112, 405, 242, 22};
 constexpr auto kRecordVoiceBounds = CODY::DamageRect{65, 54, 401, 422};
 constexpr int64_t kQuickTalkHoldUs = 400000;
 
+// phase: Current recorded-voice phase. Both Live phases expose the same End target.
+bool recorded_voice_live(RecordedPhase phase)
+{
+    return phase == RecordedPhase::LiveConnecting || phase == RecordedPhase::Live;
+}
+
 bool recorded_voice_text(RecordedPhase phase)
 {
     return phase == RecordedPhase::Transcript || phase == RecordedPhase::Answer;
@@ -1435,6 +1442,8 @@ void recorded_ui_changed(RecordedVoiceUi &ui)
     if (++ui.revision == 0) ++ui.revision;
 }
 
+// ui: Display-owned observation and any contact admitted against its last retired frame.
+// Exception: None. A Live End contact is retained only within the same foreground call.
 void capture_recorded_voice(RecordedVoiceUi &ui)
 {
     CODY::read_recorded_voice(ui.view);
@@ -1447,7 +1456,9 @@ void capture_recorded_voice(RecordedVoiceUi &ui)
         ((ui.observed_phase == RecordedPhase::Transcript && ui.view.phase == RecordedPhase::Previewing) ||
          (ui.observed_phase == RecordedPhase::Previewing && ui.view.phase == RecordedPhase::Transcript));
     const auto seconds = static_cast<uint16_t>(ui.view.elapsed_ms / 1000U);
-    if (new_view) ui.contact = RecordedAction::None;
+    const bool keep_live_end = !new_generation && ui.contact == RecordedAction::EndLive &&
+        recorded_voice_live(ui.view.phase);
+    if (new_view && !keep_live_end) ui.contact = RecordedAction::None;
     if ((new_view && !preview_transition) || ui.text_hash != hash) {
         ui.wrapped_offset = UINT16_MAX;
         ui.page = 0;
@@ -1534,6 +1545,8 @@ void wrap_recorded_preview(RecordedVoiceUi &ui)
 
 using RecordedButtons = std::array<RecordedVoiceButton, 6>;
 
+// ui: Current phase and page state for visible voice actions.
+// Exception: None. End keeps the same bounds while Live connects or resumes.
 RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
 {
     constexpr CODY2D::Rect left{101, 369, 129, 50};
@@ -1568,7 +1581,7 @@ RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
     }
     case RecordedPhase::LiveConnecting:
     case RecordedPhase::Live:
-        return {{{RecordedAction::Back, "End", left},
+        return {{{RecordedAction::EndLive, "End", left},
             ui.view.phase == RecordedPhase::Live && ui.view.announcing ?
                 RecordedVoiceButton{RecordedAction::Interrupt, "Interrupt", right} : RecordedVoiceButton{}}};
     case RecordedPhase::Introducing:
@@ -1742,7 +1755,8 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
         using Tone = CODY::UI::ButtonTone;
         auto tone = Tone::Primary;
         switch (button.action) {
-        case RecordedAction::Back: tone = Tone::Secondary; break;
+        case RecordedAction::Back:
+        case RecordedAction::EndLive: tone = Tone::Secondary; break;
         case RecordedAction::Send: tone = Tone::Positive; break;
         case RecordedAction::Interrupt:
         case RecordedAction::Stop: tone = Tone::Attention; break;
@@ -3683,6 +3697,9 @@ void maybe_begin_quick_recording(DeviceRuntime &ui, CODY2D::Point point, int64_t
     begin_recorded_ui(ui, RecordedMode::Quick);
 }
 
+// ui: Display owner of the current foreground voice generation.
+// action: Control admitted from the retired frame.
+// Exception: Preserves errors from recorded voice services in the current view.
 void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
 {
     auto &voice = ui.character.recorded_voice;
@@ -3690,6 +3707,7 @@ void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
     voice.local_error = ESP_OK;
     switch (action) {
     case RecordedAction::Back:
+    case RecordedAction::EndLive:
         CODY::cancel_recorded_voice(generation);
         voice.quick_generation = 0;
         break;
@@ -3730,6 +3748,11 @@ void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
     invalidate();
 }
 
+// ui: Display owner of the retired screen and the active contact.
+// point: Logical location last measured while pressed.
+// sample: Current physical contact state.
+// pressed_edge: Starts a new contact only against a retired content revision.
+// Exception: None. End can cross a Live content update within the same generation.
 void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
     const LUNASHELL_touch_point_t &sample, bool pressed_edge)
 {
@@ -3757,7 +3780,10 @@ void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
         }
         return;
     }
-    if (retired.recorded_generation != voice.view.generation || retired.content_revision != voice.revision) {
+    const bool held_live_end = !pressed_edge && voice.contact == RecordedAction::EndLive &&
+        recorded_voice_live(voice.view.phase);
+    if (retired.recorded_generation != voice.view.generation ||
+        (!held_live_end && retired.content_revision != voice.revision)) {
         voice.contact = RecordedAction::None;
         voice.entry_touch = {};
         return;
@@ -3805,9 +3831,11 @@ void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
         voice.contact = action;
         voice.contact_generation = retired.recorded_generation;
         voice.contact_revision = retired.content_revision;
+        voice.contact_rotation = ui.model.motion.rendering_rotation_degrees;
     }
     if (voice.contact != action || voice.contact_generation != retired.recorded_generation ||
-        voice.contact_revision != retired.content_revision) voice.contact = RecordedAction::None;
+        voice.contact_rotation != ui.model.motion.rendering_rotation_degrees ||
+        (!held_live_end && voice.contact_revision != retired.content_revision)) voice.contact = RecordedAction::None;
     if (!sample.pressed) {
         const auto selected = voice.contact;
         voice.contact = RecordedAction::None;
@@ -4086,6 +4114,7 @@ esp_err_t sample_touch()
             recorded_voice_touch(ui, point, sample, pressed_edge);
         } else {
             abandon_quick_recording(ui.character.recorded_voice);
+            ui.character.recorded_voice.contact = RecordedAction::None;
         }
 #endif
         return ESP_OK;
