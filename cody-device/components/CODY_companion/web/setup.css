@@ -15,24 +15,24 @@
 }
 * { box-sizing: border-box }
 html { scroll-padding-top: 1.5rem }
-body { margin: 0; font: 1rem/1.5 var(--body); color: var(--ink); background: var(--paper) }
+body { margin: 0; font: 1rem/1.5 var(--body); color: var(--ink); background: radial-gradient(ellipse at top, #efefe2, transparent 40rem), var(--paper) }
 a { color: var(--violet); text-underline-offset: .22em }
 button, input, output { font: inherit }
 a:focus-visible, button:focus-visible, input:focus-visible, .choices input:focus-visible + span {
   outline: 3px solid var(--focus); outline-offset: 3px
 }
 [hidden] { display: none !important }
-.shell { max-width: 70rem; padding: 0 clamp(1rem, 4vw, 3.5rem); margin: auto }
+.shell { width: min(100%, 40rem); padding: 0 clamp(1rem, 5vw, 2.25rem); margin: 0 auto }
 .mast, footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
-.mast { min-height: 4.75rem; border-bottom: 1px solid var(--line) }
+.mast { min-height: 3.9rem; border-bottom: 1px solid var(--line) }
 .wordmark { display: inline-flex; align-items: center; gap: .55rem; text-decoration: none; color: var(--ink); font: 800 1.5rem/1 var(--display); letter-spacing: -.065em }
 .mark { width: 1.55rem; height: 1.55rem; border: .13rem solid var(--ink); background: var(--mint); border-radius: 44%; position: relative; transform: rotate(-7deg) }
 .mark::before { content: ""; position: absolute; left: .31rem; top: .48rem; width: .19rem; height: .3rem; border-radius: 35%; background: var(--ink); box-shadow: .48rem 0 var(--ink) }
 .local { display: inline-flex; align-items: center; gap: .45rem; color: var(--green); font-size: .82rem; font-weight: 650 }
 .local i { width: .53rem; aspect-ratio: 1; background: #367c62; border-radius: 50% }
-.layout { display: grid; grid-template-columns: minmax(13rem, .73fr) minmax(18rem, 1.3fr); gap: clamp(2rem,7vw,6.5rem); padding: clamp(2rem,6vw,5rem) 0 }
-.intro { align-self: start; position: sticky; top: 2rem }
-.portrait { width: min(100%,15rem); margin: 0 0 1.5rem }
+.layout, .login { padding: clamp(1.5rem, 5vw, 2.8rem) 0 2.5rem }
+.intro { margin-bottom: clamp(1.6rem, 6vw, 2.6rem); text-align: center }
+.portrait { width: clamp(6rem, 25vw, 8rem); margin: 0 auto 1rem }
 .lens {
   position: relative; isolation: isolate; display: grid; place-items: center; overflow: hidden;
   width: 100%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 35% 31%,#fff9de 0%,#ecebd8 42%,#c6ddd0 90%);
@@ -45,8 +45,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, .choices input:focus
 h1, h2, legend { font-family: var(--display); margin: 0; line-height: 1.1 }
 h1 { font-weight: 750; font-size: clamp(2.4rem,5.5vw,4.2rem); letter-spacing: -.065em }
 h1 span { color: var(--violet) }
-.intro p { max-width: 29ch; color: var(--hint); margin: .85rem 0 1.4rem }
-.sections { display: flex; flex-wrap: wrap; gap: .5rem }
+.intro p { max-width: 36ch; color: var(--hint); margin: .75rem auto 1.1rem }
+.sections { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem }
 .sections a, .response a { border: 1px solid #c6c3d7; border-radius: 2rem; padding: .55rem .85rem; background: var(--white); font-weight: 650; text-decoration: none; font-size: .88rem }
 .sections a:hover, .response a:hover { background: var(--violet-soft) }
 .controls { min-width: 0 }
@@ -81,10 +81,10 @@ footer { border-top: 1px solid var(--line); padding: 1.5rem 0 2rem; font-size: .
 footer b { color: #8475aa }footer nav { display: flex; flex-wrap: wrap; gap: .6rem 1.1rem }footer a { color: inherit }
 .response { text-align: center; padding: 3.5rem 0; margin: auto; max-width: 38rem }
 .response .lens { width: 7.5rem; margin: 0 auto 1.2rem }.response p { margin: 1rem auto 1.5rem; max-width: 36ch; color: var(--hint) }
-@media(max-width:44rem) {
-  .mast { min-height: 3.7rem }.layout { display: block; padding-top: 1.5rem }.intro { position: static; display: flow-root; margin-bottom: 1.65rem }
-  .portrait { float: right; width: clamp(5.2rem,24vw,8rem); margin: 0 0 .5rem .75rem }
-  .intro p { margin: .6rem 0 .8rem }footer { align-items: start; flex-direction: column }
+footer { align-items: start; flex-direction: column }
+@media (min-width: 36rem) {
+  .mast { min-height: 4.4rem }
+  .value-row { flex-wrap: nowrap }
 }
 @media(prefers-reduced-motion:no-preference) {
   html { scroll-behavior: smooth }button, .sections a { transition: background-color .15s }
@@ -92,11 +92,13 @@ footer b { color: #8475aa }footer nav { display: flex; flex-wrap: wrap; gap: .6r
   @keyframes shimmer { to { opacity: .4; transform: scale(.78) } }
 }
 
-.login { max-width: 29rem; margin: auto; padding: 2.6rem 0 3.5rem }
-.login .lens { width: 9.5rem; margin-bottom: 1.3rem }
+.login { max-width: 29rem; margin: 0 auto; text-align: center }
+.login .lens { width: clamp(6.5rem, 25vw, 8.5rem); margin: 0 auto 1rem }
 .login h1 { font-size: clamp(2.3rem, 6vw, 3.45rem) }
 .login > p, .login details p { color: var(--hint) }
-.login form { margin: 1.6rem 0; padding: 1.3rem; background: var(--mint); border: 1px solid #bbd4c5; border-radius: 1rem }
-.login input { letter-spacing: .16em }
-.login details { font-size: .89rem }
+.login > p { max-width: 31ch; margin: .75rem auto 0 }
+.login form { margin: 1.35rem 0 1rem; padding: clamp(1rem, 4vw, 1.45rem); background: var(--mint); border: 1px solid #bbd4c5; border-radius: 1rem; text-align: left }
+.login input { text-align: center; font: 650 1.35rem/1.5 ui-monospace, monospace; letter-spacing: .48em; padding-inline-start: 1.2em }
+.login .primary { width: 100%; min-height: 3rem; margin-top: .8rem }
+.login details { font-size: .89rem; text-align: left; border-bottom: 1px solid var(--line); padding: .6rem .1rem .9rem }
 .login summary { cursor: pointer; color: var(--violet); font-weight: 650 }

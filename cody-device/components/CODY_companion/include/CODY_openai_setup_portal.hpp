@@ -5,6 +5,7 @@
 #include "esp_err.h"
 
 namespace CODY {
+inline constexpr unsigned kOpenAISetupPasswordLength = 6;
 enum class OpenAISetupPortalState : uint8_t { Closed, Listening, AwaitingConfirmation, Saved, Expired, Failed };
 
 struct OpenAISetupPortalSnapshot {
@@ -14,7 +15,7 @@ struct OpenAISetupPortalSnapshot {
     esp_err_t error = ESP_OK;
     char ip[16]{};
     char url[48]{};
-    char password[13]{};
+    char password[kOpenAISetupPasswordLength + 1]{};
     char fingerprint[65]{};
 };
 

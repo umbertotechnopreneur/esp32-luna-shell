@@ -8,6 +8,8 @@
 #include <string_view>
 
 #include "CODY_openai_credential.hpp"
+#include "CODY_openai_setup_portal.hpp"
+#include "esp_random.h"
 #include "CODY_settings.hpp"
 #include "CODY_settings_view.hpp"
 
@@ -87,7 +89,23 @@ template<size_t Count>
 esp_err_t render(httpd_req_t *request, std::string_view page, const Token (&tokens)[Count])
 {
     if (page.empty() || page.size() > kMaximumTemplate) return ESP_ERR_INVALID_SIZE;
-    auto error = httpd_resp_set_type(request, "text/html; charset=utf-8");
+    // The browser can render the page without opening a second TLS connection for the CSS.
+    uint8_t random[16];
+    esp_fill_random(random, sizeof(random));
+    constexpr char hex[] = "0123456789abcdef";
+    char nonce[sizeof(random) * 2 + 1]{};
+    for (size_t i = 0; i < sizeof(random); ++i) {
+        nonce[2 * i] = hex[random[i] >> 4];
+        nonce[2 * i + 1] = hex[random[i] & 15];
+    }
+    char policy[256];
+    std::snprintf(policy, sizeof(policy),
+        "default-src 'none'; img-src 'self' data:; script-src 'self'; connect-src 'self'; "
+        "style-src 'nonce-%s'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", nonce);
+    const Token style_nonce{"style_nonce", nonce};
+    const Token styles{"styles", asset(cody_css_start, cody_css_end)};
+    auto error = httpd_resp_set_hdr(request, "Content-Security-Policy", policy);
+    if (error == ESP_OK) error = httpd_resp_set_type(request, "text/html; charset=utf-8");
     while (error == ESP_OK && !page.empty()) {
         const auto open = page.find("{{");
         if (open == std::string_view::npos) {
@@ -101,7 +119,9 @@ esp_err_t render(httpd_req_t *request, std::string_view page, const Token (&toke
         if (close == std::string_view::npos) return ESP_ERR_INVALID_RESPONSE;
         const auto name = page.substr(0, close);
         const Token *replacement = nullptr;
-        for (const auto &token : tokens) {
+        if (name == style_nonce.name) replacement = &style_nonce;
+        else if (name == styles.name) replacement = &styles;
+        else for (const auto &token : tokens) {
             if (token.name == name) { replacement = &token; break; }
         }
         if (!replacement) return ESP_ERR_INVALID_RESPONSE;
@@ -123,7 +143,10 @@ esp_err_t send_asset(httpd_req_t *request, const char *mime, std::string_view by
 // request: Serve the public password form directly from flash before reading any personal settings.
 esp_err_t send_login(httpd_req_t *request)
 {
-    return send_asset(request, "text/html; charset=utf-8", asset(cody_login_start, cody_login_end));
+    char length[4];
+    std::snprintf(length, sizeof(length), "%u", kOpenAISetupPasswordLength);
+    const Token tokens[] = {{"password_length", length}};
+    return render(request, asset(cody_login_start, cody_login_end), tokens);
 }
 
 // request: Authenticated writes are handled separately. This page only projects confirmed values.

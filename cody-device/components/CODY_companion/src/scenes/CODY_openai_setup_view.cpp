@@ -73,7 +73,7 @@ struct PreparedPage {
     uint8_t button_count = 0;
     char url[48]{};
     char ip_line[20]{};
-    char password[13]{};
+    char password[kOpenAISetupPasswordLength + 1]{};
     char fingerprint_rows[4][20]{};
     char timer[24]{};
 };

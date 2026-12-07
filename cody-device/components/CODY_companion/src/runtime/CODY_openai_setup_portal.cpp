@@ -162,7 +162,7 @@ esp_err_t headers(httpd_req_t *req)
     constexpr Header fields[]{
         {"Cache-Control", "no-store, max-age=0"}, {"Referrer-Policy", "same-origin"},
         {"X-Content-Type-Options", "nosniff"}, {"X-Frame-Options", "DENY"}, {"Connection", "close"},
-        {"Content-Security-Policy", "default-src 'none'; img-src 'self' data:; script-src 'self'; connect-src 'self'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"},
+
     };
     for (const auto &field : fields) {
         const auto error = httpd_resp_set_hdr(req, field.name, field.value);
@@ -570,7 +570,7 @@ esp_err_t start_openai_setup_portal()
             std::memcpy(s_view.fingerprint, identity->fingerprint, sizeof(s_view.fingerprint));
             constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
             static_assert(sizeof(alphabet) == 33);
-            uint8_t random[12];
+            uint8_t random[kOpenAISetupPasswordLength];
             esp_fill_random(random, sizeof(random));
             for (size_t i = 0; i < sizeof(random); ++i) s_view.password[i] = alphabet[random[i] & 31];
             wipe(random, sizeof(random));
