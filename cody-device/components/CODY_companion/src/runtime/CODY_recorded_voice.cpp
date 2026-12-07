@@ -189,7 +189,9 @@ esp_err_t play(void *context, const int16_t *frames, size_t count)
     auto &op = *static_cast<Operation *>(context);
     if (cancelled(&op)) return ESP_ERR_INVALID_STATE;
     if (op.muted) return ESP_OK;
-    if (!op.reserved) {
+    int64_t deadline = esp_timer_get_time() + 5000000;
+    while (!op.reserved) {
+        if (cancelled(&op)) return ESP_ERR_INVALID_STATE;
         if (speaker_muted()) {
             op.muted = true;
             return ESP_OK;
@@ -199,11 +201,16 @@ esp_err_t play(void *context, const int16_t *frames, size_t count)
             op.muted = true;
             return ESP_OK;
         }
-        if (error != ESP_OK) return error;
-        op.reserved = true;
-        if (cancelled(&op)) return ESP_ERR_INVALID_STATE;
+        if (error == ESP_OK) {
+            op.reserved = true;
+            deadline = esp_timer_get_time() + 5000000;
+            break;
+        }
+        if (error != ESP_ERR_NOT_FINISHED) return error;
+        if (esp_timer_get_time() >= deadline) return ESP_ERR_TIMEOUT;
+        // A stopped preview may still own the codec tail. Wait on the mixer, never resend the request.
+        vTaskDelay(kPoll);
     }
-    int64_t deadline = esp_timer_get_time() + 5000000;
     while (count) {
         if (cancelled(&op)) return ESP_ERR_INVALID_STATE;
         const auto block = std::min(count, output::kBlockFrames);

@@ -34,6 +34,10 @@ LUNASHELL::recorded_voice::Source s_source{};
 std::atomic_bool s_enabled{false};
 std::atomic_uint32_t s_opened{}, s_allowed{}, s_ready{}, s_interrupted{}, s_canceled{}, s_late_rejected{}, s_live_workers{};
 std::array<std::atomic_uint32_t, kSockets> s_markers{};
+std::atomic_bool s_review_reply_ready{false};
+std::atomic_uint32_t s_transcriptions{}, s_audio_turns{}, s_text_turns{}, s_review_frames{}, s_review_checksum{};
+constexpr char kTestTranscript[] = "Ciao, Sof\xC3\xAC.";
+constexpr char kTestAnswer[] = "The recording arrived. Here's my spoken reply.";
 
 struct WorkerGuard {
     WorkerGuard() { ++s_live_workers; }
@@ -69,10 +73,69 @@ extern "C" esp_err_t cody_host_seed_previous_companion();
 bool CODY::openai_credential_is_persistent() { return false; }
 
 namespace CODY::RecordedVoiceClient {
-esp_err_t transcribe(const int16_t *, size_t, char *, size_t, const Callbacks &) { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t reply(const int16_t *, size_t, const char *, const char *, char *, size_t, const Callbacks &)
+// audio: Test-only recording submitted by the real coordinator.
+// frames: Exact number of source samples received by the simulated provider.
+// Exception: None. Publishes a receipt without retaining the submitted audio.
+static void observe_review_pcm(const int16_t *audio, size_t frames)
 {
-    return ESP_ERR_NOT_SUPPORTED;
+    uint32_t checksum = 2166136261U;
+    for (size_t i = 0; i < frames; ++i)
+        checksum = (checksum ^ static_cast<uint16_t>(audio[i])) * 16777619U;
+    s_review_checksum = checksum;
+    s_review_frames = static_cast<uint32_t>(frames);
+}
+
+// audio and frames: Test PCM submitted for transcription.
+// text and capacity: Bounded UTF-8 transcript output.
+// io: Production cancellation boundary, without a network call.
+// Exception: Rejects an empty, oversize or already canceled request.
+esp_err_t transcribe(const int16_t *audio, size_t frames, char *text, size_t capacity, const Callbacks &io)
+{
+    if (!s_enabled.load()) return ESP_ERR_NOT_SUPPORTED;
+    if (!audio || !frames || !text || capacity < sizeof(kTestTranscript)) return ESP_ERR_INVALID_ARG;
+    if (io.cancelled(io.context)) return ESP_ERR_INVALID_STATE;
+    observe_review_pcm(audio, frames);
+    ++s_transcriptions;
+    std::memcpy(text, kTestTranscript, sizeof(kTestTranscript));
+    return ESP_OK;
+}
+
+// audio and frames: Reviewed recording, when submitted as audio.
+// text: UTF-8 test transcript, when submitted as text.
+// nickname: Receives the device profile name, unused by this fixture.
+// response and capacity: Bounded test reply transcript, returned after sending the PCM.
+// io: Actual coordinator's cancellation and playback callbacks.
+// Exception: Preserves cancellation and mixer errors; never opens a real network connection.
+esp_err_t reply(const int16_t *audio, size_t frames, const char *text, const char *,
+    char *response, size_t capacity, const Callbacks &io)
+{
+    if (!s_enabled.load()) return ESP_ERR_NOT_SUPPORTED;
+    if (!response || capacity < sizeof(kTestAnswer)) return ESP_ERR_INVALID_ARG;
+    if (io.cancelled(io.context)) return ESP_ERR_INVALID_STATE;
+    if (audio && frames && !text) {
+        observe_review_pcm(audio, frames);
+        ++s_audio_turns;
+    } else if (!audio && !frames && text && std::strcmp(text, kTestTranscript) == 0) {
+        ++s_text_turns;
+    } else {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (!s_review_reply_ready.load()) {
+        if (io.cancelled(io.context)) return ESP_ERR_INVALID_STATE;
+        if (std::chrono::steady_clock::now() >= deadline) return ESP_ERR_TIMEOUT;
+        std::this_thread::sleep_for(5ms);
+    }
+    for (unsigned block = 0; block < 65; ++block) {
+        if (io.cancelled(io.context)) return ESP_ERR_INVALID_STATE;
+        const auto bytes = tone(1, block);
+        int16_t pcm[kBlock];
+        std::memcpy(pcm, bytes.data(), sizeof(pcm));
+        const auto error = io.play(io.context, pcm, kBlock);
+        if (error != ESP_OK) return error;
+    }
+    std::memcpy(response, kTestAnswer, sizeof(kTestAnswer));
+    return ESP_OK;
 }
 
 esp_err_t live(const char *, LiveHistory &, bool resumed, int64_t deadline, const LiveCallbacks &io)
@@ -141,17 +204,54 @@ LIVE_HOST_API esp_err_t cody_host_standalone_live_seed()
     return CODY::save_standalone_profile(profile);
 }
 
-LIVE_HOST_API esp_err_t cody_host_standalone_live_enable()
+// connected: Synthetic Wi-Fi availability, independent of local microphone and playback owners.
+// Exception: Preserves the snapshot writer's status.
+LIVE_HOST_API esp_err_t cody_host_standalone_review_wifi(bool connected)
 {
     LUNASHELL::WifiSnapshot wifi{};
     wifi.health = LUNASHELL::DeviceHealth::Ready;
-    wifi.data_valid = wifi.connection_state_valid = wifi.started = wifi.connected = wifi.ip_acquired = true;
+    wifi.data_valid = wifi.connection_state_valid = wifi.started = true;
+    wifi.connected = wifi.ip_acquired = connected;
     wifi.last_error = ESP_OK;
     wifi.last_attempt_at_us = wifi.last_success_at_us = esp_timer_get_time();
-    std::strcpy(wifi.ip_address, "192.0.2.31");
-    const auto result = LUNASHELL::DeviceSnapshotService::instance().reportWifi(wifi);
+    if (connected) std::strcpy(wifi.ip_address, "192.0.2.31");
+    return LUNASHELL::DeviceSnapshotService::instance().reportWifi(wifi);
+}
+
+LIVE_HOST_API esp_err_t cody_host_standalone_live_enable()
+{
+    const auto result = cody_host_standalone_review_wifi(true);
     if (result == ESP_OK) s_enabled = true;
     return result;
+}
+
+// ready: Lets the simulated provider speak after the test observes the Sending scene.
+LIVE_HOST_API void cody_host_standalone_review_reply_ready(bool ready) { s_review_reply_ready = ready; }
+
+// out and capacity: Fixed-size counters for the native scene, mixer and simulated provider.
+// text and text_capacity: The current test-only transcript, always NUL terminated on success.
+// Exception: Rejects insufficient storage without a partial receipt.
+LIVE_HOST_API esp_err_t cody_host_standalone_review_state(uint32_t *out, size_t capacity,
+    char *text, size_t text_capacity)
+{
+    CODY::RecordedVoiceView view{};
+    CODY::read_recorded_voice(view);
+    if (!out || capacity != 12 || !text || text_capacity < sizeof(view.text)) return ESP_ERR_INVALID_ARG;
+    const auto playback = LUNASHELL::voice_reply::status();
+    out[0] = static_cast<uint32_t>(view.phase);
+    out[1] = view.announcing || playback.playing;
+    out[2] = view.error;
+    out[3] = view.elapsed_ms;
+    out[4] = view.generation;
+    out[5] = s_transcriptions.load();
+    out[6] = s_audio_turns.load();
+    out[7] = s_text_turns.load();
+    out[8] = s_review_frames.load();
+    out[9] = s_review_checksum.load();
+    out[10] = playback.active;
+    out[11] = playback.retired_frames;
+    std::memcpy(text, view.text, sizeof(view.text));
+    return ESP_OK;
 }
 
 LIVE_HOST_API void cody_host_standalone_live_ready(unsigned socket) { s_allowed = socket; }

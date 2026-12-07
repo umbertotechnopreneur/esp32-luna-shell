@@ -151,7 +151,7 @@ enum class Target : uint8_t {
 using RecordedMode = CODY::RecordedVoiceMode;
 using RecordedPhase = CODY::RecordedVoicePhase;
 
-enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next, Interrupt, EndLive };
+enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next, Interrupt, EndLive, CancelReply };
 
 struct RecordedVoiceButton {
     RecordedAction action = RecordedAction::None;
@@ -1421,6 +1421,16 @@ bool recorded_voice_live(RecordedPhase phase)
     return phase == RecordedPhase::LiveConnecting || phase == RecordedPhase::Live;
 }
 
+// action: Already admitted stop action whose bounds persist through a content update.
+// phase: Current phase of that same voice operation.
+// Exception: None.
+bool recorded_stop_persists(RecordedAction action, RecordedPhase phase)
+{
+    if (action == RecordedAction::EndLive) return recorded_voice_live(phase);
+    return action == RecordedAction::CancelReply &&
+        (phase == RecordedPhase::Sending || phase == RecordedPhase::Speaking);
+}
+
 bool recorded_voice_text(RecordedPhase phase)
 {
     return phase == RecordedPhase::Transcript || phase == RecordedPhase::Answer;
@@ -1443,7 +1453,7 @@ void recorded_ui_changed(RecordedVoiceUi &ui)
 }
 
 // ui: Display-owned observation and any contact admitted against its last retired frame.
-// Exception: None. A Live End contact is retained only within the same foreground call.
+// Exception: None. A stable stop contact is retained only within the same foreground operation.
 void capture_recorded_voice(RecordedVoiceUi &ui)
 {
     CODY::read_recorded_voice(ui.view);
@@ -1456,9 +1466,8 @@ void capture_recorded_voice(RecordedVoiceUi &ui)
         ((ui.observed_phase == RecordedPhase::Transcript && ui.view.phase == RecordedPhase::Previewing) ||
          (ui.observed_phase == RecordedPhase::Previewing && ui.view.phase == RecordedPhase::Transcript));
     const auto seconds = static_cast<uint16_t>(ui.view.elapsed_ms / 1000U);
-    const bool keep_live_end = !new_generation && ui.contact == RecordedAction::EndLive &&
-        recorded_voice_live(ui.view.phase);
-    if (new_view && !keep_live_end) ui.contact = RecordedAction::None;
+    const bool keep_stop = !new_generation && recorded_stop_persists(ui.contact, ui.view.phase);
+    if (new_view && !keep_stop) ui.contact = RecordedAction::None;
     if ((new_view && !preview_transition) || ui.text_hash != hash) {
         ui.wrapped_offset = UINT16_MAX;
         ui.page = 0;
@@ -1585,11 +1594,11 @@ RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
             ui.view.phase == RecordedPhase::Live && ui.view.announcing ?
                 RecordedVoiceButton{RecordedAction::Interrupt, "Interrupt", right} : RecordedVoiceButton{}}};
     case RecordedPhase::Introducing:
-    case RecordedPhase::Sending:
     case RecordedPhase::Transcribing:
         return {{{RecordedAction::Back, "Cancel", center}}};
+    case RecordedPhase::Sending:
     case RecordedPhase::Speaking:
-        return {{{RecordedAction::Back, "Stop", center}}};
+        return {{{RecordedAction::CancelReply, ui.view.phase == RecordedPhase::Sending ? "Cancel" : "Stop", center}}};
     case RecordedPhase::Previewing:
         return {{{RecordedAction::Stop, "Stop", center}}};
     case RecordedPhase::Answer:
@@ -1756,7 +1765,8 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
         auto tone = Tone::Primary;
         switch (button.action) {
         case RecordedAction::Back:
-        case RecordedAction::EndLive: tone = Tone::Secondary; break;
+        case RecordedAction::EndLive:
+        case RecordedAction::CancelReply: tone = Tone::Secondary; break;
         case RecordedAction::Send: tone = Tone::Positive; break;
         case RecordedAction::Interrupt:
         case RecordedAction::Stop: tone = Tone::Attention; break;
@@ -3708,6 +3718,7 @@ void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
     switch (action) {
     case RecordedAction::Back:
     case RecordedAction::EndLive:
+    case RecordedAction::CancelReply:
         CODY::cancel_recorded_voice(generation);
         voice.quick_generation = 0;
         break;
@@ -3752,7 +3763,7 @@ void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
 // point: Logical location last measured while pressed.
 // sample: Current physical contact state.
 // pressed_edge: Starts a new contact only against a retired content revision.
-// Exception: None. End can cross a Live content update within the same generation.
+// Exception: None. A stable stop action can cross content updates within the same generation.
 void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
     const LUNASHELL_touch_point_t &sample, bool pressed_edge)
 {
@@ -3780,10 +3791,9 @@ void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
         }
         return;
     }
-    const bool held_live_end = !pressed_edge && voice.contact == RecordedAction::EndLive &&
-        recorded_voice_live(voice.view.phase);
+    const bool held_stop = !pressed_edge && recorded_stop_persists(voice.contact, voice.view.phase);
     if (retired.recorded_generation != voice.view.generation ||
-        (!held_live_end && retired.content_revision != voice.revision)) {
+        (!held_stop && retired.content_revision != voice.revision)) {
         voice.contact = RecordedAction::None;
         voice.entry_touch = {};
         return;
@@ -3835,7 +3845,7 @@ void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
     }
     if (voice.contact != action || voice.contact_generation != retired.recorded_generation ||
         voice.contact_rotation != ui.model.motion.rendering_rotation_degrees ||
-        (!held_live_end && voice.contact_revision != retired.content_revision)) voice.contact = RecordedAction::None;
+        (!held_stop && voice.contact_revision != retired.content_revision)) voice.contact = RecordedAction::None;
     if (!sample.pressed) {
         const auto selected = voice.contact;
         voice.contact = RecordedAction::None;
