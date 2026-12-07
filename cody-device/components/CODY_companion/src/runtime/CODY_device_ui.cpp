@@ -163,7 +163,9 @@ struct RecordedVoiceUi {
     CODY::RecordedVoiceView view{};
     CODY2D::TextLine home_caption{};
     CODY2D::TextLine home_hint{};
-    std::array<CODY2D::TextLine, 16> lines{};
+    std::array<CODY2D::TextLine, 8> lines{};
+    std::array<CODY2D::CapsuleControl, 6> buttons{};
+    uint8_t button_count = 0;
     uint8_t line_count = 0;
     char status[37]{}, page_caption[16]{}, text_rows[6][37]{};
     uint16_t page_offset = 0;
@@ -1534,11 +1536,11 @@ using RecordedButtons = std::array<RecordedVoiceButton, 6>;
 
 RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
 {
-    constexpr CODY2D::Rect left{111, 369, 120, 45};
-    constexpr CODY2D::Rect right{235, 369, 120, 45};
-    constexpr CODY2D::Rect center{143, 369, 180, 45};
-    constexpr CODY2D::Rect review_left{105, 319, 126, 46};
-    constexpr CODY2D::Rect review_right{235, 319, 126, 46};
+    constexpr CODY2D::Rect left{101, 369, 129, 50};
+    constexpr CODY2D::Rect right{236, 369, 129, 50};
+    constexpr CODY2D::Rect center{133, 369, 200, 50};
+    constexpr CODY2D::Rect review_left{101, 319, 129, 46};
+    constexpr CODY2D::Rect review_right{236, 319, 129, 46};
     constexpr CODY2D::Rect edit{82, 92, 110, 44};
     constexpr CODY2D::Rect listen{274, 92, 110, 44};
     constexpr CODY2D::Rect previous{76, 323, 92, 42};
@@ -1612,6 +1614,11 @@ esp_err_t add_recorded_line(RecordedVoiceUi &view, const char *text, CODY2D::Rec
     return error;
 }
 
+// owner: Captions and key faces prepared by the display owner.
+// strip: Borrowed native tile.
+// top: Logical row of the tile.
+// left: Logical column of the tile.
+// Exception: Propagates the first native text or key face drawing error.
 esp_err_t draw_recorded_voice(const void *owner, CODY2D::Surface strip, uint16_t top, uint16_t left)
 {
     const auto &view = *static_cast<const RecordedVoiceUi *>(owner);
@@ -1620,9 +1627,15 @@ esp_err_t draw_recorded_voice(const void *owner, CODY2D::Surface strip, uint16_t
         const auto &line = view.lines[i];
         error = CODY2D::draw_text_rows(line, line.text.length, strip, top, left);
     }
+    for (uint8_t i = 0; i < view.button_count && error == ESP_OK; ++i)
+        error = CODY2D::draw_capsule_rows(view.buttons[i], strip, top, left);
     return error;
 }
 
+// ui: Display-owned recorded voice view and mascot.
+// frame: Receives the content and the disjoint portrait viewport.
+// now_us: Monotonic display time.
+// Exception: Returns the original text, control or portrait preparation error.
 esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t now_us)
 {
     auto &record = ui.character.recorded_voice;
@@ -1639,9 +1652,12 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     }
 
     record.line_count = 0;
+    record.button_count = 0;
     const auto phase = record.view.phase;
     const auto visible_error = record.local_error != ESP_OK ? record.local_error : record.view.error;
     const bool text_mode = recorded_voice_text(phase);
+    const bool draft = phase == RecordedPhase::Draft;
+    const auto detail_top = static_cast<uint16_t>(draft ? 292 : 329);
     const char *heading = "Voice";
     const char *detail = "";
     auto pose = CODY::PixelAvatarPose::Idle;
@@ -1704,28 +1720,41 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     auto error = add_recorded_line(record, heading, {78, 54, 310, 29}, CODY::Theme::accent_cyan);
     if (text_mode) {
         wrap_recorded_preview(record);
-        if (record.page != 0 || record.next_offset != 0) {
+        if (visible_error == ESP_OK && (record.page != 0 || record.next_offset != 0)) {
             std::snprintf(record.page_caption, sizeof(record.page_caption), "Page %u",
                 static_cast<unsigned>(record.page) + 1U);
             if (error == ESP_OK) error = add_recorded_line(record, record.page_caption,
-                {110, 291, 246, 23}, CODY::Theme::primary_muted);
+                {110, 296, 246, 23}, CODY::Theme::primary_muted);
         }
         for (size_t i = 0; i < std::size(record.text_rows) && error == ESP_OK; ++i)
-            error = add_recorded_line(record, record.text_rows[i], {77, static_cast<uint16_t>(145 + i * 24), 312, 24},
+            error = add_recorded_line(record, record.text_rows[i], {77, static_cast<uint16_t>(152 + i * 24), 312, 24},
                 CODY::Theme::text_bright, CODY::UI::TextAlignment::Left);
     } else if (error == ESP_OK && visible_error == ESP_OK) {
-        error = add_recorded_line(record, detail, {70, 287, 326, 29}, CODY::Theme::primary_muted);
+        error = add_recorded_line(record, detail, {70, detail_top, 326, 22}, CODY::Theme::primary_muted);
     }
     if (phase == RecordedPhase::Recording && record.view.mode == RecordedMode::Quick && error == ESP_OK)
-        error = add_recorded_line(record, "Slide away to cancel", {89, 317, 288, 26}, CODY::Theme::primary_muted);
+        error = add_recorded_line(record, "Slide away to cancel", {89, 351, 288, 18}, CODY::Theme::primary_muted);
     if (visible_error != ESP_OK && error == ESP_OK)
         error = add_recorded_line(record, recorded_voice_error(visible_error),
-            {69, static_cast<uint16_t>(text_mode ? 315 : 286), 328, 25}, CODY::Theme::chrome_status_warning);
+            {69, static_cast<uint16_t>(text_mode ? 296 : detail_top), 328, 24}, CODY::Theme::chrome_status_warning);
     for (const auto &button : recorded_voice_buttons(record)) {
-        if (error == ESP_OK && button.label)
-            error = add_recorded_line(record, button.label, button.bounds,
-                button.action == RecordedAction::Send || button.action == RecordedAction::Stop
-                    ? CODY::Theme::accent_cyan : CODY::Theme::text_bright);
+        if (error != ESP_OK || !button.label) continue;
+        using Tone = CODY::UI::ButtonTone;
+        auto tone = Tone::Primary;
+        switch (button.action) {
+        case RecordedAction::Back: tone = Tone::Secondary; break;
+        case RecordedAction::Send: tone = Tone::Positive; break;
+        case RecordedAction::Interrupt:
+        case RecordedAction::Stop: tone = Tone::Attention; break;
+        default: break;
+        }
+        auto &control = record.buttons[record.button_count++];
+        control = CODY2D::CapsuleControl{button.bounds};
+        auto face = button.bounds;
+        face.height -= CODY::UI::kRaisedButtonLipHeight;
+        error = CODY::UI::prepare_text(CODY::Typography::system(), button.label, face,
+            CODY::UI::raised_button_ink(tone), control.caption, 20);
+        CODY::UI::style_raised_button(control, tone);
     }
     if (error != ESP_OK) return error;
 
@@ -1750,8 +1779,10 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     muse.override_background = true;
     muse.background_color = CODY::Theme::surface_pairing;
     muse.suppress_particles = text_mode;
-    error = CODY::set_pixel_demo_viewport(muse, text_mode ? CODY::LogicalRect{197, 78, 72, 72} :
-        CODY::LogicalRect{97, 62, 272, 272});
+    // Reserve a separate caption row even when the pose or manga effects change.
+    const CODY::LogicalRect portrait = text_mode ? CODY::LogicalRect{197, 80, 72, 72} :
+        draft ? CODY::LogicalRect{133, 88, 200, 200} : CODY::LogicalRect{115, 88, 236, 236};
+    error = CODY::set_pixel_demo_viewport(muse, portrait);
     if (error == ESP_OK) error = CODY::prepare_pixel_demo(muse, ui.state.awake_us, frame.message_mascot_content);
     if (error == ESP_OK) {
         frame.message_mascot = true;

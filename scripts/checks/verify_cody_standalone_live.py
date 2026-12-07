@@ -88,13 +88,16 @@ class Scenario:
         self.release_socket(1)
         self.capture("01-speaking", LIVE, speaking=True)
 
-    def cut(self, index):
+    def cut(self, index, *, touch=False):
         self.wait(f"speaker still active before cut {index}", lambda s: s["speaking"], timeout=2)
-        # Quiet AFE blocks rearm the detector before the simulated correction.
-        for sample, speech, blocks in ((0, False, 7), (index * 1111, True, 4)):
-            for _ in range(blocks):
-                self.invoke("feed", (c_int16, c_bool, c_uint32), (sample, speech, 320))
-                time.sleep(.02)
+        if touch:
+            self.tap(302, 394)
+        else:
+            # Quiet AFE blocks rearm the detector before the simulated correction.
+            for sample, speech, blocks in ((0, False, 7), (index * 1111, True, 4)):
+                for _ in range(blocks):
+                    self.invoke("feed", (c_int16, c_bool, c_uint32), (sample, speech, 320))
+                    time.sleep(.02)
         self.wait(f"cut {index}, old block rejected",
                   lambda s: s["opened"] == index + 1 and s["phase"] == CONNECTING
                   and s["resuming"] and not s["speaking"] and s["late_rejected"] == index)
@@ -123,7 +126,7 @@ def run_worker(directory, case):
     directory.mkdir(parents=True, exist_ok=True)
     test = Scenario(directory)
     test.start()
-    test.cut(1)
+    test.cut(1, touch=case == "end")
     if case == "twice":
         test.release_socket(2)
         test.assert_correction(1)
