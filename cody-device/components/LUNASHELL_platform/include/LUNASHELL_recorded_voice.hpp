@@ -11,7 +11,7 @@ namespace LUNASHELL::recorded_voice {
 
 struct Source {
     // Borrowed microphone PCM. Copy any retained frames before returning.
-    void (*samples)(const int16_t *pcm, std::size_t frames);
+    void (*samples)(const int16_t *pcm, std::size_t frames, bool speech);
     // Capture ended, paused, or lost a block. Retire the affected draft.
     void (*unavailable)();
 };

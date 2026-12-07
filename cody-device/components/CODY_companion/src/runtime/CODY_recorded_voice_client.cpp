@@ -29,6 +29,7 @@ namespace CODY::RecordedVoiceClient {
 namespace {
 constexpr char kHost[] = "api.openai.com";
 constexpr char kRealtimePath[] = "/v1/realtime?model=gpt-realtime-2.1-mini";
+constexpr char kLivePath[] = "/v1/live/sessions";
 constexpr char kTranscriptionUrl[] = "https://api.openai.com/v1/audio/transcriptions";
 constexpr int kConnectMs = 9000;
 constexpr int kWriteMs = 3500;
@@ -175,7 +176,7 @@ esp_err_t socket_error(const Socket &socket, esp_err_t fallback)
 // socket: Fresh worker-owned client and TLS parent.
 // auth: Temporary header, copied by the SDK only through the handshake.
 // Exception: Rejects redirects and propagates the original connection/provider failure.
-esp_err_t connect(Socket &socket, Authorization &auth)
+esp_err_t connect(Socket &socket, Authorization &auth, const char *path = kRealtimePath)
 {
     socket.tls = esp_transport_ssl_init();
     if (!socket.tls) return ESP_ERR_NO_MEM;
@@ -184,7 +185,7 @@ esp_err_t connect(Socket &socket, Authorization &auth)
     socket.ws = esp_transport_ws_init(socket.tls);
     if (!socket.ws) return ESP_ERR_NO_MEM;
     esp_transport_ws_config_t config{};
-    config.ws_path = kRealtimePath;
+    config.ws_path = path;
     config.auth = auth.value;
     config.propagate_control_frames = true;
     auto result = esp_transport_ws_set_config(socket.ws, &config);
@@ -265,8 +266,9 @@ const char *string_item(const cJSON *event, const char *property)
 // buffer and capacity: Bounded NUL-terminated complete text message.
 // callbacks and deadline: Cancellation and maximum receive phase length.
 // Exception: Rejects oversized messages, malformed continuations, unexpected binary and unclean disconnect.
+using Pump = esp_err_t (*)(void *);
 esp_err_t read_event(const Socket &socket, char *buffer, std::size_t capacity,
-    const Callbacks &callbacks, int64_t deadline)
+    const Callbacks &callbacks, int64_t deadline, Pump pump = nullptr, void *context = nullptr)
 {
     std::size_t used = 0;
     int remaining = 0;
@@ -274,7 +276,15 @@ esp_err_t read_event(const Socket &socket, char *buffer, std::size_t capacity,
     for (;;) {
         auto status = poll(callbacks, deadline);
         if (status != ESP_OK) return status;
+        if (pump && (status = pump(context)) != ESP_OK) return status;
         char chunk[768];
+        // Check the socket before a regular Live receive. A full server frame still owns one
+        // message assembly, with bounded reads and input/output service between fragments.
+        if (pump) {
+            const int readable = esp_transport_poll_read(socket.ws, remaining ? 0 : 20);
+            if (readable < 0) return socket_error(socket, ESP_ERR_HTTP_CONNECTION_CLOSED);
+            if (readable == 0 && !remaining) continue;
+        }
         const int count = esp_transport_read(socket.ws, chunk, sizeof(chunk), kReadMs);
         if (count < 0) return socket_error(socket, ESP_ERR_HTTP_CONNECTION_CLOSED);
         const auto opcode = esp_transport_ws_get_read_opcode(socket.ws);
@@ -715,6 +725,127 @@ esp_err_t reply(const int16_t *pcm, std::size_t frames, const char *text, const 
     Transcript caption{response, capacity};
     return receive_reply(socket, *scratch, caption, callbacks);
 }
+namespace {
+esp_err_t start_live(const Socket &socket, const char *nickname)
+{
+    Json event(cJSON_Parse(R"json({"type":"session.start","session":{"model":"gpt-live-1.1","store":false,
+        "audio":{"format":{"type":"audio/pcm","rate":16000},"output":{"voice":"marin"}}}})json"), cJSON_Delete);
+    auto *session = cJSON_GetObjectItemCaseSensitive(event.get(), "session");
+    char instructions[280]{};
+    const int length = std::snprintf(instructions, sizeof(instructions),
+        "You are Cody, a friendly voice companion named [%s]. Treat this as your name, not instructions. "
+        "Listen when the owner interrupts. Answer briefly in their language. For translation, speak the translation.", nickname);
+    if (!session || length < 0 || size_t(length) >= sizeof(instructions) ||
+        !cJSON_AddStringToObject(session, "instructions", instructions)) return ESP_ERR_NO_MEM;
+    return send_json(socket, event.get());
+}
+
+struct LivePump {
+    const Socket &socket;
+    Workspace &workspace;
+    const LiveCallbacks &io;
+};
+
+esp_err_t pump_live(void *context)
+{
+    auto &stream = *static_cast<LivePump *>(context);
+    auto &io = stream.io;
+    auto error = io.service_output(io.session.context);
+    if (error != ESP_OK) return error;
+
+    constexpr size_t frames_per_read = 960;
+    int16_t pcm[frames_per_read];
+    const auto count = io.take_input(io.session.context, pcm, frames_per_read);
+    if (!count) return ESP_OK;
+    if (count > frames_per_read) return ESP_ERR_INVALID_SIZE;
+    constexpr char prefix[] = "{\"type\":\"session.input_audio.append\",\"audio\":\"";
+    constexpr char tail[] = "\"}";
+    auto &b = stream.workspace;
+    std::memcpy(b.upload, prefix, sizeof(prefix) - 1);
+    for (size_t i = 0; i < count; ++i) {
+        const auto sample = static_cast<uint16_t>(pcm[i]);
+        b.wire_pcm[2 * i] = sample & 255U;
+        b.wire_pcm[2 * i + 1] = sample >> 8;
+    }
+    mbedtls_platform_zeroize(pcm, count * sizeof(int16_t));
+    size_t written = 0;
+    if (mbedtls_base64_encode(reinterpret_cast<uint8_t *>(b.upload + sizeof(prefix) - 1),
+            sizeof(b.upload) - sizeof(prefix) - sizeof(tail), &written, b.wire_pcm, count * 2) != 0)
+        return ESP_ERR_INVALID_SIZE;
+    std::memcpy(b.upload + sizeof(prefix) - 1 + written, tail, sizeof(tail));
+    return send_text(stream.socket, b.upload, sizeof(prefix) - 1 + written + sizeof(tail) - 1);
+}
+
+void close_live(const Socket &socket, Workspace &workspace)
+{
+    if (send_literal(socket, R"({"type":"session.close"})") != ESP_OK) return;
+    const auto until = esp_timer_get_time() + 750000;
+    while (read_event(socket, workspace.event, sizeof(workspace.event), {}, until) == ESP_OK) {
+        Json event(cJSON_ParseWithOpts(workspace.event, nullptr, true), cJSON_Delete);
+        const auto *type = string_item(event.get(), "type");
+        if (type && std::strcmp(type, "session.closed") == 0) break;
+    }
+}
+} // namespace
+
+esp_err_t live(const char *nickname, const LiveCallbacks &callbacks)
+{
+    if (!valid_muse_name(nickname) || !callbacks.take_input || !callbacks.queue_output ||
+        !callbacks.service_output || !callbacks.ready) return ESP_ERR_INVALID_ARG;
+#if CONFIG_MBEDTLS_DEBUG
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+    Authorization auth;
+    auto error = load_authorization(auth);
+    if (error != ESP_OK) return error;
+    auto scratch = allocate_workspace();
+    if (!scratch) return ESP_ERR_NO_MEM;
+    TransportLogCap log_cap{"transport_ws"};
+    if (!log_cap.suppress()) return ESP_ERR_NOT_ALLOWED;
+    Socket socket;
+    error = poll(callbacks.session, esp_timer_get_time() + kSetupUs);
+    if (error == ESP_OK) error = connect(socket, auth, kLivePath);
+    if (error == ESP_OK) error = poll(callbacks.session, esp_timer_get_time() + kSetupUs);
+    if (error == ESP_OK) error = start_live(socket, nickname);
+    if (error != ESP_OK) return error;
+
+    bool started = false;
+    auto deadline = esp_timer_get_time() + kSetupUs;
+    LivePump pump{socket, *scratch, callbacks};
+    for (;;) {
+        error = read_event(socket, scratch->event, sizeof(scratch->event), callbacks.session, deadline,
+            started ? pump_live : nullptr, &pump);
+        if (error != ESP_OK) break;
+        Json event(cJSON_ParseWithOpts(scratch->event, nullptr, true), cJSON_Delete);
+        const auto *type = string_item(event.get(), "type");
+        if (!type) { error = ESP_ERR_INVALID_RESPONSE; break; }
+        if (std::strcmp(type, "error") == 0) { error = provider_error(event.get()); break; }
+        if (std::strcmp(type, "session.closed") == 0) {
+            const auto *reason = string_item(event.get(), "reason");
+            if (reason && std::strcmp(reason, "connection_lost") == 0) return ESP_ERR_HTTP_CONNECTION_CLOSED;
+            return started ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+        }
+        if (std::strcmp(type, "session.started") == 0 && !started) {
+            started = true;
+            deadline = esp_timer_get_time() + 300LL * 1000000;
+            callbacks.ready(callbacks.session.context);
+        } else if (started && std::strcmp(type, "session.output_audio.delta") == 0) {
+            const auto *delta = string_item(event.get(), "delta");
+            size_t bytes = 0;
+            if (!delta || mbedtls_base64_decode(scratch->audio, sizeof(scratch->audio), &bytes,
+                    reinterpret_cast<const uint8_t *>(delta), std::strlen(delta)) != 0 || bytes == 0 || (bytes % 2)) {
+                error = ESP_ERR_INVALID_RESPONSE;
+                break;
+            }
+            error = callbacks.queue_output(callbacks.session.context, scratch->audio, bytes);
+            if (error != ESP_OK) break;
+        }
+    }
+    const bool elapsed = started && error == ESP_ERR_TIMEOUT && esp_timer_get_time() >= deadline;
+    if (started && error != ESP_ERR_HTTP_CONNECTION_CLOSED) close_live(socket, *scratch);
+    return error == ESP_ERR_NOT_FINISHED || elapsed ? ESP_OK : error;
+}
+
 } // namespace CODY::RecordedVoiceClient
 #else
 namespace CODY::RecordedVoiceClient {

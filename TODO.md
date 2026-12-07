@@ -42,6 +42,12 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - Exercise session expiry, the wrong-password limit, Wi-Fi loss and a network change between submission and physical approval. Confirm that stale passwords and pending confirmations cannot be reused, and that the pet is reachable after exiting setup.
 - Enable the globe, return to Home offline and let Muse fall asleep. Try touch and shake to wake. With the globe disabled, observe the ordinary pet/standby cycle. Confirm that the configuration screen remains usable until its own session ends.
 
+## Standalone 1E on the 1.75C
+
+- Confirm foreground **Live**, **End**, the return to Muse and a fresh wake event with Sofia enabled. With wake disabled, a spoken phrase must leave the microphone upload closed until the owner taps **Live**. Try Home, the globe and Preferences.
+- Compare first-syllable capture over warm Wi-Fi and cold reconnection. Check the local draft on a failure before upload and the terminal error after a transmitted turn. Confirm a new call starts with fresh audio.
+- Speak over the reply at three volumes. Measure the echo and the audible tail after interruption and End. Verify muted playback, inactivity closure, standby and a stable memory floor over repeated calls. Physical acceptance is pending. [Live interaction](docs/cody/standalone-voice-design.md#milestone-1e--live-on-cody)
+
 ## Standalone 1D on the 1.75C
 
 **CODY-STANDALONE-1D · One recorded exchange** is implemented in source. Build, simulator, live API acceptance and board checks are pending. [Interaction and flow](docs/cody/standalone-voice-design.md#milestone-1d--one-recorded-exchange)

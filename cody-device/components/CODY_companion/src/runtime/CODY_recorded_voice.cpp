@@ -5,6 +5,8 @@
 #include "CODY_recorded_voice_client.hpp"
 #include "CODY_standalone_profile.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
+#include "LUNASHELL_platform.h"
+#include "esp_attr.h"
 #include "LUNASHELL_recorded_voice.hpp"
 #include "LUNASHELL_voice_reply.hpp"
 #include "esp_heap_caps.h"
@@ -20,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 
 namespace CODY {
@@ -31,7 +34,7 @@ constexpr auto kSampleRate = LUNASHELL::recorded_voice::kSampleRateHz;
 constexpr size_t kMaxFrames = kSampleRate * kRecordedVoiceLimitMs / 1000;
 constexpr size_t kMinFrames = kSampleRate * 200 / 1000;
 constexpr TickType_t kPoll = pdMS_TO_TICKS(20);
-enum class Job { Intro, Preview, Transcribe, ReplyAudio, ReplyText };
+enum class Job { Intro, Preview, Transcribe, ReplyAudio, ReplyText, Live };
 std::mutex s_lock;
 RecordedVoiceView s_view;
 uint32_t s_generation = 0;
@@ -42,11 +45,20 @@ bool s_source_bound = false;
 Job s_job = Job::Transcribe;
 Phase s_preview_return = Phase::Draft;
 bool s_preview_stop = false;
+constexpr size_t kWakeOverlap = kSampleRate * 320 / 1000;
+EXT_RAM_BSS_ATTR int16_t s_wake_overlap[kWakeOverlap];
+size_t s_wake_head = 0, s_wake_frames = 0;
+bool s_wake_armed = false;
+size_t s_live_head = 0;
+bool s_live_input_taken = false;
+int64_t s_live_speech_us = 0;
+esp_err_t s_live_input_error = ESP_OK;
 
 void clear_audio()
 {
     if (s_audio) {
-        mbedtls_platform_zeroize(s_audio, s_frames * sizeof(*s_audio));
+        const auto frames_to_erase = s_view.mode == RecordedVoiceMode::Live ? kMaxFrames : s_frames;
+        mbedtls_platform_zeroize(s_audio, frames_to_erase * sizeof(*s_audio));
         std::free(s_audio);
     }
     s_audio = nullptr;
@@ -64,10 +76,37 @@ bool current(uint32_t generation)
 }
 
 // Borrowed AFE frames are copied into a bounded volatile draft. This runs on the AFE task.
-void accept_samples(const int16_t *frames, size_t count)
+void push_ring(int16_t *ring, size_t capacity, size_t head, size_t used,
+    const int16_t *samples, size_t count)
+{
+    const size_t tail = (head + used) % capacity;
+    const auto first = std::min(count, capacity - tail);
+    std::memcpy(ring + tail, samples, first * sizeof(*samples));
+    if (count > first) std::memcpy(ring, samples + first, (count - first) * sizeof(*samples));
+}
+
+void accept_samples(const int16_t *frames, size_t count, bool speech)
 {
     std::lock_guard<std::mutex> lock(s_lock);
-    if (s_view.phase != Phase::Recording || !s_audio || !count) return;
+    if (!count) return;
+    if (s_wake_armed && s_view.phase == Phase::Idle) {
+        const auto take = std::min(count, kWakeOverlap);
+        const auto drop = s_wake_frames + take > kWakeOverlap ? s_wake_frames + take - kWakeOverlap : 0;
+        s_wake_head = (s_wake_head + drop) % kWakeOverlap;
+        s_wake_frames -= drop;
+        push_ring(s_wake_overlap, kWakeOverlap, s_wake_head, s_wake_frames, frames + count - take, take);
+        s_wake_frames += take;
+    }
+    if (s_audio && (s_view.phase == Phase::LiveConnecting || s_view.phase == Phase::Live)) {
+        if (speech) s_live_speech_us = esp_timer_get_time();
+        if (s_live_input_error != ESP_OK) return;
+        const auto take = std::min(count, kMaxFrames - s_frames);
+        push_ring(s_audio, kMaxFrames, s_live_head, s_frames, frames, take);
+        s_frames += take;
+        if (take != count) s_live_input_error = ESP_ERR_INVALID_SIZE;
+        return;
+    }
+    if (s_view.phase != Phase::Recording || !s_audio) return;
     const auto take = std::min(count, kMaxFrames - s_frames);
     std::memcpy(s_audio + s_frames, frames, take * sizeof(*frames));
     s_frames += take;
@@ -79,6 +118,10 @@ void accept_samples(const int16_t *frames, size_t count)
 void audio_unavailable()
 {
     std::lock_guard<std::mutex> lock(s_lock);
+    s_wake_head = s_wake_frames = 0;
+    mbedtls_platform_zeroize(s_wake_overlap, sizeof(s_wake_overlap));
+    if (s_view.phase == Phase::LiveConnecting || s_view.phase == Phase::Live)
+        s_live_input_error = ESP_ERR_NOT_SUPPORTED;
     if (s_view.phase != Phase::Recording) return;
     s_view.phase = Phase::Error;
     s_view.error = ESP_ERR_NOT_SUPPORTED;
@@ -232,6 +275,148 @@ esp_err_t replay_draft(Operation &op, const int16_t *audio, size_t frames)
     return retire_playback(op, error);
 }
 
+struct LiveAudio {
+    static constexpr size_t capacity = kSampleRate * sizeof(int16_t) * 2;
+    Operation &operation;
+    uint8_t *pcm = nullptr;
+    size_t head = 0;
+    size_t count = 0;
+    int64_t last_audio = 0;
+    bool draining = false;
+
+
+    ~LiveAudio()
+    {
+        if (!pcm) return;
+        mbedtls_platform_zeroize(pcm, capacity);
+        heap_caps_free(pcm);
+    }
+};
+
+bool live_cancelled(void *context)
+{
+    auto &live = *static_cast<LiveAudio *>(context);
+    return cancelled(&live.operation);
+}
+
+size_t consume_live(void *context, int16_t *out, size_t capacity)
+{
+    const auto &live = *static_cast<LiveAudio *>(context);
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (!current(live.operation.generation) || s_live_input_error != ESP_OK) return 0;
+    const auto count = std::min(s_frames, capacity);
+    const auto first = std::min(count, kMaxFrames - s_live_head);
+    std::memcpy(out, s_audio + s_live_head, first * sizeof(*out));
+    if (count > first) std::memcpy(out + first, s_audio, (count - first) * sizeof(*out));
+    s_live_head = (s_live_head + count) % kMaxFrames;
+    s_frames -= count;
+    s_live_input_taken = s_live_input_taken || count != 0;
+    return count;
+}
+
+esp_err_t queue_live(void *context, const uint8_t *pcm, size_t bytes)
+{
+    auto &live = *static_cast<LiveAudio *>(context);
+    if (live_cancelled(context)) return ESP_ERR_INVALID_STATE;
+    live.last_audio = esp_timer_get_time();
+    if (live.operation.muted) return ESP_OK;
+    if (bytes > live.capacity - live.count) return ESP_ERR_INVALID_SIZE;
+    const auto tail = (live.head + live.count) % live.capacity;
+    const auto first = std::min(bytes, live.capacity - tail);
+    std::memcpy(live.pcm + tail, pcm, first);
+    if (bytes > first) std::memcpy(live.pcm, pcm + first, bytes - first);
+    live.count += bytes;
+    return ESP_OK;
+}
+
+esp_err_t service_live(void *context)
+{
+    auto &live = *static_cast<LiveAudio *>(context);
+    auto &op = live.operation;
+    const auto now = esp_timer_get_time();
+    int64_t speech_us = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_lock);
+        if (!current(op.generation)) return ESP_ERR_INVALID_STATE;
+        if (s_live_input_error != ESP_OK) return s_live_input_error;
+        speech_us = s_live_speech_us;
+    }
+    if (live.count && !op.reserved) {
+        if (speaker_muted()) op.muted = true;
+        else {
+            const auto error = output::reset();
+            if (error == ESP_ERR_INVALID_STATE) op.muted = true;
+            else if (error != ESP_OK) return error;
+            else op.reserved = true;
+        }
+    }
+    if (op.muted) live.count = 0;
+    if (op.reserved) {
+        const auto status = output::status();
+        if (status.error != ESP_OK) return status.error;
+        if (!status.active) live.draining = false;
+        if (live.count && status.writable && !live.draining) {
+            const auto bytes = std::min({live.count, live.capacity - live.head, output::kBlockFrames * sizeof(int16_t)});
+            const auto error = output::enqueue(live.pcm + live.head, bytes / sizeof(int16_t));
+            if (error == ESP_OK) {
+                live.head = (live.head + bytes) % live.capacity;
+                live.count -= bytes;
+            } else if (error != ESP_ERR_NOT_FINISHED) return error;
+        }
+        if (!live.count && status.active && !live.draining && now - live.last_audio >= 300000) {
+            output::finish(false);
+            live.draining = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(s_lock);
+            if (current(op.generation)) s_view.announcing = status.playing;
+        }
+    }
+    if (op.muted) {
+        std::lock_guard<std::mutex> lock(s_lock);
+        if (current(op.generation)) s_view.error = kRecordedVoicePlaybackMuted;
+    }
+    if (now - std::max(speech_us, live.last_audio) >= 20000000 &&
+        !live.count && (!op.reserved || !output::status().active)) return ESP_ERR_NOT_FINISHED;
+    return ESP_OK;
+}
+
+void ready_live(void *context)
+{
+    auto &live = *static_cast<LiveAudio *>(context);
+
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (current(live.operation.generation)) {
+        s_view.phase = Phase::Live;
+        s_live_speech_us = esp_timer_get_time();
+    }
+}
+
+esp_err_t run_live(Operation &operation, const char *name)
+{
+    if (cancelled(&operation)) return ESP_ERR_INVALID_STATE;
+    if (!wifi_ready()) (void)LUNASHELL_wifi_expedite_reconnect();
+    const auto deadline = esp_timer_get_time() + 8000000;
+    while (!cancelled(&operation) && esp_timer_get_time() < deadline) {
+        {
+            std::lock_guard<std::mutex> lock(s_lock);
+            if (s_live_input_error != ESP_OK) return s_live_input_error;
+        }
+        if (wifi_ready() && std::time(nullptr) >= 1704067200) {
+            LiveAudio live{operation};
+            live.pcm = static_cast<uint8_t *>(heap_caps_malloc(LiveAudio::capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!live.pcm) return ESP_ERR_NO_MEM;
+            const RecordedVoiceClient::LiveCallbacks stream{{&live, live_cancelled, nullptr},
+                consume_live, queue_live, service_live, ready_live};
+            const auto error = RecordedVoiceClient::live(name, stream);
+            if (operation.reserved) output::release();
+            return error;
+        }
+        vTaskDelay(pdMS_TO_TICKS(60));
+    }
+    return ESP_ERR_INVALID_STATE;
+}
+
 void worker(void *)
 {
     Operation op{};
@@ -253,7 +438,9 @@ void worker(void *)
     const RecordedVoiceClient::Callbacks callbacks{&op, cancelled, play};
     StandaloneProfile profile{};
     (void)read_standalone_profile(profile);
-    if (job == Job::Intro) {
+    if (job == Job::Live) {
+        error = run_live(op, profile.name);
+    } else if (job == Job::Intro) {
         error = introduce(op, profile.name);
     } else if (job == Job::Preview) {
         error = replay_draft(op, audio, frames);
@@ -271,7 +458,17 @@ void worker(void *)
         std::lock_guard<std::mutex> lock(s_lock);
         if (current(op.generation)) {
             s_view.announcing = false;
-            if (job == Job::Intro) {
+            if (job == Job::Live) {
+                s_view.error = error;
+                if (error != ESP_OK && !s_live_input_taken && s_frames >= kMinFrames) {
+                    s_view.elapsed_ms = static_cast<uint16_t>(s_frames * 1000 / kSampleRate);
+                    s_view.phase = Phase::Draft;
+                } else {
+                    clear_audio();
+                    s_view.phase = error == ESP_OK ? Phase::Idle : Phase::Error;
+                    if (error == ESP_OK) s_view.generation = 0;
+                }
+            } else if (job == Job::Intro) {
                 if (error == ESP_OK && !LUNASHELL::recorded_voice::source_available())
                     error = ESP_ERR_NOT_SUPPORTED;
                 s_view.error = error;
@@ -316,10 +513,11 @@ esp_err_t queue_job(Job job)
     switch (job) {
     case Job::Intro: s_view.phase = Phase::Introducing; break;
     case Job::Preview: s_view.phase = Phase::Previewing; break;
+    case Job::Live: s_view.phase = Phase::LiveConnecting; break;
     case Job::Transcribe: s_view.phase = Phase::Transcribing; break;
     case Job::ReplyAudio: case Job::ReplyText: s_view.phase = Phase::Sending; break;
     }
-    if (xTaskCreate(worker, "CODY_record", 10240, nullptr, 3, nullptr) == pdPASS) return ESP_OK;
+    if (xTaskCreate(worker, "CODY_record", job == Job::Live ? 14336 : 10240, nullptr, 3, nullptr) == pdPASS) return ESP_OK;
     s_worker_running = false;
     s_view.phase = previous;
     return s_view.error = ESP_ERR_NO_MEM;
@@ -359,16 +557,31 @@ void read_recorded_voice(RecordedVoiceView &view)
     view = s_view;
 }
 
-esp_err_t begin_recorded_voice(RecordedVoiceMode mode)
+static void bind_recording_source()
+{
+    if (s_source_bound) return;
+    const LUNASHELL::recorded_voice::Source source{accept_samples, audio_unavailable};
+    LUNASHELL::recorded_voice::bind_source(source);
+    s_source_bound = true;
+}
+
+void arm_recorded_voice_wake(bool enabled)
+{
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (enabled) bind_recording_source();
+    if (s_wake_armed && !enabled) {
+        s_wake_frames = s_wake_head = 0;
+        mbedtls_platform_zeroize(s_wake_overlap, sizeof(s_wake_overlap));
+    }
+    s_wake_armed = enabled;
+}
+
+esp_err_t begin_recorded_voice(RecordedVoiceMode mode, bool after_wake_word)
 {
     std::lock_guard<std::mutex> lock(s_lock);
     if (s_worker_running || (s_view.phase != Phase::Idle && s_view.phase != Phase::Answer &&
         s_view.phase != Phase::Error)) return ESP_ERR_NOT_FINISHED;
-    if (!s_source_bound) {
-        const LUNASHELL::recorded_voice::Source source{accept_samples, audio_unavailable};
-        LUNASHELL::recorded_voice::bind_source(source);
-        s_source_bound = true;
-    }
+    bind_recording_source();
     clear_audio();
     clear_text();
     if (++s_generation == 0) ++s_generation;
@@ -380,6 +593,24 @@ esp_err_t begin_recorded_voice(RecordedVoiceMode mode)
     s_audio = static_cast<int16_t *>(heap_caps_malloc(kMaxFrames * sizeof(*s_audio), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_audio) return s_view.error = ESP_ERR_NO_MEM;
     s_view.announcing = false;
+    if (mode == RecordedVoiceMode::Live) {
+        s_live_head = 0;
+        s_live_input_taken = false;
+        s_live_input_error = ESP_OK;
+        s_live_speech_us = esp_timer_get_time();
+        if (after_wake_word && s_wake_frames) {
+            const auto first = std::min(s_wake_frames, kWakeOverlap - s_wake_head);
+            std::memcpy(s_audio, s_wake_overlap + s_wake_head, first * sizeof(*s_audio));
+            if (s_wake_frames > first)
+                std::memcpy(s_audio + first, s_wake_overlap, (s_wake_frames - first) * sizeof(*s_audio));
+            s_frames = s_wake_frames;
+        }
+        s_wake_frames = s_wake_head = 0;
+        mbedtls_platform_zeroize(s_wake_overlap, sizeof(s_wake_overlap));
+        const auto error = queue_job(Job::Live);
+        if (error != ESP_OK) clear_audio();
+        return error;
+    }
     if (mode == RecordedVoiceMode::Review) {
         const auto error = queue_job(Job::Intro);
         if (error != ESP_OK) clear_audio();
@@ -469,7 +700,8 @@ void cancel_recorded_voice(uint32_t generation)
 #else
 namespace CODY {
 void read_recorded_voice(RecordedVoiceView &view) { view = {}; }
-esp_err_t begin_recorded_voice(RecordedVoiceMode) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t begin_recorded_voice(RecordedVoiceMode, bool) { return ESP_ERR_NOT_SUPPORTED; }
+void arm_recorded_voice_wake(bool) {}
 esp_err_t stop_recorded_voice(uint32_t) { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t play_recorded_voice(uint32_t) { return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t transcribe_recorded_voice(uint32_t) { return ESP_ERR_NOT_SUPPORTED; }

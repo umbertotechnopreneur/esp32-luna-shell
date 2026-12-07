@@ -77,9 +77,9 @@ void publish_unavailable()
     if (s_bound.load(std::memory_order_acquire)) s_source.unavailable();
 }
 
-void publish_samples(const int16_t *pcm, std::size_t frames)
+void publish_samples(const int16_t *pcm, std::size_t frames, bool speech)
 {
-    if (s_bound.load(std::memory_order_acquire)) s_source.samples(pcm, frames);
+    if (s_bound.load(std::memory_order_acquire)) s_source.samples(pcm, frames, speech);
 }
 } // namespace
 
@@ -655,7 +655,7 @@ void voice_fetch_task(void *arg)
             LUNASHELL::recorded_voice::publish_unavailable();
         } else {
             LUNASHELL::recorded_voice::publish_samples(result->data,
-                static_cast<size_t>(result->data_size) / sizeof(int16_t));
+                static_cast<size_t>(result->data_size) / sizeof(int16_t), result->vad_state == VAD_SPEECH);
         }
 #endif
     }

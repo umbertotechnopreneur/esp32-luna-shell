@@ -367,6 +367,35 @@ sequenceDiagram
 4. **Play the answer.** Decode complete PCM samples into a bounded queue. Change Muse from Listening to Thinking after a finished request while waiting for output. During full duplex its microphone can still be live. Enter Speaking on locally played, audible samples and return on playback drain. Quiet hours or a muted speaker should lead to readable text when available and visible muted status. A socket event alone cannot establish that the owner heard an answer.
 5. **Interrupt and finish.** Use near-end voice after echo cancellation, with touch Stop as a deterministic control. Suppress queued old speech immediately on confirmed interruption and keep the first syllable of the correction. Track the actually played sample cursor before clearing the queue. GPT-Live handles overlapping speech. Normal corrections stay in the same session. If stale output cannot be reliably separated on the primary socket, end that generation, reconnect with local context and replay only the intentionally captured correction. An explicit End always wins over reconnect. On a normal close, retain final usage and release the audio lease. [Current reply playback](../../cody-device/components/LUNASHELL_platform/src/audio/LUNASHELL_voice_reply.cpp) · [Live session lifecycle](https://developers.openai.com/api/docs/guides/live-conversations)
 
+### Milestone 1E · Live on Cody
+
+The Home offers **Live** alongside **Record & review**. A fresh acoustic wake event can open Live from the confirmed Home or globe when Sofia is enabled. That path keeps a 320 ms overlap in volatile memory to cover the display handoff. The detector still uses the existing Sophia model. The first syllable and the requested Italian pronunciation need physical acceptance.
+
+```mermaid
+sequenceDiagram
+    actor Owner
+    participant Muse
+    participant Cody as Cody microphone and mixer
+    participant API as GPT-Live
+    Owner->>Muse: Tap Live or say the enabled wake word
+    Muse->>Cody: Start one foreground call
+    Cody->>Cody: Retain microphone PCM while Wi-Fi and TLS start
+    Cody->>API: session.start
+    API-->>Cody: session.started
+    loop While the call is open
+        Cody->>API: PCM from the microphone
+        API-->>Cody: PCM for the speaker
+        Cody-->>Muse: Actual playout state
+    end
+    Owner->>Muse: End
+    Muse->>Cody: Stop capture and discard queued playback
+    Cody->>API: session.close
+```
+
+Input and output use a single WebSocket at 16 kHz and independent bounded PCM queues. Cody sends audio after the server accepts the session. When a connection fails before the first audio handoff, an intact local recording is offered as a draft. Once audio has been handed to the transport, recovery requires a new deliberate call. **End**, standby and leaving for Preferences retire the foreground capture and speaker. The call also ends after twenty seconds of inactivity or five minutes total.
+
+The model receives near-end speech while it is speaking. Local **End** is deterministic. The speaker tail, echo cancellation and the effect of double talk need board measurement. The current client keeps no reconnection history or usage journal. [Live WebSocket reference](https://developers.openai.com/api/reference/resources/live/primary-websocket)
+
 ## Direct API contracts
 
 | Mode | Device request | Completion and constraints |

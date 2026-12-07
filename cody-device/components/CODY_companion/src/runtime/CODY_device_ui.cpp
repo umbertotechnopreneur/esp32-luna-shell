@@ -195,6 +195,9 @@ struct RecordedVoiceUi {
     RecordedAction contact = RecordedAction::None;
     esp_err_t local_error = ESP_OK;
     bool home_action_pressed = false;
+    bool home_live_pressed = false;
+    uint64_t live_wake_sequence = 0;
+    CODY2D::TextLine home_live_caption{};
 };
 #endif
 
@@ -1403,7 +1406,8 @@ esp_err_t prepare_voice_frame(DeviceRuntime &ui, FrameView &frame, int64_t now_u
 #endif
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-constexpr auto kRecordHomeButton = CODY2D::Rect{121, 363, 224, 45};
+constexpr auto kLiveHomeButton = CODY2D::Rect{101, 363, 84, 45};
+constexpr auto kRecordHomeButton = CODY2D::Rect{191, 363, 174, 45};
 constexpr auto kRecordHomeHint = CODY2D::Rect{112, 405, 242, 22};
 constexpr auto kRecordVoiceBounds = CODY::DamageRect{65, 54, 401, 422};
 constexpr int64_t kQuickTalkHoldUs = 400000;
@@ -1560,6 +1564,9 @@ RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
             short_text ? "Edit" : "Add note", edit} : RecordedVoiceButton{}, prev, more,
             {RecordedAction::Listen, "Listen", listen}}};
     }
+    case RecordedPhase::LiveConnecting:
+    case RecordedPhase::Live:
+        return {{{RecordedAction::Back, "End", center}}};
     case RecordedPhase::Introducing:
     case RecordedPhase::Sending:
     case RecordedPhase::Transcribing:
@@ -1641,6 +1648,17 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     using Symbol = CODY::MuseSymbol;
 
     switch (phase) {
+    case RecordedPhase::LiveConnecting:
+        heading = "Live";
+        detail = "Connecting";
+        pose = Pose::Thinking;
+        symbol = Symbol::Thinking;
+        break;
+    case RecordedPhase::Live:
+        heading = "Live";
+        detail = record.view.announcing ? "Speaking" : "Listening";
+        pose = record.view.announcing ? Pose::Reply : Pose::Listening;
+        break;
     case RecordedPhase::Introducing:
         heading = "Cody";
         detail = record.view.announcing ? "Listen, then speak" : "Get ready";
@@ -1877,15 +1895,34 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     auto &recorded = ui.character.recorded_voice;
     capture_recorded_voice(recorded);
-    const bool show_recorded_voice = ui.state.mascot_home && !ui.state.asleep && !ui.state.boot_menu_open &&
+    const bool voice_home = ui.state.mascot_home && !ui.state.asleep && !ui.state.boot_menu_open &&
         !ui.state.audio_open && !ui.state.diagnostics &&
-        CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active() &&
+        CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active();
+    LUNASHELL::CodyOptionsObservation voice_options{};
+    const bool home_visible = ui.state.retired.valid &&
+        (ui.state.retired.layer == Layer::Mascot || ui.state.retired.layer == Layer::Screensaver);
+    const bool wake_armed = voice_home && home_visible && recorded.view.phase == RecordedPhase::Idle &&
+        DeviceSnapshotService::instance().readCodyOptionsObservation(voice_options) == ESP_OK &&
+        voice_options.preferences.sofia_valid && voice_options.preferences.sofia_enabled;
+    CODY::arm_recorded_voice_wake(wake_armed);
+    LUNASHELL::VoiceSnapshot wake{};
+    if (DeviceSnapshotService::instance().readVoiceObservation(wake) == ESP_OK &&
+        wake.detection_sequence > recorded.live_wake_sequence) {
+        recorded.live_wake_sequence = wake.detection_sequence;
+        const auto age = now_us - wake.detected_at_us;
+        if (wake_armed && wake.detected_at_us > 0 && age >= 0 && age <= 650000) {
+            recorded.local_error = CODY::begin_recorded_voice(RecordedMode::Live, true);
+            capture_recorded_voice(recorded);
+        }
+    }
+    const bool show_recorded_voice = voice_home &&
         (recorded.view.phase != RecordedPhase::Idle || recorded.local_error != ESP_OK);
     if (show_recorded_voice) {
         const auto phase = recorded.view.phase;
         const bool foreground_audio = phase == RecordedPhase::Introducing || phase == RecordedPhase::Recording ||
             phase == RecordedPhase::Previewing || phase == RecordedPhase::Transcribing ||
-            phase == RecordedPhase::Sending || phase == RecordedPhase::Speaking;
+            phase == RecordedPhase::Sending || phase == RecordedPhase::Speaking ||
+            phase == RecordedPhase::LiveConnecting || phase == RecordedPhase::Live;
         if (foreground_audio && now_us >= recorded.keep_awake_us) {
             LUNASHELL_power_manager_note_activity();
             recorded.keep_awake_us = now_us + 1000000;
@@ -2169,7 +2206,10 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             const auto caption = CODY::UI::prepare_text(CODY::Typography::secondary(), "Record & review",
                 kRecordHomeButton, CODY::Theme::accent_cyan, ui.character.recorded_voice.home_caption, 17);
             if (caption != ESP_OK) return caption;
-            const auto hint = CODY::UI::prepare_text(CODY::Typography::secondary(), "Hold Muse to talk",
+            const auto live_caption = CODY::UI::prepare_text(CODY::Typography::secondary(), "Live",
+                kLiveHomeButton, CODY::Theme::accent_cyan, ui.character.recorded_voice.home_live_caption, 17);
+            if (live_caption != ESP_OK) return live_caption;
+            const auto hint = CODY::UI::prepare_text(CODY::Typography::secondary(), "Hold Muse to send",
                 kRecordHomeHint, CODY::Theme::primary_muted, ui.character.recorded_voice.home_hint, 17);
             if (hint != ESP_OK) return hint;
         }
@@ -2701,7 +2741,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     if (!redraw_all) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         if (old.recorded_home_action != frame.recorded_home_action)
-            include_damage({kRecordHomeButton.x, kRecordHomeButton.y,
+            include_damage({kLiveHomeButton.x, kLiveHomeButton.y,
                 static_cast<uint16_t>(kRecordHomeButton.x + kRecordHomeButton.width),
                 static_cast<uint16_t>(kRecordHomeHint.y + kRecordHomeHint.height)});
 #endif
@@ -2833,6 +2873,8 @@ esp_err_t render(const FrameView &frame, bool force = false,
             if (error == ESP_OK && frame.recorded_home_action) {
                 const auto &caption = ui.character.recorded_voice.home_caption;
                 error = CODY2D::draw_text_rows(caption, caption.text.length, strip, row, left);
+                const auto &live = ui.character.recorded_voice.home_live_caption;
+                if (error == ESP_OK) error = CODY2D::draw_text_rows(live, live.text.length, strip, row, left);
                 const auto &hint = ui.character.recorded_voice.home_hint;
                 if (error == ESP_OK) error = CODY2D::draw_text_rows(hint, hint.text.length, strip, row, left);
             }
@@ -3563,8 +3605,11 @@ void suspend_recorded_voice_ui(RecordedVoiceUi &voice)
         (void)CODY::stop_recorded_voice(voice.view.generation);
     else if (voice.view.phase == RecordedPhase::Recording || voice.view.phase == RecordedPhase::Introducing ||
         voice.view.phase == RecordedPhase::Sending || voice.view.phase == RecordedPhase::Transcribing ||
-        voice.view.phase == RecordedPhase::Speaking)
+        voice.view.phase == RecordedPhase::Speaking || voice.view.phase == RecordedPhase::LiveConnecting ||
+        voice.view.phase == RecordedPhase::Live)
         CODY::cancel_recorded_voice(voice.view.generation);
+    CODY::arm_recorded_voice_wake(false);
+    voice.home_live_pressed = false;
     voice.contact = RecordedAction::None;
     voice.editing = false;
     voice.entry_touch = {};
@@ -4069,16 +4114,24 @@ esp_err_t sample_touch()
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         auto &voice = ui.character.recorded_voice;
         const auto &retired = ui.state.retired;
-        const bool action = retired.recorded_home_action && retired.battery_sequence == 0 &&
-            !retired.battery_charging && recorded_at(kRecordHomeButton, point);
+        const bool actions_visible = retired.recorded_home_action && retired.battery_sequence == 0 &&
+            !retired.battery_charging;
+        const bool action = actions_visible && recorded_at(kRecordHomeButton, point);
+        const bool live = actions_visible && recorded_at(kLiveHomeButton, point);
         if (pressed_edge) {
             voice.home_action_pressed = action;
-            if (retired.recorded_home_action && !action && retired.battery_sequence == 0 && !retired.battery_charging &&
+            voice.home_live_pressed = live;
+            if (actions_visible && !action && !live &&
                 CODY::pixel_demo_head_at(ui.character.pixel_demo, point)) {
                 voice.quick_origin = point;
                 voice.quick_rotation = ui.model.motion.rendering_rotation_degrees;
                 voice.quick_due_us = sample.sample_timestamp_us + kQuickTalkHoldUs;
             }
+        }
+        if (voice.home_live_pressed) {
+            voice.home_live_pressed = sample.pressed && live;
+            if (!sample.pressed && live) begin_recorded_ui(ui, RecordedMode::Live);
+            return ESP_OK;
         }
         if (voice.home_action_pressed) {
             voice.home_action_pressed = sample.pressed && action;
@@ -4676,6 +4729,8 @@ esp_err_t apply_command(Command command)
     if (command == Command::Sleep || command == Command::Shutdown) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         auto &record = ui.character.recorded_voice;
+        CODY::arm_recorded_voice_wake(false);
+        record.home_live_pressed = false;
         abandon_quick_recording(record);
         capture_recorded_voice(record);
         if (record.view.phase != RecordedPhase::Idle)

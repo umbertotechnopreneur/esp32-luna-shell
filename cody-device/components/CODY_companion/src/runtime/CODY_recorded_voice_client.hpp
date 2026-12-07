@@ -31,4 +31,15 @@ esp_err_t transcribe(const int16_t *pcm, std::size_t frames, char *text, std::si
 // Exception: Preserves network, protocol and playback failures. Never retries a turn.
 esp_err_t reply(const int16_t *pcm, std::size_t frames, const char *text, const char *nickname,
     char *response, std::size_t capacity, const Callbacks &callbacks);
+struct LiveCallbacks {
+    Callbacks session;
+    std::size_t (*take_input)(void *, int16_t *, std::size_t);
+    esp_err_t (*queue_output)(void *, const uint8_t *, std::size_t);
+    esp_err_t (*service_output)(void *);
+    void (*ready)(void *);
+};
+// Live uses native-rate PCM concurrently in both directions after session.started.
+// The callbacks own bounded queues. ESP_ERR_NOT_FINISHED from service_output ends a quiet call normally.
+esp_err_t live(const char *nickname, const LiveCallbacks &callbacks);
+
 } // namespace CODY::RecordedVoiceClient
