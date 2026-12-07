@@ -1,0 +1,12 @@
+# Name, Type, SubType, Offset, Size, Flags
+nvs,data,nvs,0x9000,0x6000,
+nvs_keys,data,nvs_keys,0xf000,0x1000,encrypted
+otadata,data,ota,0x10000,0x2000,
+# WhatsApp state uses the existing gap; no existing partition moves.
+wa_store,data,nvs,0x12000,0xe000,
+# Executable images and ESP-SR model data use the 24-bit cache window.
+ota_0,app,ota_0,0x20000,0x770000,
+ota_1,app,ota_1,0x790000,0x770000,
+model,data,,0xf00000,1024K,encrypted
+# Upper 16 MiB are raw file/resource storage, outside the executable cache window.
+littlefs_data,data,littlefs,0x1000000,0x1000000,

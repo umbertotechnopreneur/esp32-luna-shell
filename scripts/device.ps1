@@ -42,6 +42,7 @@ param(
     [switch]$ActivityClassifier,
     [switch]$ActivityCapture,
     [switch]$AudioAudition,
+    [switch]$EncryptedStorage,
     [string]$BoardConfig,
     [string]$RelayHost,
     [string]$RelayRoot,

@@ -1,0 +1,9 @@
+# Personal-device validation profile. ESP-IDF will program eFuses on first boot.
+# Keep serial encrypted reflashing available during hardware bring-up.
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT=y
+CONFIG_SECURE_FLASH_CHECK_ENC_EN_IN_APP=y
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC=y
+# The board uses built-in PHY init data. Its unused sector holds the NVS keys.
+# CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is not set

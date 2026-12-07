@@ -23,7 +23,7 @@
 function Get-FirmwareFeaturePartitionPath {
     param([string]$ProjectRoot, [string]$Feature,
         [ValidateSet('waveshare-esp32s3-touch-amoled-1.75','waveshare-esp32s3-touch-amoled-1.75c')]
-        [string]$Board = 'waveshare-esp32s3-touch-amoled-1.75')
+        [string]$Board = 'waveshare-esp32s3-touch-amoled-1.75', [switch]$EncryptedStorage)
 
     $wakeEnabled = $Feature -eq 'wake-word'
     $relativePath = if ($wakeEnabled) { 'config/partitions/wake-word.csv' } else { 'partitions.csv' }
@@ -33,6 +33,12 @@ function Get-FirmwareFeaturePartitionPath {
         } else {
             'config/partitions/amoled-1.75c.csv'
         }
+    }
+    if ($EncryptedStorage) {
+        if ($Board -cne 'waveshare-esp32s3-touch-amoled-1.75c' -or -not $wakeEnabled) {
+            throw 'EncryptedStorage requires the 1.75C wake-word layout.'
+        }
+        $relativePath = 'config/partitions/amoled-1.75c-wake-word-encrypted.csv'
     }
     $partitionPath = Join-Path $ProjectRoot $relativePath
     $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -90,7 +96,7 @@ function Assert-WakeWordVariant {
 function Assert-WakeWordConfiguration {
     param([string]$SdkconfigText, [string]$ProjectRoot, [string]$Feature, [string]$Profile,
         [ValidateSet('waveshare-esp32s3-touch-amoled-1.75','waveshare-esp32s3-touch-amoled-1.75c')]
-        [string]$Board = 'waveshare-esp32s3-touch-amoled-1.75')
+        [string]$Board = 'waveshare-esp32s3-touch-amoled-1.75', [switch]$EncryptedStorage)
 
     $wakeEnabled = $Feature -eq 'wake-word'
     $expectedFlags = @{
@@ -120,7 +126,8 @@ function Assert-WakeWordConfiguration {
             throw "Feature $Feature rejected sdkconfig: $symbol expected=$($expectedFlags[$symbol]) actual=$actual"
         }
     }
-    $partitionPath = Get-FirmwareFeaturePartitionPath -ProjectRoot $ProjectRoot -Feature $Feature -Board $Board
+    $partitionPath = Get-FirmwareFeaturePartitionPath -ProjectRoot $ProjectRoot -Feature $Feature -Board $Board `
+        -EncryptedStorage:$EncryptedStorage
     $relativePartition = [IO.Path]::GetRelativePath($ProjectRoot, $partitionPath).Replace('\', '/')
     $tableMatch = [regex]::Match($SdkconfigText, '(?m)^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="([^"]+)"\r?$')
     if (-not $tableMatch.Success -or $tableMatch.Groups[1].Value.Replace('\', '/') -cne $relativePartition) {

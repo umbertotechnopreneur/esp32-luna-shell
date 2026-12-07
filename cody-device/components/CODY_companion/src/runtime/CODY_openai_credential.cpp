@@ -1,9 +1,12 @@
 /* Copyright (c) 2026 Umberto Giacobbi */
 #include "CODY_openai_credential.hpp"
 #include "LUNASHELL_settings.hpp"
-#include "esp_flash_encrypt.h"
 #include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
+
+#ifdef CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC
+#include "esp_efuse.h"
+#endif
 
 #include <cstring>
 #include <mutex>
@@ -29,8 +32,8 @@ bool valid_openai_credential(const char *key)
 
 bool openai_credential_is_persistent()
 {
-#if CONFIG_NVS_ENCRYPTION
-    return esp_flash_encryption_enabled();
+#ifdef CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC
+    return esp_efuse_is_flash_encryption_enabled();
 #else
     return false;
 #endif

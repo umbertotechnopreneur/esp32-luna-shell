@@ -28,7 +28,7 @@ function Convert-PartitionNumber([string]$Value) {
 foreach ($Board in @('waveshare-esp32s3-touch-amoled-1.75', 'waveshare-esp32s3-touch-amoled-1.75c')) {
     $capacity = if ($Board.EndsWith('1.75c')) { 32MB } else { 16MB }
     foreach ($Feature in @('none', 'wake-word')) {
-        $path = Get-FirmwareFeaturePartitionPath -ProjectRoot $ProjectRoot -Feature $Feature -Board $Board
+        $path = Get-FirmwareFeaturePartitionPath -ProjectRoot (Join-Path $ProjectRoot 'cody-device') -Feature $Feature -Board $Board
         [long]$end = 0
         $slots = @()
         foreach ($line in (Get-Content -LiteralPath $path)) {

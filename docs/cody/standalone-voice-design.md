@@ -478,7 +478,18 @@ flowchart TD
     QR -->|Cancel| Menu
 ```
 
-Cody issues a fresh password for each session. Five failed password attempts, session expiry or a Wi-Fi reconnection invalidate the pending session. On a development device with flash encryption off, Cody keeps the approved key in RAM until restart. Persistence requires both NVS encryption and active flash encryption. The portal takes no action on the OpenAI account. Milestone **1D** introduces the first recorded exchange and its provider response. [Local portal](../../cody-device/components/CODY_companion/src/runtime/CODY_openai_setup_portal.cpp) · [Credential storage](../../cody-device/components/CODY_companion/src/runtime/CODY_openai_credential.cpp) · [Local web page](../../cody-device/components/CODY_companion/web/index.html)
+Cody issues a fresh password for each session. Five failed password attempts, session expiry or a Wi-Fi reconnection invalidate the pending session. The default firmware keeps the approved key in RAM until restart. The encrypted firmware commits the approved key to encrypted NVS for subsequent boots. The portal takes no action on the OpenAI account. Milestone **1D** introduces the first recorded exchange and its provider response. [Local portal](../../cody-device/components/CODY_companion/src/runtime/CODY_openai_setup_portal.cpp) · [Credential storage](../../cody-device/components/CODY_companion/src/runtime/CODY_openai_credential.cpp) · [Local web page](../../cody-device/components/CODY_companion/web/index.html)
+
+### Encrypted storage on the 1.75C
+
+```powershell
+.\scripts\device.ps1 set-target -Profile cody-standalone -BuildMode Release -EncryptedStorage
+.\scripts\device.ps1 build -Profile cody-standalone -BuildMode Release -EncryptedStorage -Jobs 4
+```
+
+Follow **Preferences → Web setup** on Cody. Scan the QR from a phone on the same Wi-Fi, open the local HTTPS page, enter the session password and submit the project key. Approve the save on Cody. Once provisioned, Live and Record & review read the encrypted key after reboot. The phone is needed only for setup and later key changes.
+
+The ESP32-S3 generates its flash key on the board at first boot. ESP-IDF protects the separate NVS encryption keys with flash encryption. The layout uses the unused PHY sector for `nvs_keys` and retains the other partition boundaries. The memory-mapped wake-word model is encrypted with the firmware so the flash cache can read it. The firmware uses ESP-IDF's flash-encryption Development mode for initial hardware validation. First boot programs eFuses and subsequent serial updates use the encrypted update path. Secure Boot and a production provisioning path remain out of this milestone. The routine flash route rejects this profile. Prepare a device with a clean or already compatible NVS. The change provides no migration from an existing plaintext NVS. [ESP-IDF flash encryption](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32s3/security/flash-encryption.html) · [ESP-IDF NVS encryption](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32s3/api-reference/storage/nvs_encryption.html)
 
 The original globe screensaver is available on offline Home. Enable **Screensaver** in Preferences or on the web page. Muse first shows its sleeping expression, then the globe appears while the panel is awake. Touch or shake returns to Muse. The setup screen keeps its own controls until the owner leaves or the session expires. The historical HTTP diagnostics service remains available in repository profiles that include it. The standalone profile enables the temporary HTTPS setup route and leaves the historical diagnostics listener disabled. [Globe renderer](../../cody-device/components/CODY_companion/src/scenes/CODY_screensaver.cpp) · [Historical HTTP service](../bsp/services/http-device-api.md)
 
