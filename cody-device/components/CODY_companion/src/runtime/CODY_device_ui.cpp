@@ -144,7 +144,8 @@ enum class Target : uint8_t {
     Interval, FirstAction, SecondAction, VoiceGesture, VoucherScroll, VoucherDismiss,
     EventsGesture, ActivityBack, CodexBrowserControl, CodexBrowserBack, AudioClose, CodyNowDetails,
     AudioVolumeDown, AudioVolumeUp, AudioGainDown, AudioGainUp, ThirdPartyBack, ReturnToBootMenu,
-    CounterNextPage, NotificationsBackToStatistics, VoiceTools
+    CounterNextPage, NotificationsBackToStatistics, VoiceTools,
+    AudioVolumeMax, AudioGainMax, AudioSpeakerPage, AudioMicrophonePage
 };
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
@@ -356,6 +357,7 @@ struct UiState : CODY::DeviceUiModel {
     CODY::SceneFrame scene{};
     CODY::SceneFrame completed_scene{};
     CODY::AudioView audio_view{};
+    CODY::AudioPage audio_page = kStandalonePet ? CODY::AudioPage::Speaker : CODY::AudioPage::Combined;
     esp_err_t audio_setting_error = ESP_OK;
     bool audio_setting_pending = false;
     bool audio_refresh_needed = false;
@@ -2168,7 +2170,8 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         return CODY::prepare_audio_view(ui.model.motion.audio,
             demand_error == ESP_OK ? motion_error : demand_error, playback_error, ui.settings.audio_options.preferences,
             ui.settings.audio_options_error, ui.state.audio_setting_pending, ui.state.audio_setting_error, esp_timer_get_time(),
-            CODY::SceneData::title_font, CODY::SceneData::body_font, ui.state.audio_view, frame.presentation.content);
+            CODY::SceneData::title_font, CODY::SceneData::body_font, ui.state.audio_page,
+            ui.state.audio_view, frame.presentation.content);
     }
     if (CODY::onboarding_startup_active() && ui.state.scene.valid) {
         // The saved Home preference never hides an active connection decision.
@@ -3169,6 +3172,10 @@ Target target_at(CODY2D::Point point)
         case CODY::AudioAdjustment::VolumeUp: return Target::AudioVolumeUp;
         case CODY::AudioAdjustment::GainDown: return Target::AudioGainDown;
         case CODY::AudioAdjustment::GainUp: return Target::AudioGainUp;
+        case CODY::AudioAdjustment::VolumeMax: return Target::AudioVolumeMax;
+        case CODY::AudioAdjustment::GainMax: return Target::AudioGainMax;
+        case CODY::AudioAdjustment::ShowSpeaker: return Target::AudioSpeakerPage;
+        case CODY::AudioAdjustment::ShowMicrophone: return Target::AudioMicrophonePage;
         case CODY::AudioAdjustment::None: break;
         }
         return CODY::audio_close_at(ui.state.audio_view, point) ? Target::AudioClose : Target::None;
@@ -3448,16 +3455,22 @@ esp_err_t activate(Target target)
         } else if (target == Target::AudioClose) {
             ui.state.audio_open = false;
             invalidate();
+        } else if (target == Target::AudioSpeakerPage || target == Target::AudioMicrophonePage) {
+            ui.state.audio_page = target == Target::AudioSpeakerPage ? CODY::AudioPage::Speaker : CODY::AudioPage::Microphone;
+            invalidate();
         } else if (target == Target::AudioVolumeDown || target == Target::AudioVolumeUp ||
-                   target == Target::AudioGainDown || target == Target::AudioGainUp) {
+                   target == Target::AudioGainDown || target == Target::AudioGainUp ||
+                   target == Target::AudioVolumeMax || target == Target::AudioGainMax) {
             // A control may have become disabled while the finger was held.
             if (target_at(ui.state.activity_touch_last) != target) return ESP_OK;
-            const bool volume = target == Target::AudioVolumeDown || target == Target::AudioVolumeUp;
+            const bool volume = target == Target::AudioVolumeDown || target == Target::AudioVolumeUp ||
+                target == Target::AudioVolumeMax;
             const bool increase = target == Target::AudioVolumeUp || target == Target::AudioGainUp;
+            const bool use_maximum = target == Target::AudioVolumeMax || target == Target::AudioGainMax;
             const uint32_t current = volume ? ui.state.audio_view.playback_volume : ui.state.audio_view.microphone_gain;
             const uint32_t step = volume ? 10U : 3U;
-            const uint32_t maximum = volume ? 100U : 30U;
-            const uint32_t next = increase ? std::min(maximum, current + step) :
+            const uint32_t maximum = volume ? LUNASHELL::kSpeakerVolumeMax : LUNASHELL::kMicrophoneGainMax;
+            const uint32_t next = use_maximum ? maximum : increase ? std::min(maximum, current + step) :
                 current < step ? 0U : current - step;
             const auto preference = volume ? CODY::PreferenceId::PlaybackVolume : CODY::PreferenceId::MicrophoneGain;
             const auto error = CODY::request_audio_preference(preference, next);
@@ -4398,7 +4411,9 @@ esp_err_t update_navigation()
         const bool preference_busy = observation_error == ESP_OK &&
             (audio_observed.preferences.playback_volume_error == ESP_ERR_NOT_FINISHED ||
              audio_observed.preferences.microphone_gain_error == ESP_ERR_NOT_FINISHED);
-        ui.state.audio_setting_error = audio_result == ESP_ERR_NOT_FINISHED ? ESP_OK : audio_result;
+        // Split pages display reconciliation failures from their own preference snapshot.
+        ui.state.audio_setting_error = audio_result == ESP_ERR_NOT_FINISHED || (kStandalonePet && audio_refresh) ?
+            ESP_OK : audio_result;
         if (audio_result == ESP_ERR_NOT_FINISHED || preference_busy) {
             ui.state.audio_refresh_needed = true;
             ui.state.audio_refresh_retry_us = esp_timer_get_time() + 2000000;

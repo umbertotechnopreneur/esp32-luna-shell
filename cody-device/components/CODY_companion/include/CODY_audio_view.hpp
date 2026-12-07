@@ -9,7 +9,10 @@
 namespace CODY {
 
 enum class MicrophoneLevelState : uint8_t { Unavailable, Waiting, Stale, Failed, Current };
-enum class AudioAdjustment : uint8_t { None = 0, VolumeDown = 1, VolumeUp = 2, GainDown = 3, GainUp = 4 };
+enum class AudioPage : uint8_t { Combined, Speaker, Microphone };
+enum class AudioAdjustment : uint8_t {
+    None, VolumeDown, VolumeUp, GainDown, GainUp, VolumeMax, GainMax, ShowSpeaker, ShowMicrophone
+};
 
 // Display-owned projection only; acquisition and freshness belong to the snapshot owner.
 struct AudioView {
@@ -37,6 +40,7 @@ struct AudioView {
     uint8_t playback_volume = 0;
     uint8_t microphone_gain = 0;
     uint8_t enabled_controls = 0;
+    AudioPage page = AudioPage::Combined;
     bool playback_volume_valid = false;
     bool microphone_gain_valid = false;
     bool settings_pending = false;
@@ -55,6 +59,7 @@ static_assert(sizeof(AudioView) <= 848, "Audio presentation uses bounded display
 // now_us: Monotonic time obtained after reading the canonical observation.
 // title_font: Immutable native heading font.
 // body_font: Immutable native status and control font.
+// page: Audio control page requested by the display owner.
 // view: Persistent display-owned storage retained until frame retirement.
 // content: Receives the central renderer, separate from lateral Back.
 // Exception: Returns the original native layout failure; unavailable samples remain visible states.
@@ -62,7 +67,7 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
     const LUNASHELL::CodyPreferencesSnapshot &preferences, esp_err_t preferences_error,
     bool settings_pending, esp_err_t settings_error,
     int64_t now_us, const CODY2D::MonoFont &title_font, const CODY2D::MonoFont &body_font,
-    AudioView &view, SceneContent &content);
+    AudioPage page, AudioView &view, SceneContent &content);
 
 // view: Last completely presented Audio page.
 // point: Logical touch position in the same orientation as the visible control.

@@ -463,7 +463,7 @@ esp_err_t load_audio_preference(PreferenceId preference, uint32_t &value)
     const bool output = preference == PreferenceId::PlaybackVolume;
     if (!output && preference != PreferenceId::MicrophoneGain) return ESP_ERR_INVALID_ARG;
     const char *key = output ? kPlaybackVolumeKey : kMicrophoneGainKey;
-    const uint32_t default_value = output ? 90U : 24U;
+    const uint32_t default_value = output ? LUNASHELL::kSpeakerVolumeDefault : LUNASHELL::kMicrophoneGainDefault;
     auto &store = LUNASHELL::UserSettingsService::instance();
     uint32_t stored = 0;
     auto error = store.getUInt32(key, &stored);

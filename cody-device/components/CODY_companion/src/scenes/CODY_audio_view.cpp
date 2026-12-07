@@ -3,6 +3,8 @@
 #include "CODY_title_style.hpp"
 #include "CODY_typography.hpp"
 #include "CODY_ui_components.hpp"
+#include "LUNASHELL_audio_controls.h"
+#include "home_dashboard_fonts.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -27,6 +29,12 @@ constexpr CODY2D::Rect kClose{113, 321, 240, 60};
 constexpr std::array<CODY2D::Rect, 3> kBars{{{143, 183, 180, 14}, {143, 233, 180, 14}, {143, 283, 180, 14}}};
 constexpr std::array<CODY2D::Rect, 4> kAdjustments{{{93, 174, 40, 40}, {333, 174, 40, 40},
     {93, 224, 40, 40}, {333, 224, 40, 40}}};
+constexpr std::array<CODY2D::Rect, 5> kSplitButtons{{
+    {83, 135, 139, 50}, {230, 135, 153, 50},
+    {89, 328, 78, 60}, {176, 328, 114, 60}, {299, 328, 78, 60}}};
+constexpr std::array<CODY2D::Rect, 3> kSplitBars{{
+    {153, 291, 180, 10}, {153, 277, 180, 10}, {153, 303, 180, 10}}};
+constexpr DamageRect kSplitBounds{73, 90, 393, 391};
 constexpr uint16_t kInnerWidth = 178;
 constexpr uint32_t kPcmFullScale = 32768;
 constexpr uint16_t kWhite = UI::Palette::text;
@@ -158,6 +166,119 @@ esp_err_t fill_rows(CODY2D::Surface strip, uint16_t first_row, uint16_t first_co
          static_cast<uint16_t>(right - left), static_cast<uint16_t>(bottom - top)}, color);
 }
 
+// view: Retired audio view; the same controls drive drawing and hit testing.
+// index: Internal slot within kSplitButtons.
+CODY2D::CapsuleControl split_control(const AudioView &view, size_t index)
+{
+    const bool mic = view.page == AudioPage::Microphone;
+    const std::array<uint8_t, 5> masks{0U, 0U, 1U, 2U, 2U};
+    const uint8_t mask = static_cast<uint8_t>(masks[index] << (mic ? 2U : 0U));
+    CODY2D::CapsuleControl button{kSplitButtons[index]};
+    button.corner_radius = UI::kKeyboardActionRadius;
+    button.enabled = mask == 0 || (view.enabled_controls & mask) != 0;
+    return button;
+}
+
+// view: Borrowed native content prepared by the display owner.
+// strip: Borrowed native tile.
+// first_row: Logical y origin of the tile.
+// first_column: Logical x origin of the tile.
+// Exception: Returns the first layout or native draw failure.
+esp_err_t draw_split_rows(const AudioView &view, CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
+{
+    const bool mic = view.page == AudioPage::Microphone;
+    for (size_t i = 1; i < 5; ++i) {
+        const auto &line = view.captions[i];
+        if (line.text.length == 0) continue;
+        const auto error = CODY2D::draw_text_rows(line, line.text.length, strip, first_row, first_column);
+        if (error != ESP_OK) return error;
+    }
+    const uint16_t accent = mic ? kMint : kCyan;
+    for (size_t channel = mic ? 1 : 0; channel < (mic ? 3 : 1); ++channel) {
+        const auto &level = view.levels[channel];
+        const auto &bar = kSplitBars[channel];
+        auto error = fill_rows(strip, first_row, first_column, bar, Theme::audio_meter_border);
+        if (error == ESP_OK) error = fill_rows(strip, first_row, first_column,
+            {static_cast<uint16_t>(bar.x + 1U), static_cast<uint16_t>(bar.y + 1U), kInnerWidth, 8}, Theme::audio_meter_track);
+        if (error == ESP_OK && level.state == MicrophoneLevelState::Current) {
+            error = fill_rows(strip, first_row, first_column,
+                {static_cast<uint16_t>(bar.x + 1U), static_cast<uint16_t>(bar.y + 1U), level.mean_width, 8}, accent);
+            if (error == ESP_OK && mic) error = fill_rows(strip, first_row, first_column,
+                {static_cast<uint16_t>(bar.x + 1U + std::min<uint16_t>(kInnerWidth - 2U, level.peak_offset)),
+                 static_cast<uint16_t>(bar.y + 1U), 2, 8},
+                level.peak_percent >= 90 ? kAmber : kWhite);
+        }
+        if (error != ESP_OK) return error;
+        const auto &status = view.captions[5U + channel];
+        error = CODY2D::draw_text_rows(status, status.text.length, strip, first_row, first_column);
+        if (error != ESP_OK) return error;
+    }
+    constexpr std::array labels{"Speaker", "Microphone", "-", "Max", "+"};
+    const std::array tones{mic ? UI::ButtonTone::Primary : UI::ButtonTone::Positive,
+        mic ? UI::ButtonTone::Positive : UI::ButtonTone::Primary,
+        UI::ButtonTone::Secondary, UI::ButtonTone::Attention, UI::ButtonTone::Secondary};
+    for (size_t i = 0; i < kSplitButtons.size(); ++i) {
+        const auto &bounds = kSplitButtons[i];
+        if (first_row >= bounds.y + bounds.height || first_row + strip.height <= bounds.y ||
+            first_column >= bounds.x + bounds.width || first_column + strip.width <= bounds.x) continue;
+        const auto &font = i == 1 ? Typography::secondary() : Typography::system();
+        CODY2D::CapsuleControl button{};
+        auto error = UI::prepare_keyboard_action(button, font, labels[i], bounds, tones[i], 12);
+        button.enabled = split_control(view, i).enabled;
+        if (error == ESP_OK) error = UI::draw_text_action(button, strip, first_row, first_column);
+        if (error != ESP_OK) return error;
+    }
+    return ESP_OK;
+}
+
+// view: Display-owned storage with no in-flight renderer.
+// page: Either the speaker or microphone controls.
+// value: Selected setting, valid only when available is true.
+// available: Indicates confirmed preference readback.
+// settings_error: Original preference error, if any.
+// levels: Meter values and freshness from the snapshot owner.
+// Exception: Returns the first text layout error.
+esp_err_t prepare_split_audio(AudioView &view, AudioPage page, uint8_t value, bool available,
+    esp_err_t settings_error, const std::array<AudioView::Level, 3> &levels)
+{
+    const bool mic = page == AudioPage::Microphone;
+    const auto accent = mic ? kMint : kCyan;
+    auto &number = view.labels[0];
+    if (available) std::snprintf(number.data(), number.size(), "%u", static_cast<unsigned>(value));
+    const auto &font = available ? HomeFonts::value_font : Typography::monospace_large();
+    auto error = prepare_line(font, available ? number.data() : "--", {73, 194, 320, 46}, accent, view.captions[1]);
+    const bool missing = settings_error == ESP_ERR_NOT_SUPPORTED;
+    const char *detail = missing ? (mic ? "Microphone unavailable" : "Speaker unavailable") :
+        settings_error != ESP_OK ? "Could not apply setting" :
+        !available ? "Setting unavailable" : mic ? "Gain (dB)" : "Volume (%)";
+    if (error == ESP_OK) error = prepare_line(Typography::secondary(), detail, {73, 244, 320, 22},
+        settings_error == ESP_OK || missing ? kMuted : kAmber, view.captions[2]);
+
+    for (size_t channel = mic ? 1 : 0; error == ESP_OK && channel < (mic ? 3 : 1); ++channel) {
+        const auto &level = levels[channel];
+        const auto &bar = kSplitBars[channel];
+        constexpr std::array labels{"Signal", "Mic 1", "Mic 2"};
+        const CODY2D::Rect label_bounds{88, static_cast<uint16_t>(bar.y - 5U), 65, 20};
+        error = UI::prepare_text(Typography::secondary(), labels[channel], label_bounds, kMuted,
+            view.captions[channel == 2 ? 4 : 3], 6);
+        auto &status = view.readouts[channel];
+        const bool current = level.state == MicrophoneLevelState::Current;
+        if (current) {
+            std::snprintf(status.data(), status.size(), "%u%%",
+                static_cast<unsigned>(mic ? level.peak_percent : level.mean_percent));
+        } else {
+            const char *text = level.state == MicrophoneLevelState::Failed ? "Error" :
+                level.state == MicrophoneLevelState::Stale ? "Stale" :
+                level.state == MicrophoneLevelState::Waiting ? (mic ? "Wait" : "Idle") : "N/A";
+            std::snprintf(status.data(), status.size(), "%s", text);
+        }
+        const CODY2D::Rect status_bounds{333, static_cast<uint16_t>(bar.y - 5U), 60, 20};
+        if (error == ESP_OK) error = prepare_line(Typography::secondary(), status.data(), status_bounds,
+            current ? accent : kMuted, view.captions[5U + channel]);
+    }
+    return error;
+}
+
 // state: Immutable display-owned view borrowed through frame retirement.
 // strip: Borrowed native RGB565 tile.
 // first_row: Logical y origin of the tile.
@@ -167,6 +288,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
 {
     const auto *view = static_cast<const AudioView *>(state);
     if (view == nullptr || !view->valid) return result("draw state", ESP_ERR_INVALID_STATE);
+    if (view->page != AudioPage::Combined) return result("draw Audio", draw_split_rows(*view, strip, first_row, first_column));
     for (size_t index = 0; index < view->captions.size(); ++index) {
         const auto &line = view->captions[index];
         const auto error = index == 0 ? ESP_OK :
@@ -215,7 +337,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
 esp_err_t attach_content(const AudioView &view, SceneContent &content)
 {
     content = {};
-    content.bounds = kContentBounds;
+    content.bounds = view.page == AudioPage::Combined ? kContentBounds : kSplitBounds;
     content.state = &view;
     content.revision = view.revision;
     content.draw_rows = draw_rows;
@@ -234,6 +356,7 @@ esp_err_t attach_content(const AudioView &view, SceneContent &content)
 // now_us: Monotonic timestamp obtained after the canonical read.
 // title_font: Immutable native heading glyphs.
 // body_font: Immutable native caption glyphs.
+// page: Requested audio control page.
 // view: Persistent display storage updated after the previous frame retires.
 // content: Receives the prepared borrowed renderer.
 // Exception: Preserves original layout errors and rejects revision overflow.
@@ -241,34 +364,38 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
     const LUNASHELL::CodyPreferencesSnapshot &preferences, esp_err_t preferences_error,
     bool settings_pending, esp_err_t settings_error,
     int64_t now_us, const CODY2D::MonoFont &title_font, const CODY2D::MonoFont &body_font,
-    AudioView &view, SceneContent &content)
+    AudioPage page, AudioView &view, SceneContent &content)
 {
     const std::array<AudioView::Level, 3> levels{
         project_playback(audio, playback_error, now_us), project_level(audio, 0, read_error, now_us),
         project_level(audio, 1, read_error, now_us)};
     const bool volume_valid = preferences_error == ESP_OK && preferences.playback_volume_valid &&
-        preferences.playback_volume_error == ESP_OK && preferences.playback_volume_percent <= 100;
+        preferences.playback_volume_error == ESP_OK && preferences.playback_volume_percent <= LUNASHELL::kSpeakerVolumeMax;
     const bool gain_valid = preferences_error == ESP_OK && preferences.microphone_gain_valid &&
-        preferences.microphone_gain_error == ESP_OK && preferences.microphone_gain_db <= 30 &&
+        preferences.microphone_gain_error == ESP_OK && preferences.microphone_gain_db <= LUNASHELL::kMicrophoneGainMax &&
         preferences.microphone_gain_db % 3 == 0;
     uint8_t controls = 0;
     if (!settings_pending && volume_valid) {
         if (preferences.playback_volume_percent > 0) controls |= 1U;
-        if (preferences.playback_volume_percent < 100) controls |= 2U;
+        if (preferences.playback_volume_percent < LUNASHELL::kSpeakerVolumeMax) controls |= 2U;
     }
     if (!settings_pending && gain_valid) {
         if (preferences.microphone_gain_db > 0) controls |= 4U;
-        if (preferences.microphone_gain_db < 30) controls |= 8U;
+        if (preferences.microphone_gain_db < LUNASHELL::kMicrophoneGainMax) controls |= 8U;
     }
     esp_err_t shown_error = settings_error != ESP_OK ? settings_error : preferences_error;
-    if (shown_error == ESP_OK && !volume_valid && preferences.playback_volume_error != ESP_ERR_NOT_FINISHED)
+    if (page != AudioPage::Microphone && shown_error == ESP_OK && !volume_valid &&
+        preferences.playback_volume_error != ESP_ERR_NOT_FINISHED)
         shown_error = preferences.playback_volume_error != ESP_OK ? preferences.playback_volume_error : ESP_ERR_INVALID_RESPONSE;
-    if (shown_error == ESP_OK && !gain_valid && preferences.microphone_gain_error != ESP_ERR_NOT_FINISHED)
+    if (page != AudioPage::Speaker && shown_error == ESP_OK && !gain_valid &&
+        preferences.microphone_gain_error != ESP_ERR_NOT_FINISHED)
         shown_error = preferences.microphone_gain_error != ESP_OK ? preferences.microphone_gain_error : ESP_ERR_INVALID_RESPONSE;
     const uint8_t volume = volume_valid ? preferences.playback_volume_percent : 0;
     const uint8_t gain = gain_valid ? preferences.microphone_gain_db : 0;
-    if (view.valid && same_level(levels[0], view.levels[0]) && same_level(levels[1], view.levels[1]) &&
-        same_level(levels[2], view.levels[2]) &&
+    const bool output_unchanged = page == AudioPage::Microphone || same_level(levels[0], view.levels[0]);
+    const bool input_unchanged = page == AudioPage::Speaker ||
+        (same_level(levels[1], view.levels[1]) && same_level(levels[2], view.levels[2]));
+    if (view.valid && view.page == page && output_unchanged && input_unchanged &&
         view.playback_volume == volume && view.microphone_gain == gain && view.enabled_controls == controls &&
         view.playback_volume_valid == volume_valid && view.microphone_gain_valid == gain_valid &&
         view.settings_pending == settings_pending && view.settings_error == shown_error &&
@@ -279,76 +406,82 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
     view.valid = false;
     view.captions = {};
     view.captions[0].text = {"Audio", 5};
-    auto error = ESP_OK;
-    if (shown_error != ESP_OK) {
-        std::snprintf(view.legend.data(), view.legend.size(), "Error 0x%lx",
-            static_cast<unsigned long>(static_cast<uint32_t>(shown_error)));
+    esp_err_t error = ESP_OK;
+    if (page != AudioPage::Combined) {
+        const bool mic = page == AudioPage::Microphone;
+        error = prepare_split_audio(view, page, mic ? gain : volume, mic ? gain_valid : volume_valid, shown_error, levels);
     } else {
-        const char *legend = settings_pending ? "Applying..." :
-            (!volume_valid || !gain_valid) ? "Settings unavailable" : "Out% In dB | VU";
-        std::snprintf(view.legend.data(), view.legend.size(), "%s", legend);
-    }
-    const CODY2D::MonoFont *legend_face = nullptr;
-    if (error == ESP_OK) error = Typography::label_font(view.legend.data(), kLegend, body_font, legend_face);
-    if (error == ESP_OK) error = prepare_line(*legend_face, view.legend.data(), kLegend,
-        shown_error == ESP_OK ? kMuted : kAmber, view.captions[1]);
-    for (size_t channel = 0; error == ESP_OK && channel < levels.size(); ++channel) {
-        const auto &level = levels[channel];
-        auto &readout = view.readouts[channel];
-        int written = 0;
-        switch (level.state) {
-        case MicrophoneLevelState::Current:
-            written = channel == 0 ? std::snprintf(readout.data(), readout.size(), "%u",
-                static_cast<unsigned>(level.mean_percent)) :
-                std::snprintf(readout.data(), readout.size(), "%u/%u",
-                    static_cast<unsigned>(level.mean_percent), static_cast<unsigned>(level.peak_percent));
-            break;
-        case MicrophoneLevelState::Failed:
-            written = std::snprintf(readout.data(), readout.size(), "Error");
-            break;
-        default: {
-            const char *status = level.state == MicrophoneLevelState::Waiting ? "Wait" :
-                level.state == MicrophoneLevelState::Stale ? "Stale" : "N/A";
-            written = std::snprintf(readout.data(), readout.size(), "%s", status);
-            break;
+        if (shown_error != ESP_OK) {
+            std::snprintf(view.legend.data(), view.legend.size(), "Error 0x%lx",
+                static_cast<unsigned long>(static_cast<uint32_t>(shown_error)));
+        } else {
+            const char *legend = settings_pending ? "Applying..." :
+                (!volume_valid || !gain_valid) ? "Settings unavailable" : "Out% In dB | VU";
+            std::snprintf(view.legend.data(), view.legend.size(), "%s", legend);
         }
+        const CODY2D::MonoFont *legend_face = nullptr;
+        if (error == ESP_OK) error = Typography::label_font(view.legend.data(), kLegend, body_font, legend_face);
+        if (error == ESP_OK) error = prepare_line(*legend_face, view.legend.data(), kLegend,
+            shown_error == ESP_OK ? kMuted : kAmber, view.captions[1]);
+        for (size_t channel = 0; error == ESP_OK && channel < levels.size(); ++channel) {
+            const auto &level = levels[channel];
+            auto &readout = view.readouts[channel];
+            int written = 0;
+            switch (level.state) {
+            case MicrophoneLevelState::Current:
+                written = channel == 0 ? std::snprintf(readout.data(), readout.size(), "%u",
+                    static_cast<unsigned>(level.mean_percent)) :
+                    std::snprintf(readout.data(), readout.size(), "%u/%u",
+                        static_cast<unsigned>(level.mean_percent), static_cast<unsigned>(level.peak_percent));
+                break;
+            case MicrophoneLevelState::Failed:
+                written = std::snprintf(readout.data(), readout.size(), "Error");
+                break;
+            default: {
+                const char *status = level.state == MicrophoneLevelState::Waiting ? "Wait" :
+                    level.state == MicrophoneLevelState::Stale ? "Stale" : "N/A";
+                written = std::snprintf(readout.data(), readout.size(), "%s", status);
+                break;
+            }
+            }
+            if (written <= 0 || static_cast<size_t>(written) >= readout.size()) return result("format level", ESP_ERR_INVALID_SIZE);
+            const uint16_t top = static_cast<uint16_t>(156U + channel * 50U);
+            auto &label_storage = view.labels[channel];
+            if (channel == 0 && volume_valid) std::snprintf(label_storage.data(), label_storage.size(), "O %u%%",
+                static_cast<unsigned>(volume));
+            else if (channel == 0) std::snprintf(label_storage.data(), label_storage.size(), "O --");
+            else if (channel == 1 && gain_valid) std::snprintf(label_storage.data(), label_storage.size(), "I %udB",
+                static_cast<unsigned>(gain));
+            else if (channel == 1) std::snprintf(label_storage.data(), label_storage.size(), "I --");
+            else std::snprintf(label_storage.data(), label_storage.size(), "Mic2");
+            const char *label = label_storage.data();
+            const CODY2D::Rect label_bounds{143, top, 85, 25};
+            const CODY2D::MonoFont *label_face = nullptr;
+            error = Typography::label_font(label, label_bounds, body_font, label_face);
+            if (error == ESP_OK) error = prepare_line(*label_face, label, label_bounds,
+                channel == 0 ? kCyan : kMint, view.captions[2U + channel * 2U]);
+            if (error == ESP_OK) error = prepare_line(Typography::monospace(), readout.data(), {228, top, 95, 25},
+                level.state == MicrophoneLevelState::Current ? kWhite : kMuted, view.captions[3U + channel * 2U]);
         }
-        if (written <= 0 || static_cast<size_t>(written) >= readout.size()) return result("format level", ESP_ERR_INVALID_SIZE);
-        const uint16_t top = static_cast<uint16_t>(156U + channel * 50U);
-        auto &label_storage = view.labels[channel];
-        if (channel == 0 && volume_valid) std::snprintf(label_storage.data(), label_storage.size(), "O %u%%",
-            static_cast<unsigned>(volume));
-        else if (channel == 0) std::snprintf(label_storage.data(), label_storage.size(), "O --");
-        else if (channel == 1 && gain_valid) std::snprintf(label_storage.data(), label_storage.size(), "I %udB",
-            static_cast<unsigned>(gain));
-        else if (channel == 1) std::snprintf(label_storage.data(), label_storage.size(), "I --");
-        else std::snprintf(label_storage.data(), label_storage.size(), "Mic2");
-        const char *label = label_storage.data();
-        const CODY2D::Rect label_bounds{143, top, 85, 25};
-        const CODY2D::MonoFont *label_face = nullptr;
-        error = Typography::label_font(label, label_bounds, body_font, label_face);
-        if (error == ESP_OK) error = prepare_line(*label_face, label, label_bounds,
-            channel == 0 ? kCyan : kMint, view.captions[2U + channel * 2U]);
-        if (error == ESP_OK) error = prepare_line(Typography::monospace(), readout.data(), {228, top, 95, 25},
-            level.state == MicrophoneLevelState::Current ? kWhite : kMuted, view.captions[3U + channel * 2U]);
-    }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
-    if (error == ESP_OK) error = UI::prepare_text(body_font, "Voice tools", kVoiceTools, kCyan, view.voice_tools, 28);
+        if (error == ESP_OK) error = UI::prepare_text(body_font, "Voice tools", kVoiceTools, kCyan, view.voice_tools, 28);
 #endif
-    view.close = {kClose, {}, 0, 0, true};
-    view.close.icon = CODY2D::ActionIcon::Close;
-    constexpr auto close_tone = UI::ButtonTone::Secondary;
-    UI::style_raised_button(view.close, close_tone);
-    // Center the icon and caption as one group while keeping the original touch rectangle.
-    const CODY2D::Rect close_text{static_cast<uint16_t>(kClose.x + 28U), kClose.y,
-        static_cast<uint16_t>(kClose.width - 28U), kClose.height};
-    if (error == ESP_OK) error = UI::prepare_text(body_font, "Close", close_text,
-        UI::raised_button_ink(close_tone), view.close.caption, 28);
-    if (error == ESP_OK) view.close.icon_center = {
-        static_cast<int16_t>(view.close.caption.origin.x - 16),
-        static_cast<int16_t>(kClose.y + kClose.height / 2U)};
+        view.close = {kClose, {}, 0, 0, true};
+        view.close.icon = CODY2D::ActionIcon::Close;
+        constexpr auto close_tone = UI::ButtonTone::Secondary;
+        UI::style_raised_button(view.close, close_tone);
+        // Center the icon and caption as one group while keeping the original touch rectangle.
+        const CODY2D::Rect close_text{static_cast<uint16_t>(kClose.x + 28U), kClose.y,
+            static_cast<uint16_t>(kClose.width - 28U), kClose.height};
+        if (error == ESP_OK) error = UI::prepare_text(body_font, "Close", close_text,
+            UI::raised_button_ink(close_tone), view.close.caption, 28);
+        if (error == ESP_OK) view.close.icon_center = {
+            static_cast<int16_t>(view.close.caption.origin.x - 16),
+            static_cast<int16_t>(kClose.y + kClose.height / 2U)};
+    }
     if (error != ESP_OK) return result("prepare Audio", error);
     view.levels = levels;
+    view.page = page;
     view.playback_volume = volume;
     view.microphone_gain = gain;
     view.playback_volume_valid = volume_valid;
@@ -367,7 +500,7 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
 // point: Logical touch position matching the visible Close control.
 bool audio_close_at(const AudioView &view, CODY2D::Point point)
 {
-    return view.valid && CODY2D::capsule_contains(view.close, point);
+    return view.valid && view.page == AudioPage::Combined && CODY2D::capsule_contains(view.close, point);
 }
 
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -375,7 +508,7 @@ bool audio_close_at(const AudioView &view, CODY2D::Point point)
 // point: Logical touch position.
 bool audio_voice_tools_at(const AudioView &view, CODY2D::Point point)
 {
-    return view.valid && point.x >= kVoiceTools.x && point.x < kVoiceTools.x + kVoiceTools.width &&
+    return view.valid && view.page == AudioPage::Combined && point.x >= kVoiceTools.x && point.x < kVoiceTools.x + kVoiceTools.width &&
         point.y >= kVoiceTools.y && point.y < kVoiceTools.y + kVoiceTools.height;
 }
 #endif
@@ -385,6 +518,18 @@ bool audio_voice_tools_at(const AudioView &view, CODY2D::Point point)
 AudioAdjustment audio_adjustment_at(const AudioView &view, CODY2D::Point point)
 {
     if (!view.valid) return AudioAdjustment::None;
+    if (view.page != AudioPage::Combined) {
+        const bool mic = view.page == AudioPage::Microphone;
+        const std::array actions{mic ? AudioAdjustment::ShowSpeaker : AudioAdjustment::None,
+            mic ? AudioAdjustment::None : AudioAdjustment::ShowMicrophone,
+            mic ? AudioAdjustment::GainDown : AudioAdjustment::VolumeDown,
+            mic ? AudioAdjustment::GainMax : AudioAdjustment::VolumeMax,
+            mic ? AudioAdjustment::GainUp : AudioAdjustment::VolumeUp};
+        for (size_t i = 0; i < kSplitButtons.size(); ++i) {
+            if (CODY2D::capsule_contains(split_control(view, i), point)) return actions[i];
+        }
+        return AudioAdjustment::None;
+    }
     for (size_t index = 0; index < kAdjustments.size(); ++index) {
         const auto &bounds = kAdjustments[index];
         if ((view.enabled_controls & (1U << index)) != 0 && point.x >= bounds.x && point.y >= bounds.y &&

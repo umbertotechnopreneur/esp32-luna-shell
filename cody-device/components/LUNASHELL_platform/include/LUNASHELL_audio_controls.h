@@ -4,7 +4,23 @@
 #include <stddef.h>
 #include "esp_err.h"
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
 #ifdef __cplusplus
+namespace LUNASHELL {
+inline constexpr uint8_t kSpeakerVolumeMax = 100;
+inline constexpr uint8_t kMicrophoneGainMax = 30;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+inline constexpr uint8_t kSpeakerVolumeDefault = kSpeakerVolumeMax;
+inline constexpr uint8_t kMicrophoneGainDefault = kMicrophoneGainMax;
+#else
+inline constexpr uint8_t kSpeakerVolumeDefault = 90;
+inline constexpr uint8_t kMicrophoneGainDefault = 24;
+#endif
+}
+
 extern "C" {
 #endif
 

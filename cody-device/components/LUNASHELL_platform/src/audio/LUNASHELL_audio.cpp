@@ -102,8 +102,8 @@ std::atomic<esp_err_t> s_cody_output_policy_error{ESP_OK};
 std::atomic_bool s_audio_state_poisoned;
 // The owner retains driver-accepted policy; the settings owner persists it.
 // esp_codec_dev 1.5.11 getters expose driver state, not physical register readback.
-std::atomic<uint8_t> s_user_output_volume{90};
-std::atomic<uint8_t> s_user_input_gain{24};
+std::atomic<uint8_t> s_user_output_volume{LUNASHELL::kSpeakerVolumeDefault};
+std::atomic<uint8_t> s_user_input_gain{LUNASHELL::kMicrophoneGainDefault};
 StaticSemaphore_t s_audio_mutex_control;
 SemaphoreHandle_t s_audio_mutex;
 
