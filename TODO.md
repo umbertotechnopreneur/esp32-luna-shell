@@ -58,6 +58,10 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - Exercise Wi-Fi off and lost mid-request, missing or rejected keys, a timed-out reply and retry from the surviving RAM draft. Confirm that only a deliberate new Send can repeat a request. Verify that a late reply cannot play after cancel or standby.
 - Repeat with output volume zero, Sounds off and quiet hours. Confirm the reply text remains available. Record mixer drain, return to local sounds, allocated PSRAM and the largest free internal memory block during capture, transcription and a spoken answer.
 
+## Standalone 1F on the 1.75C
+
+- Run the Sofi, echo and autonomy cases using the [1F acceptance protocol](docs/cody/standalone-1f-validation.md). Keep physical acoustic, latency and battery measurements pending until the board run.
+
 ## Current owner queue
 
 0. Complete the device-code simulator and native screen atlas under

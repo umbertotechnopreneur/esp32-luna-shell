@@ -3,6 +3,7 @@
 
 #include "CODY_recorded_voice.hpp"
 #include "CODY_openai_credential.hpp"
+#include "CODY_settings.hpp"
 #include "CODY_standalone_profile.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_recorded_voice.hpp"
@@ -34,6 +35,8 @@ LUNASHELL::recorded_voice::Source s_source{};
 std::atomic_bool s_enabled{false};
 std::atomic_uint32_t s_opened{}, s_allowed{}, s_ready{}, s_interrupted{}, s_canceled{}, s_late_rejected{}, s_live_workers{};
 std::array<std::atomic_uint32_t, kSockets> s_markers{};
+constexpr std::array<int16_t, 3> kWakeMarkers{1487, 1879, 2301};
+std::array<std::atomic_uint32_t, kWakeMarkers.size()> s_wake_markers{};
 std::atomic_bool s_review_reply_ready{false};
 std::atomic_uint32_t s_transcriptions{}, s_audio_turns{}, s_text_turns{}, s_review_frames{}, s_review_checksum{};
 constexpr char kTestTranscript[] = "Ciao, Sof\xC3\xAC.";
@@ -176,6 +179,11 @@ esp_err_t live(const char *, LiveHistory &, bool resumed, int64_t deadline, cons
         if (service != ESP_OK) return service;
         if (esp_timer_get_time() >= deadline) return ESP_ERR_TIMEOUT;
         const auto read = io.take_input(io.session.context, pcm, kBlock);
+        if (socket == 1) {
+            for (size_t i = 0; i < read; ++i)
+                for (size_t marker = 0; marker < kWakeMarkers.size(); ++marker)
+                    if (pcm[i] == kWakeMarkers[marker]) ++s_wake_markers[marker];
+        }
         const auto marker = static_cast<int16_t>((socket - 1) * 1111);
         for (size_t i = 0; marker && i < read; ++i)
             if (pcm[i] == marker) ++s_markers[socket];
@@ -255,6 +263,32 @@ LIVE_HOST_API esp_err_t cody_host_standalone_review_state(uint32_t *out, size_t 
 }
 
 LIVE_HOST_API void cody_host_standalone_live_ready(unsigned socket) { s_allowed = socket; }
+
+// age_ms: Age of a synthetic detector result. No acoustic recognition is run at this boundary.
+// Exception: Rejects timestamps outside the native monotonic clock range.
+LIVE_HOST_API esp_err_t cody_host_standalone_live_wake(uint32_t age_ms)
+{
+    const auto observed = esp_timer_get_time() - static_cast<int64_t>(age_ms) * 1000;
+    if (observed <= 0) return ESP_ERR_INVALID_ARG;
+    return LUNASHELL::DeviceSnapshotService::instance().reportVoice(
+        LUNASHELL::VoiceState::Listening, ESP_OK, observed);
+}
+
+// enabled: Real Sofia setting applied to the isolated simulator preferences.
+// Exception: Preserves the settings owner's storage and publication errors.
+LIVE_HOST_API esp_err_t cody_host_standalone_live_sofia(bool enabled)
+{
+    return CODY::persist_companion_preference(CODY::PreferenceId::Sofia, enabled ? 1U : 0U);
+}
+
+// out and capacity: Counts of old lead-in, retained tail and post-wake samples sent on socket one.
+// Exception: Requires the exact receipt size.
+LIVE_HOST_API esp_err_t cody_host_standalone_live_wake_pcm(uint32_t *out, size_t capacity)
+{
+    if (!out || capacity != s_wake_markers.size()) return ESP_ERR_INVALID_ARG;
+    for (size_t i = 0; i < s_wake_markers.size(); ++i) out[i] = s_wake_markers[i].load();
+    return ESP_OK;
+}
 
 LIVE_HOST_API esp_err_t cody_host_standalone_live_feed(int16_t sample, bool speech, uint32_t frames)
 {
