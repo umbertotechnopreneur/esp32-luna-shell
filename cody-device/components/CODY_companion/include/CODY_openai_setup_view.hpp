@@ -7,11 +7,11 @@
 namespace CODY {
 
 enum class OpenAISetupPage : uint8_t {
-    Starting, Scan, Connection, Fingerprint, Review, Saving, Saved, Rejected, Expired, Failed,
+    Starting, Scan, Connection, Review, Saving, Saved, Rejected, Expired, Failed,
 };
 
 enum class OpenAISetupControl : uint8_t {
-    None, Back, Details, Fingerprint, Scan, Approve, Reject, Retry, Done, Wifi,
+    None, Back, Details, Scan, Approve, Reject, Retry, Done, Wifi,
 };
 
 struct OpenAISetupViewModel {

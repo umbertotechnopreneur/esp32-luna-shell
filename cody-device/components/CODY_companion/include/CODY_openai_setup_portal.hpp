@@ -16,10 +16,9 @@ struct OpenAISetupPortalSnapshot {
     char ip[16]{};
     char url[48]{};
     char password[kOpenAISetupPasswordLength + 1]{};
-    char fingerprint[65]{};
 };
 
-// No parameters. Starts one owner-requested HTTPS session on the current Wi-Fi station address.
+// No parameters. Starts one owner-requested HTTP session on the current Wi-Fi station address.
 // Exception: Returns network, TLS identity, listener or worker admission errors.
 esp_err_t start_openai_setup_portal();
 

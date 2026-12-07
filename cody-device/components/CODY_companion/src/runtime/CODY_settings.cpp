@@ -57,6 +57,8 @@ constexpr char kSetupProgressKey[] = "cody_setup";
 constexpr char kShakeKey[] = "cody_shake";
 constexpr char kSoundsKey[] = "cody_sounds";
 constexpr char kScreensaverKey[] = "cody_saver";
+constexpr char kScreensaverClockKey[] = "cody_sav_clock";
+constexpr char kScreensaverDelayKey[] = "cody_sav_delay";
 constexpr char kCounterModeKey[] = "cody_counter";
 constexpr char kCounterPinKey[] = "cody_ctr_pin";
 constexpr char kWeeklyAlarmKey[] = "cody_walarm";
@@ -558,20 +560,54 @@ esp_err_t persist_audio_preference(PreferenceId preference, uint32_t value)
     return error != ESP_OK ? error : publication_error;
 }
 
-// value: Explicit zero/one choice; the dispatcher rejects other values.
-// Exception: Preserves real snapshot, persistence/readback and publication failures.
-esp_err_t persist_screensaver(uint32_t value)
+constexpr bool valid_screensaver_delay(uint32_t seconds)
+{
+    return seconds >= kScreensaverMinDelaySeconds && seconds <= kScreensaverMaxDelaySeconds;
+}
+
+// seconds: Assigned only after a strict read or a durable first-run default.
+esp_err_t load_screensaver_delay(uint16_t &seconds)
+{
+    uint32_t stored = 0;
+    auto error = LUNASHELL::UserSettingsService::instance().getUInt32(kScreensaverDelayKey, &stored);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        stored = kScreensaverDefaultDelaySeconds;
+        error = save_preference_uint32(kScreensaverDelayKey, stored);
+    }
+    if (error != ESP_OK) return error;
+    if (!valid_screensaver_delay(stored)) return ESP_ERR_INVALID_ARG;
+    seconds = static_cast<uint16_t>(stored);
+    return ESP_OK;
+}
+
+// preference: Independent screensaver switch, clock switch or delay.
+// value: Exact requested switch value or seconds, validated by the dispatcher.
+// Exception: Preserves snapshot, persistence/readback and publication failures.
+esp_err_t persist_screensaver_preference(PreferenceId preference, uint32_t value)
 {
     std::lock_guard<std::mutex> guard(s_preferences_mutex);
     LUNASHELL::CodyOptionsObservation observed{};
     auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
     const auto read_error = snapshots.readCodyOptionsObservation(observed);
     if (read_error != ESP_OK) return read_error;
-    const auto error = save_preference_uint32(kScreensaverKey, value);
-    observed.preferences.screensaver_valid = error == ESP_OK;
-    observed.preferences.screensaver_error = error;
-    if (error == ESP_OK) observed.preferences.screensaver_enabled = value == 1U;
-    const auto publication_error = snapshots.reportCodyPreferences(observed.preferences);
+    auto &prefs = observed.preferences;
+    const bool delay = preference == PreferenceId::ScreensaverDelaySeconds;
+    const bool clock = preference == PreferenceId::ScreensaverClock;
+    const auto error = save_preference_uint32(delay ? kScreensaverDelayKey :
+        clock ? kScreensaverClockKey : kScreensaverKey, value);
+    if (delay) {
+        prefs.screensaver_delay_valid = error == ESP_OK;
+        prefs.screensaver_delay_error = error;
+        if (error == ESP_OK) prefs.screensaver_delay_seconds = static_cast<uint16_t>(value);
+    } else {
+        auto &valid = clock ? prefs.screensaver_clock_valid : prefs.screensaver_valid;
+        auto &reported_error = clock ? prefs.screensaver_clock_error : prefs.screensaver_error;
+        auto &enabled = clock ? prefs.screensaver_clock_enabled : prefs.screensaver_enabled;
+        valid = error == ESP_OK;
+        reported_error = error;
+        if (error == ESP_OK) enabled = value == 1U;
+    }
+    const auto publication_error = snapshots.reportCodyPreferences(prefs);
     if (publication_error != ESP_OK) {
         ESP_LOGE(kTag, "Screensaver preference publication failed (%s)", esp_err_to_name(publication_error));
     }
@@ -763,6 +799,12 @@ static esp_err_t load_companion_preferences_locked()
     preferences.screensaver_error = storage_error == ESP_OK
         ? load_switch(kScreensaverKey, false, preferences.screensaver_enabled) : storage_error;
     preferences.screensaver_valid = preferences.screensaver_error == ESP_OK;
+    preferences.screensaver_clock_error = storage_error == ESP_OK
+        ? load_switch(kScreensaverClockKey, true, preferences.screensaver_clock_enabled) : storage_error;
+    preferences.screensaver_clock_valid = preferences.screensaver_clock_error == ESP_OK;
+    preferences.screensaver_delay_error = storage_error == ESP_OK
+        ? load_screensaver_delay(preferences.screensaver_delay_seconds) : storage_error;
+    preferences.screensaver_delay_valid = preferences.screensaver_delay_error == ESP_OK;
     preferences.counter_mode_error = storage_error == ESP_OK
         ? load_switch(kCounterModeKey, true, preferences.counter_mode_enabled) : storage_error;
     preferences.counter_mode_valid = preferences.counter_mode_error == ESP_OK;
@@ -798,9 +840,11 @@ static esp_err_t load_companion_preferences_locked()
         ESP_LOGE(kTag, "Optional ring preferences unavailable: quota=%s battery=%s",
             esp_err_to_name(preferences.assistant_quota_ring_error), esp_err_to_name(preferences.battery_ring_error));
     }
-    if (!preferences.screensaver_valid) {
-        ESP_LOGE(kTag, "Optional screensaver preference unavailable (%s)",
-            esp_err_to_name(preferences.screensaver_error));
+    if (!preferences.screensaver_valid || !preferences.screensaver_clock_valid ||
+        !preferences.screensaver_delay_valid) {
+        ESP_LOGE(kTag, "Optional screensaver preferences unavailable: switch=%s clock=%s delay=%s",
+            esp_err_to_name(preferences.screensaver_error), esp_err_to_name(preferences.screensaver_clock_error),
+            esp_err_to_name(preferences.screensaver_delay_error));
     }
     LUNASHELL::CodyOptionsObservation previous;
     const esp_err_t projection_error = LUNASHELL::DeviceSnapshotService::instance().readCodyOptionsObservation(previous);
@@ -1058,13 +1102,17 @@ esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value)
         return ESP_ERR_NOT_SUPPORTED;
 #endif
     }
-    if (preference == PreferenceId::Screensaver) {
+    if (preference == PreferenceId::ScreensaverDelaySeconds) {
+        if (!valid_screensaver_delay(value)) return ESP_ERR_INVALID_ARG;
+        return persist_screensaver_preference(preference, value);
+    }
+    if (preference == PreferenceId::Screensaver || preference == PreferenceId::ScreensaverClock) {
         if (value > 1U) {
             ESP_LOGE(kTag, "Screensaver preference rejected value=%lu (%s)",
                 static_cast<unsigned long>(value), esp_err_to_name(ESP_ERR_INVALID_ARG));
             return ESP_ERR_INVALID_ARG;
         }
-        return persist_screensaver(value);
+        return persist_screensaver_preference(preference, value);
     }
     if (preference == PreferenceId::Brightness) {
         return LUNASHELL_display_set_brightness_percent(value);

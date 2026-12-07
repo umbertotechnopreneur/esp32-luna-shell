@@ -14,6 +14,7 @@ namespace {
 constexpr int16_t kGlobeLeft = 105;
 constexpr int16_t kGlobeTop = 47;
 constexpr uint16_t kExtent = 256;
+constexpr int16_t kGlobeOnlyTop = (466 - kExtent) / 2;
 constexpr CODY2D::Rect kDateBounds{43, 305, 380, 38};
 constexpr CODY2D::Rect kTimeBounds{133, 347, 200, 50};
 constexpr std::array<const char *, 7> kWeekdays{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
@@ -115,17 +116,20 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
         !CODY2D::valid_rgb565_byte_order(strip.byte_order)) return ESP_ERR_INVALID_ARG;
     const auto &view = *static_cast<const ScreensaverPresentation *>(state);
     const auto &pixels = view.pixels;
-    auto error = CODY2D::draw_text_rows(view.date_line, view.date_line.text.length, strip, first_row, first_column);
-    if (error == ESP_OK && view.time_line.valid)
-        error = CODY2D::draw_text_rows(view.time_line, view.time_line.text.length, strip, first_row, first_column);
-    if (error != ESP_OK) return error;
-    const int top = std::max<int>(first_row, kGlobeTop);
-    const int bottom = std::min<int>(first_row + strip.height, kGlobeTop + kExtent);
+    if (view.show_clock) {
+        auto error = CODY2D::draw_text_rows(view.date_line, view.date_line.text.length, strip, first_row, first_column);
+        if (error == ESP_OK && view.time_line.valid)
+            error = CODY2D::draw_text_rows(view.time_line, view.time_line.text.length, strip, first_row, first_column);
+        if (error != ESP_OK) return error;
+    }
+    const auto globe_top = view.show_clock ? kGlobeTop : kGlobeOnlyTop;
+    const int top = std::max<int>(first_row, globe_top);
+    const int bottom = std::min<int>(first_row + strip.height, globe_top + kExtent);
     const int left = std::max<int>(first_column, kGlobeLeft);
     const int right = std::min<int>(first_column + strip.width, kGlobeLeft + kExtent);
     if (top >= bottom || left >= right) return ESP_OK;
     for (int y = top; y < bottom; ++y) {
-        const unsigned dy = static_cast<unsigned>(y - kGlobeTop);
+        const unsigned dy = static_cast<unsigned>(y - globe_top);
         const size_t source_row = (dy / kScale) * ScreensaverPresentation::kGrid;
         auto *destination = strip.pixels + static_cast<size_t>(y - first_row) * strip.stride + (left - first_column);
         // Reuse the expanded row when a tile contains multiple rows of one grid cell.
@@ -205,16 +209,24 @@ void update_screensaver(ScreensaverModel &model, bool eligible, int64_t last_int
         ESP_LOGW("CODY_screensaver", "Screensaver preference unavailable (%s)", esp_err_to_name(error));
     }
     model.settings_error = error;
-    if (!available || !observed.preferences.screensaver_enabled || !eligible || now_us < 0) {
-        model.phase = available && observed.preferences.screensaver_enabled
+    const auto &preferences = observed.preferences;
+    model.show_clock = !preferences.screensaver_clock_valid || preferences.screensaver_clock_error != ESP_OK ||
+        preferences.screensaver_clock_enabled;
+    const auto delay = preferences.screensaver_delay_seconds;
+    const bool delay_valid = preferences.screensaver_delay_valid && preferences.screensaver_delay_error == ESP_OK &&
+        delay >= kScreensaverMinDelaySeconds && delay <= kScreensaverMaxDelaySeconds;
+    model.delay_seconds = delay_valid ? delay : kScreensaverDefaultDelaySeconds;
+    if (!available || !preferences.screensaver_enabled || !eligible || now_us < 0) {
+        model.phase = available && preferences.screensaver_enabled
             ? ScreensaverPhase::Waiting : ScreensaverPhase::Disabled;
         model.eligible_since_us = -1;
         return;
     }
     if (model.eligible_since_us < 0 || now_us < model.eligible_since_us) model.eligible_since_us = now_us;
     const int64_t idle_since = std::max(model.eligible_since_us, last_interaction_us);
+    const int64_t delay_us = static_cast<int64_t>(model.delay_seconds) * 1000000LL;
     if ((!admit_entry && model.phase != ScreensaverPhase::Visible) ||
-        now_us < idle_since || now_us - idle_since < kScreensaverDelayUs) {
+        now_us < idle_since || now_us - idle_since < delay_us) {
         model.phase = ScreensaverPhase::Waiting;
         return;
     }
@@ -234,17 +246,24 @@ esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::Cl
     ScreensaverPresentation &presentation, SceneContent &content)
 {
     if (model.phase != ScreensaverPhase::Visible) return ESP_ERR_INVALID_STATE;
-    const bool available = has_local_time(clock);
-    const bool readout_changed = !presentation.valid || (available ?
-        (presentation.minute != clock.local_minute || presentation.month != clock.local_month ||
-         presentation.day != clock.local_day || presentation.weekday != clock.local_weekday) :
-        presentation.minute != 1440);
+    const bool available = model.show_clock && has_local_time(clock);
+    const bool readout_changed = !presentation.valid || presentation.show_clock != model.show_clock ||
+        (model.show_clock && (available ?
+            (presentation.minute != clock.local_minute || presentation.month != clock.local_month ||
+             presentation.day != clock.local_day || presentation.weekday != clock.local_weekday) :
+            presentation.minute != 1440));
     const bool globe_changed = !presentation.valid || presentation.frame != model.frame;
     if (readout_changed || globe_changed) {
         if (presentation.revision == std::numeric_limits<uint32_t>::max()) return ESP_ERR_INVALID_STATE;
         if (readout_changed) {
-            const auto error = prepare_readout(clock, available, presentation);
-            if (error != ESP_OK) return error;
+            if (model.show_clock) {
+                const auto error = prepare_readout(clock, available, presentation);
+                if (error != ESP_OK) return error;
+            } else {
+                presentation.date_line = {};
+                presentation.time_line = {};
+            }
+            presentation.show_clock = model.show_clock;
             presentation.minute = available ? clock.local_minute : 1440;
             presentation.month = clock.local_month;
             presentation.day = clock.local_day;

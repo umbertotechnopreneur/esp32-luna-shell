@@ -410,7 +410,7 @@
         "waveshare__esp_lcd_touch_cst9217",
         "espressif__esp_lcd_panel_io_additions",
         "espressif__network_provisioning",
-        "esp_https_server",
+        "esp_http_server",
         "esp_http_client",
         "tcp_transport",
         "espressif__cjson",

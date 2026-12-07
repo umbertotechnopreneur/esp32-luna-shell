@@ -435,7 +435,7 @@ The first minute starts offline. Muse opens one eye, stretches and invites a tou
 |---|---|---|
 | **On Cody, from a fresh device** | Touch Wi-Fi scan, SSID selection, keyboard password entry, join and Back. No phone required. | Keep this the simplest complete route. The current visible 64-byte editor suits short names. Use the on-device keyboard for the Wi-Fi password. After Wi-Fi setup, the owner can paste the project key in a phone or computer browser on the same network. |
 | **Bluetooth LE, phone nearby** | User-started Espressif Wi-Fi provisioning, QR and a new proof of possession for each Security 1 attempt. A device with no saved network can use this route. | Use this route for Wi-Fi provisioning. Close it after success, cancel or expiry. Once Cody joins the network, open Web setup from Preferences to configure a personal OpenAI key. |
-| **Pair over an existing Wi-Fi network** | Station mode, current IP/status and the existing read-only device API. Phone and Cody can already be on the same LAN or hotspot. | Open the password-protected HTTPS setup portal from the display. Profiles that already include the separate read-only diagnostics service retain it. If a guest network or hotspot isolates clients, use a Wi-Fi network where the browser can reach Cody. |
+| **Pair over an existing Wi-Fi network** | Station mode, current IP/status and the existing read-only device API. Phone and Cody can already be on the same LAN or hotspot. | Open the password-protected local HTTP setup portal from the display. Profiles that already include the separate read-only diagnostics service retain it. If a guest network or hotspot isolates clients, use a Wi-Fi network where the browser can reach Cody. |
 | **Neither device has a shared network** | The keyboard can join a network and BLE can bootstrap one. | For phase one, present those routes immediately. A temporary SoftAP would be a separate capability with its own authenticated setup, radio transition and timeout. It can be evaluated later if owner trials show a real gap. |
 
 Pairing is a local setup convenience. Removing the phone after onboarding leaves every normal hardware, pet and direct voice operation available. Keep setup behind one visible action and keep Care, Talk and Appearance on the character-led experience. A power interruption returns to the first unfinished step, preserving already confirmed identity and settings. Report Wi-Fi ready, credential accepted for local storage and a successful provider response as three separate outcomes. [Wi-Fi setup](navigation.md) · [BLE provisioning](../bsp/services/connectivity-pairing.md) · [Read-only device API](../bsp/services/http-device-api.md) · [Touch keyboard](../../cody-device/components/CODY_companion/include/CODY_text_entry.hpp)
@@ -447,15 +447,14 @@ The current flash eSpeak package carries 827,224 bytes of principal English data
 
 ### Milestone 1C.1 · Local Web setup
 
-The standalone firmware contains the Web setup route and its local HTTPS page. It can be opened any time after **Skip pairing**. The setup browser needs to reach Cody on the same Wi-Fi. A phone camera suffices, and the address can also be typed into a browser. Neither a PC nor an external server is required. Firmware build, browser compatibility, certificate trust on phones and physical acceptance remain pending. [Acceptance checklist](../../TODO.md#standalone-1c1-on-the-175c)
+The standalone firmware contains the Web setup route and its local HTTP page. It can be opened any time after **Skip pairing**. The setup browser needs to reach Cody on the same Wi-Fi. A phone camera suffices, and the address can also be typed into a browser. Neither a PC nor an external server is required. Opening the alpha portal requires access to Cody on the local network. [Acceptance checklist](../../TODO.md#standalone-1c1-on-the-175c)
 
 | Where | What the owner sees and does |
 |---|---|
 | **Home → BOOT → Preferences → Web setup** | Cody opens a five-minute session on its Wi-Fi station address. Without a usable address it offers **Set up Wi-Fi**, **Retry** or **Done**. The owner can keep using Muse offline. |
-| **Cody · QR and Details** | Scan the 268 × 268 QR with a phone. Tap the QR or **Details** for the complete HTTPS address, a separate IP line, the session password and remaining time. The code encodes only the address. **QR code** returns to the same QR. **Cancel** closes the route. |
-| **Cody · View fingerprint** | Open the browser certificate details and match all four rows of the SHA-256 fingerprint to Cody's display before trusting that device certificate or entering its password. **Back** returns to the previous page. |
-| **Browser · Sign in** | A Muse sign-in page asks for the password on Cody. After sign-in, the browser receives a short-lived secure session cookie. Viewing preferences and submitting changes require that session. |
-| **Browser · Il tuo Cody** | The Italian page shows Muse and two sections. **Dispositivo** offers brightness from 10% to 100%, volume from 0% to 100%, Sounds and the original Screensaver. **Applica** submits each preference separately. **OpenAI** accepts a project key in a masked field and sends it to Cody for local confirmation. |
+| **Cody · QR and Details** | Scan the 268 × 268 QR with a phone. Tap the QR or **Details** for the complete HTTP address, a separate IP line, the session password and remaining time. The code encodes only the address. **QR code** returns to the same QR. **Cancel** closes the route. |
+| **Browser · Sign in** | A Muse sign-in page asks for the password on Cody. After sign-in, the browser receives a short-lived session cookie. Viewing preferences and submitting changes require that session. |
+| **Browser · Il tuo Cody** | The Italian page shows Muse and two sections. **Dispositivo** offers brightness from 10% to 100%, volume from 0% to 100%, Sounds and Screensaver. The screensaver settings include an optional clock and a delay from 5 to 300 seconds. **Applica** submits each preference separately. **OpenAI** accepts a project key in a masked field and sends it to Cody for local confirmation. |
 | **Cody · Device approval** | When a key arrives, choose **Approve** to use it or **Reject** to discard the candidate. Rejection preserves a previously accepted key. The result identifies whether the accepted key survives restart. **Done** returns to Preferences. |
 
 The page serves its portrait, styles and scripts from Cody. Enter the displayed password once per browser session with or without JavaScript. The script updates controls and feedback in place. With JavaScript disabled, standard HTML forms use the same authenticated session. Three footer links lead to the owner's website, the project and the manifesto. [Umberto Giacobbi](https://umbertogiacobbi.biz) · [ESP32 Luna Shell on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare Manifesto](https://umbertogiacobbi.biz/vibeware/manifesto)
@@ -464,11 +463,11 @@ The page serves its portrait, styles and scripts from Cody. Enter the displayed 
 flowchart TD
     Home["Muse Home, including offline"] -->|BOOT then Preferences| Web["Web setup on Cody"]
     Web -->|Wi-Fi unavailable| Join["Set up Wi-Fi or return to Muse"]
-    Web -->|Station IPv4 available| QR["Cody shows HTTPS address QR"]
-    QR -->|Tap QR or Details| Details["URL, password and certificate fingerprint"]
+    Web -->|Station IPv4 available| QR["Cody shows HTTP address QR"]
+    QR -->|Tap QR or Details| Details["URL and password"]
     QR -->|Scan from phone| Browser["Browser on the same Wi-Fi"]
-    Details -->|Type URL or check certificate| Browser
-    Browser -->|Enter displayed password| Auth["Cody issues short-lived secure cookie"]
+    Details -->|Type URL| Browser
+    Browser -->|Enter displayed password| Auth["Cody issues a short-lived cookie"]
     Auth -->|Submit one setting| Pref["Cody applies that preference"]
     Auth -->|Submit project key| Review["Confirm on Cody"]
     Review -->|Approve| Storage["AES-GCM ciphertext in NVS"]
@@ -482,13 +481,13 @@ Cody issues a fresh password for each session. Five failed password attempts, se
 
 ### Credential storage on the 1.75C
 
-Open **Preferences → Web setup** on Cody. Scan the QR from a phone on the same Wi-Fi, enter the session password in the local HTTPS page and submit the project key. Approve the save on Cody. Live and Record & review read the same saved key after reboot. The phone is needed for setup and later key changes.
+Open **Preferences → Web setup** on Cody. Scan the QR from a phone on the same Wi-Fi, enter the session password in the local HTTP page and submit the project key. Approve the save on Cody. Live and Record & review read the same saved key after reboot. The phone is needed for setup and later key changes.
 
-For the lab alpha, the OpenAI credential is stored as AES-256-GCM ciphertext in NVS. Cody generates a wrapping key and stores it locally alongside the encrypted credential in a separate NVS record. A full flash read can recover both records. The profile leaves hardware flash encryption disabled and keeps the local web certificate in RAM.
+For the lab alpha, the OpenAI credential is stored as AES-256-GCM ciphertext in NVS. Cody generates a wrapping key and stores it locally alongside the encrypted credential in a separate NVS record. A full flash read can recover both records. The alpha profile leaves hardware flash encryption disabled. The temporary setup page uses HTTP, so data sent from the phone is unencrypted in transit over the local network. Connections from Cody to OpenAI use HTTPS.
 
 **Preferences → Replay setup** restarts Cody and replays the first-run sequence with the saved name and color available. It updates only the setup step and intro cues. The network settings and saved OpenAI credential stay in place.
 
-The original globe screensaver is available on offline Home. Enable **Screensaver** in Preferences or on the web page. Muse first shows its sleeping expression, then the globe appears while the panel is awake. Touch or shake returns to Muse. The setup screen keeps its own controls until the owner leaves or the session expires. The historical HTTP diagnostics service remains available in repository profiles that include it. The standalone profile enables the temporary HTTPS setup route and leaves the historical diagnostics listener disabled. [Globe renderer](../../cody-device/components/CODY_companion/src/scenes/CODY_screensaver.cpp) · [Historical HTTP service](../bsp/services/http-device-api.md)
+The original globe screensaver is available on offline Home. Enable **Screensaver** in Preferences or on the web page. The globe appears once the chosen inactivity delay elapses while Home is eligible. The date and time can be hidden. The initial settings show date and time after 15 seconds. Touch or shake returns to Muse. The setup screen keeps its own controls until the owner leaves or the session expires. The historical HTTP diagnostics service remains available in repository profiles that include it. The standalone profile enables the temporary HTTP setup route and leaves the historical diagnostics listener disabled. [Globe renderer](../../cody-device/components/CODY_companion/src/scenes/CODY_screensaver.cpp) · [Historical HTTP service](../bsp/services/http-device-api.md)
 
 The Platform lets the signed-in owner create a project key. A personal device storing that key can make billable requests if someone obtains it. OpenAI recommends keeping long-lived keys on a backend for distributed client applications. A Realtime client secret has a limited lifetime and its issuer must already have an authorized credential. Sign in with ChatGPT offers eligible Responses requests for participating apps. Its documented scope does not establish access to the voice endpoints used here. [Project keys](https://developers.openai.com/api/docs/guides/api-keys) · [Key safety](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety) · [Realtime client secrets](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create) · [Sign in with ChatGPT](https://developers.openai.com/siwc/quickstart)
 

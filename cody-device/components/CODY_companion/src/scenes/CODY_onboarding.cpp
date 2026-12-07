@@ -123,14 +123,13 @@ constexpr bool kDeviceFirstSetup = false;
 #endif
 constexpr char kInstallUrl[] = "https://play.google.com/store/apps/details?id=com.espressif.provble";
 constexpr char kAppleInstallUrl[] = "https://apps.apple.com/app/esp-ble-provisioning/id1473590141";
-constexpr CODY2D::Rect kHomePairButton{73, 282, 320, 48};
-constexpr CODY2D::Rect kHomeLocalWifiButton{83, 337, 300, 48};
-// Three display pixels per source cell keep Cody sharp between the radio name and actions.
-constexpr CODY2D::Rect kHomeMenuMascot{137, 106, 192, 192};
+constexpr CODY2D::Rect kHomePairButton{83, 282, 300, 52};
+constexpr CODY2D::Rect kHomeLocalWifiButton{83, 340, 300, 52};
+constexpr CODY2D::Rect kHomeMenuMascot{157, 125, 152, 152};
 constexpr CODY2D::Rect kRestartMascot{137, 190, 192, 192};
-constexpr CODY2D::Rect kIntroApple{112, 305, 110, 70};
-constexpr CODY2D::Rect kIntroAndroid{244, 305, 110, 70};
-constexpr DamageRect kHomeMenuContent{73, 80, 393, 385};
+constexpr CODY2D::Rect kIntroApple{105, 304, 116, 75};
+constexpr CODY2D::Rect kIntroAndroid{245, 304, 116, 75};
+constexpr DamageRect kHomeMenuContent{73, 80, 393, 392};
 constexpr CODY2D::Rect kAndroidButton{83, 154, 145, 42};
 constexpr CODY2D::Rect kAppleButton{238, 154, 145, 42};
 // Largest centered square below the title whose corners remain inside the round panel.
@@ -902,7 +901,6 @@ bool s_first_run_guide_replay = false;
 // A single immutable profile travels with each admitted write; only the internal-stack worker writes NVS.
 OpenAISetupViewModel s_web_view{};
 OpenAISetupControl s_web_contact = OpenAISetupControl::None;
-OpenAISetupPage s_web_fingerprint_parent = OpenAISetupPage::Connection;
 uint32_t s_web_revision = 0;
 uint32_t s_web_retired_revision = 0;
 bool s_web_start_pending = false;
@@ -927,6 +925,7 @@ constexpr MuseAppearance kMusePresets[] = {
     {259, 91, false}, {292, 70, false}, {325, 96, false}, {0, 100, true},
 };
 std::array<uint16_t, std::size(kMusePresets)> s_muse_swatches{};
+std::array<CODY2D::CapsuleControl, 3> s_muse_buttons{};
 
 // index: Preset index in the four-column palette, shared by drawing and touch.
 constexpr CODY2D::Rect muse_preset_bounds(size_t index)
@@ -999,7 +998,7 @@ StaticTask_t s_worker_control{};
 #ifdef ESP_PLATFORM
 // Actions delegate persisted writes to the internal NVS executor.
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-// This worker creates the temporary TLS certificate and starts HTTPS before encoding the URL QR.
+// This worker starts the temporary local HTTP listener before encoding the URL QR.
 // ESP-IDF xTaskCreateStatic receives stack capacity in bytes.
 constexpr size_t kStandaloneActionStackBytes = 12U * 1024U;
 EXT_RAM_BSS_ATTR StackType_t s_worker_stack[kStandaloneActionStackBytes / sizeof(StackType_t)]{};
@@ -1320,7 +1319,7 @@ void execute_command(const Command &command, Result &result)
         if (result.error == ESP_OK) {
             OpenAISetupPortalSnapshot portal{};
             read_openai_setup_portal(portal);
-            // The QR carries only the HTTPS address. Its temporary password is shown separately on Cody.
+            // The QR carries only the HTTP address. Its temporary password is shown separately on Cody.
             if (portal.state == OpenAISetupPortalState::Listening) {
                 const auto qr_error = encode_qr(portal.url, result.qr);
                 if (qr_error != ESP_OK) result.qr = {}; // The same URL is available as text.
@@ -1650,7 +1649,7 @@ void action_worker(void *context)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        // Cancel even when a forced route exit came before TLS startup returned its session id.
+        // Cancel even when a forced route exit came before the listener returned its session id.
         if (s_web_cleanup_pending.exchange(false, std::memory_order_acq_rel)) {
             const auto stopped = stop_openai_setup_portal(0);
             if (stopped != ESP_OK) ESP_LOGW(kTag, "Web setup cleanup failed (%s)", esp_err_to_name(stopped));
@@ -2529,7 +2528,7 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
     if (s_home_wifi_flow && s_route == Route::Invitation05) {
         if (action == OnboardingAction::PairCody) {
             s_view.action_second_line = {};
-            return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Bluetooth, Theme::primary_muted,
+            return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Bluetooth, UI::ButtonTone::Secondary,
                 kHomePairButton, enabled, s_view.action);
         }
         return prepare_button(action, label, kHomePairButton, enabled, false,
@@ -2611,7 +2610,7 @@ esp_err_t prepare_alternative(OnboardingAction action, bool enabled)
     }
     if (s_home_wifi_flow && s_route == Route::Invitation05 && action == OnboardingAction::LocalWifi) {
         s_view.alternative_second_line = {};
-        return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Wifi, Theme::secondary_default,
+        return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Wifi, UI::ButtonTone::Positive,
             kHomeLocalWifiButton, enabled, s_view.alternative);
     }
     if (s_home_wifi_flow && s_route == Route::Install06 && action == OnboardingAction::AndroidApp) {
@@ -2834,12 +2833,30 @@ esp_err_t draw_wifi_menu(const ContentView &view, CODY2D::Surface strip, uint16_
     return error;
 }
 
+// control: Receives one labeled platform key with room above its caption for the logo.
+esp_err_t prepare_platform_choice(CODY2D::CapsuleControl &control, const char *label, CODY2D::Rect bounds)
+{
+    control = CODY2D::CapsuleControl{bounds};
+    control.corner_radius = UI::kKeyboardActionRadius;
+    UI::style_raised_button(control, UI::ButtonTone::Primary);
+    constexpr uint16_t logo_slot_height = 42;
+    return UI::prepare_text(Typography::system(), label,
+        {bounds.x, static_cast<uint16_t>(bounds.y + logo_slot_height), bounds.width,
+         static_cast<uint16_t>(bounds.height - logo_slot_height - control.lip_height)},
+        UI::raised_button_ink(UI::ButtonTone::Primary), control.caption, 8);
+}
+
+// view: Prepared iPhone and Android keys.
 // strip: Borrowed tile; coordinates and RGB565 byte order remain native to CODY2D.
 // first_row: Logical y coordinate of this tile.
 // first_column: Logical x coordinate of this tile.
 // Exception: Returns the original raster failure.
-esp_err_t draw_platform_choices(CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
+esp_err_t draw_platform_choices(const ContentView &view, CODY2D::Surface strip,
+    uint16_t first_row, uint16_t first_column)
 {
+    auto error = CODY2D::draw_capsule_rows(view.action, strip, first_row, first_column);
+    if (error == ESP_OK) error = CODY2D::draw_capsule_rows(view.alternative, strip, first_row, first_column);
+    if (error != ESP_OK) return error;
     static constexpr const char *apple[] = {
         "......##....", ".....##.....", "............", "...###.###..", ".##########.",
         "#########...", "########....", "#########...", ".##########.", ".##########.",
@@ -2850,16 +2867,20 @@ esp_err_t draw_platform_choices(CODY2D::Surface strip, uint16_t first_row, uint1
         "..########..", "...##..##..."};
     static constexpr uint16_t rainbow[] = {Theme::branding_rainbow_0, Theme::branding_rainbow_1,
         Theme::branding_rainbow_2, Theme::branding_rainbow_3, Theme::branding_rainbow_4, Theme::branding_rainbow_5};
+    constexpr int cell = 3;
+    constexpr int logo_cells = 12;
     for (int logo = 0; logo < 2; ++logo) {
         const auto &pixels = logo == 0 ? apple : android;
-        const int left = logo == 0 ? 143 : 275;
-        for (int y = 0; y < 12; ++y) for (int x = 0; x < 12; ++x) {
+        const auto &bounds = logo == 0 ? view.action.bounds : view.alternative.bounds;
+        const int left = bounds.x + (bounds.width - logo_cells * cell) / 2;
+        const int top = bounds.y + 6;
+        for (int y = 0; y < logo_cells; ++y) for (int x = 0; x < logo_cells; ++x) {
             if (pixels[y][x] != '#') continue;
-            const int px = left + x * 4, py = 316 + y * 4;
-            const int x0 = std::max<int>(px, first_column), x1 = std::min<int>(px + 4, first_column + strip.width);
-            const int y0 = std::max<int>(py, first_row), y1 = std::min<int>(py + 4, first_row + strip.height);
+            const int px = left + x * cell, py = top + y * cell;
+            const int x0 = std::max<int>(px, first_column), x1 = std::min<int>(px + cell, first_column + strip.width);
+            const int y0 = std::max<int>(py, first_row), y1 = std::min<int>(py + cell, first_row + strip.height);
             if (x0 >= x1 || y0 >= y1) continue;
-            const auto error = CODY2D::fill_rect(strip, {static_cast<uint16_t>(x0 - first_column),
+            error = CODY2D::fill_rect(strip, {static_cast<uint16_t>(x0 - first_column),
                 static_cast<uint16_t>(y0 - first_row), static_cast<uint16_t>(x1 - x0),
                 static_cast<uint16_t>(y1 - y0)}, logo == 0 ? rainbow[y / 2] : Theme::branding_rainbow_0);
             if (error != ESP_OK) return error;
@@ -2915,7 +2936,7 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
     }
 #endif
     if (error == ESP_OK && view.platform_choices && view.actions_visible) {
-        error = draw_platform_choices(strip, first_row, first_column);
+        error = draw_platform_choices(view, strip, first_row, first_column);
     }
     const bool offline = view.header_icon == CODY2D::ActionIcon::WifiOff;
     const auto &header = offline ? kOfflineDisc : view.header_icon_bounds;
@@ -3106,6 +3127,9 @@ static esp_err_t draw_muse_choices(const void *state, CODY2D::Surface strip, uin
         const auto &line = view.lines[i];
         error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
     }
+    for (const auto &button : s_muse_buttons) {
+        if (error == ESP_OK && button.caption.valid) error = CODY2D::draw_capsule_rows(button, strip, row, column);
+    }
     if (error != ESP_OK || s_muse_draft.step != MuseSetupStep::Color) return error;
     const auto &look = s_muse_draft.appearance;
     for (size_t i = 0; i < std::size(kMusePresets) && error == ESP_OK; ++i) {
@@ -3138,7 +3162,7 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
     } else {
         // Disjoint bands fit the circle, including the left Back control and the lower action.
         static constexpr DamageRect bands[] = {{104, 55, 362, 88}, {10, 202, 456, 264},
-            {100, 264, 366, 386}, {142, 386, 324, 436}};
+            {100, 264, 366, 386}, {123, 386, 343, 417}, {151, 417, 315, 436}};
         content.bounds = {10, 55, 456, 436};
         content.body_bands = bands;
         content.body_band_count = std::size(bands);
@@ -3146,25 +3170,25 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
         content.draw_rows = draw_muse_choices;
         s_view.line_count = 0;
         const bool color = s_muse_draft.step == MuseSetupStep::Color;
-        auto add = [&](const char *text, uint16_t y, uint16_t width, bool heading = false) {
-            if (error != ESP_OK) return;
-            auto &line = s_view.lines[s_view.line_count++];
-            error = UI::prepare_text(heading ? Typography::system() : Typography::secondary(), text,
-                {static_cast<uint16_t>((466 - width) / 2), y, width, 28}, Theme::text_bright, line, 32);
+        s_muse_buttons.fill({});
+        auto &heading = s_view.lines[s_view.line_count++];
+        error = UI::prepare_text(Typography::system(), s_muse_hint ? s_muse_hint :
+            color ? "Muse color" : "Wake word: Sofi", {111, 57, 244, 28}, Theme::text_bright, heading, 32);
+        using Tone = UI::ButtonTone;
+        const auto button = [&](size_t index, const char *label, CODY2D::Rect bounds, Tone tone) {
+            if (error == ESP_OK) error = UI::prepare_keyboard_action(s_muse_buttons[index], Typography::system(),
+                label, bounds, tone, 24);
         };
-        add(s_muse_hint ? s_muse_hint : color ? "Muse color" : "Wake word: Sofi", 57, 244, true);
         if (color) {
-            add(s_muse_editing ? "Save" : "Next", 394, 160);
+            button(0, s_muse_editing ? "Save" : "Next", kMuseNext, Tone::Positive);
             for (size_t i = 0; i < s_muse_swatches.size(); ++i)
                 s_muse_swatches[i] = muse_coat_swatch(kMusePresets[i]);
         } else {
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-            add("Hear my name", 266, 244);
-#else
-            add("Voice unavailable", 266, 244);
+            button(0, "Hear my name", kMuseVoice, Tone::Primary);
 #endif
-            add("Set up Wi-Fi", 322, 244);
-            add("Skip pairing", 378, 176);
+            button(1, "Set up Wi-Fi", kMuseWifi, Tone::Positive);
+            button(2, "Skip pairing", kMuseSkip, Tone::Secondary);
         }
     }
     if (error != ESP_OK) return error;
@@ -5315,12 +5339,11 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         }
         if (error == ESP_OK) {
             s_view.platform_choices = true;
-            s_view.action_icon_size = 1; // Rectangular hit bounds; logos are drawn above.
             s_view.action_id = OnboardingAction::AppleApp;
             s_view.action_visible = true;
-            s_view.action = {kIntroApple, {}, 0, 0, true};
             s_view.alternative_id = OnboardingAction::AndroidApp;
-            s_view.alternative = {kIntroAndroid, {}, 0, 0, true};
+            error = prepare_platform_choice(s_view.action, "iPhone", kIntroApple);
+            if (error == ESP_OK) error = prepare_platform_choice(s_view.alternative, "Android", kIntroAndroid);
         }
     } else if (s_home_wifi_flow && route == Route::Install06) {
         static constexpr char title[] = "Get the app";
@@ -7816,9 +7839,7 @@ esp_err_t draw_local_wifi_rows(const void *state, CODY2D::Surface strip,
             error = draw_page_marks(selected, pages, strip, first_row, first_column, WifiLayout::kPageMarksY);
         }
         if (error == ESP_OK) error = draw(view.scan);
-        if (error == ESP_OK && view.confirm.caption.valid)
-            error = view.failure_visible ? draw(view.confirm)
-                : CODY2D::draw_capsule_rows(view.confirm, strip, first_row, first_column);
+        if (error == ESP_OK) error = draw(view.confirm);
     }
     if (error == ESP_OK && show_selected_details) {
         error = draw_selected_label(view.selected_label, strip, first_row, first_column);
@@ -7826,27 +7847,13 @@ esp_err_t draw_local_wifi_rows(const void *state, CODY2D::Surface strip,
     return error;
 }
 
+// Use the password keyboard's action font, face and lip while retaining the route's touch admission.
 esp_err_t prepare_local_wifi_button(const char *label, CODY2D::Rect bounds, bool enabled,
-    CODY2D::CapsuleControl &control)
+    CODY2D::CapsuleControl &control, UI::ButtonTone tone = UI::ButtonTone::Secondary)
 {
-    CODY2D::TextLine unused;
-    const auto error = prepare_button(OnboardingAction::LocalWifi, label, bounds, enabled, false, control, unused);
-    if (error != ESP_OK) return error;
-    control.corner_radius = WifiLayout::kRowCornerRadius;
-    UI::style_raised_button(control, UI::ButtonTone::Secondary);
-    return ESP_OK;
-}
-
-// label: Explicit next action for the selected access point.
-// bounds: Complete visible and touchscreen rectangle within the lower chord.
-// control: Receives the filled Wi-Fi action in the same palette as the keyboard Connect button.
-// Exception: Returns the original button preparation error.
-esp_err_t prepare_local_wifi_primary(const char *label, CODY2D::Rect bounds, CODY2D::CapsuleControl &control)
-{
-    const auto error = prepare_local_wifi_button(label, bounds, true, control);
-    if (error != ESP_OK) return error;
-    UI::style_raised_button(control, UI::ButtonTone::Positive);
-    return ESP_OK;
+    const auto error = UI::prepare_keyboard_action(control, Typography::system(), label, bounds, tone, 32);
+    if (error == ESP_OK) control.enabled = enabled;
+    return error;
 }
 
 // scene: Receives the retained Wi-Fi view and its complete control bounds.
@@ -7921,13 +7928,15 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
             if (error == ESP_OK && view.failure_visible && view.scan_observation.count > 0)
                 error = prepare_local_wifi_button(ScreenText::kShowNetworks, WifiLayout::kShowNetworks, true, view.confirm);
             if (error == ESP_OK && show_selection)
-                error = prepare_local_wifi_primary(view.selected_ap.security == LUNASHELL_WIFI_SELECTED_OPEN ?
-                    ScreenText::kConnect : ScreenText::kEnterPassword, WifiLayout::kSelectionAction, view.confirm);
+                error = prepare_local_wifi_button(view.selected_ap.security == LUNASHELL_WIFI_SELECTED_OPEN ?
+                    ScreenText::kConnect : ScreenText::kEnterPassword, WifiLayout::kSelectionAction, true,
+                    view.confirm, UI::ButtonTone::Positive);
             if (error == ESP_OK) error = prepare_local_wifi_button(ScreenText::kScanForNetworks,
                 show_selection ? WifiLayout::kSelectedScan : WifiLayout::kScan,
                 !s_command_pending, view.scan);
         } else if (error == ESP_OK && view.page == LocalWifiPage::ConfirmOpen) {
-            error = prepare_local_wifi_primary(ScreenText::kConnect, WifiLayout::kOpenConfirmation, view.confirm);
+            error = prepare_local_wifi_button(ScreenText::kConnect, WifiLayout::kOpenConfirmation, true,
+                view.confirm, UI::ButtonTone::Positive);
         }
     }
     if (error != ESP_OK) return error;
@@ -7937,10 +7946,19 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
         content.body_bands = view.keyboard_content.body_bands;
         content.body_band_count = view.keyboard_content.body_band_count;
     } else {
-        const auto &bounds = WifiLayout::kContent;
-        const auto &scan = WifiLayout::kSelectedScan;
-        content.bounds = {bounds.x, bounds.y, static_cast<uint16_t>(bounds.x + bounds.width),
-            static_cast<uint16_t>(show_selection ? scan.y + scan.height : bounds.y + bounds.height)};
+        constexpr auto &bounds = WifiLayout::kContent;
+        constexpr auto &scan = WifiLayout::kSelectedScan;
+        constexpr auto right = static_cast<uint16_t>(bounds.x + bounds.width);
+        constexpr auto scan_bottom = static_cast<uint16_t>(scan.y + scan.height);
+        content.bounds = {bounds.x, bounds.y, right,
+            show_selection ? scan_bottom : static_cast<uint16_t>(bounds.y + bounds.height)};
+        if (show_selection) {
+            // The lower Scan key uses a narrower chord than the list and the Connect action.
+            static constexpr DamageRect bands[] = {{bounds.x, bounds.y, right, scan.y},
+                {scan.x, scan.y, static_cast<uint16_t>(scan.x + scan.width), scan_bottom}};
+            content.body_bands = bands;
+            content.body_band_count = std::size(bands);
+        }
     }
     content.bottom_action_visible = false;
     content.bottom_action_bounds = {};
@@ -9810,7 +9828,7 @@ static esp_err_t update_web_setup(SceneFrame &scene, const Result *receipt, bool
         if (page == Page::Starting) page = s_view.qr.side ? Page::Scan : Page::Connection;
         break;
     case State::AwaitingConfirmation:
-        if (old_state != state || (page != Page::Review && page != Page::Fingerprint)) page = Page::Review;
+        page = Page::Review;
         break;
     case State::Saved:
         page = Page::Saved;
@@ -9967,7 +9985,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
     if (s_route == Route::OpenAISetup)
         return update_web_setup(scene, web_receipt ? &result : nullptr, changed);
     if (web_receipt) {
-        // The owner may leave while a TLS certificate is being created; a late receipt cannot reopen its UI.
+        // The owner may leave while the local listener starts; a late receipt cannot reopen its UI.
         if (result.command.generation == s_generation) s_command_pending = false;
         have_result = false;
         if (s_route == Route::MakeItYours10) {
@@ -11700,14 +11718,10 @@ static esp_err_t handle_web_setup_touch(SceneFrame &scene, CODY2D::Point point, 
     if (s_command_pending && !(page == Page::Starting && action == Control::Back)) return ESP_OK;
     switch (action) {
     case Control::Back:
-        if (page == Page::Fingerprint) return show_web_page(scene, s_web_fingerprint_parent);
         return enter_route(Route::MakeItYours10, scene);
     case Control::Done: return enter_route(Route::MakeItYours10, scene);
     case Control::Details: return show_web_page(scene, Page::Connection);
     case Control::Scan: return show_web_page(scene, s_view.qr.side ? Page::Scan : Page::Connection);
-    case Control::Fingerprint:
-        s_web_fingerprint_parent = page;
-        return show_web_page(scene, Page::Fingerprint);
     case Control::Wifi: {
         const auto error = open_wifi_setup_from_home(scene);
         if (error == ESP_OK) s_pairing_guide_return = Route::MakeItYours10;
@@ -12001,7 +12015,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
             (s_home_wifi_flow && s_route == Route::Install06);
         if (choice_route && s_view.actions_visible) {
             const auto action_hit = [&](const CODY2D::CapsuleControl &control) {
-                return s_view.wifi_menu || s_view.action_icon_size != 0
+                return s_view.wifi_menu || s_view.platform_choices || s_view.action_icon_size != 0
                     ? control.enabled && point_in_rect(control.bounds, point)
                     : CODY2D::capsule_contains(control, point);
             };

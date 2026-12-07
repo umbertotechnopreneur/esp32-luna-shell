@@ -161,7 +161,8 @@ struct RecordedVoiceButton {
 
 struct RecordedVoiceUi {
     CODY::RecordedVoiceView view{};
-    CODY2D::TextLine home_caption{};
+    CODY2D::CapsuleControl home_record_button{};
+    CODY2D::CapsuleControl home_live_button{};
     CODY2D::TextLine home_hint{};
     std::array<CODY2D::TextLine, 8> lines{};
     std::array<CODY2D::CapsuleControl, 6> buttons{};
@@ -200,7 +201,6 @@ struct RecordedVoiceUi {
     bool home_action_pressed = false;
     bool home_live_pressed = false;
     uint64_t live_wake_sequence = 0;
-    CODY2D::TextLine home_live_caption{};
 };
 #endif
 
@@ -1409,9 +1409,10 @@ esp_err_t prepare_voice_frame(DeviceRuntime &ui, FrameView &frame, int64_t now_u
 #endif
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-constexpr auto kLiveHomeButton = CODY2D::Rect{101, 363, 84, 45};
-constexpr auto kRecordHomeButton = CODY2D::Rect{191, 363, 174, 45};
-constexpr auto kRecordHomeHint = CODY2D::Rect{112, 405, 242, 22};
+constexpr CODY::LogicalRect kStandaloneHomeMuse{105, 91, 256, 256};
+constexpr CODY2D::Rect kLiveHomeButton{91, 357, 108, 51};
+constexpr CODY2D::Rect kRecordHomeButton{207, 357, 168, 51};
+constexpr CODY2D::Rect kRecordHomeHint{112, 414, 242, 22};
 constexpr auto kRecordVoiceBounds = CODY::DamageRect{65, 54, 401, 422};
 constexpr int64_t kQuickTalkHoldUs = 400000;
 
@@ -1773,12 +1774,8 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
         default: break;
         }
         auto &control = record.buttons[record.button_count++];
-        control = CODY2D::CapsuleControl{button.bounds};
-        auto face = button.bounds;
-        face.height -= CODY::UI::kRaisedButtonLipHeight;
-        error = CODY::UI::prepare_text(CODY::Typography::system(), button.label, face,
-            CODY::UI::raised_button_ink(tone), control.caption, 20);
-        CODY::UI::style_raised_button(control, tone);
+        error = CODY::UI::prepare_keyboard_action(control, CODY::Typography::system(),
+            button.label, button.bounds, tone, 20);
     }
     if (error != ESP_OK) return error;
 
@@ -2017,12 +2014,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         }
     }
     const bool connection_lost = ui.state.mascot_home && CODY::onboarding_connection_lost_active();
-    bool saver_admitted = true;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    const auto &pet_view = ui.character.pet.view();
-    // Let the sleeping expression retire and remain visible before the optional globe.
-    saver_admitted = pet_view.expression == CODY::StandalonePetExpression::Sleeping &&
-        now_us >= pet_view.expression_started_at_us + 2000000;
     if (shaken && ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible) {
         CODY::dismiss_screensaver(ui.state.screensaver, now_us);
         ui.state.screensaver_last_touch_us = now_us;
@@ -2043,7 +2035,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         !(!ui.state.mascot_home && ui.state.widgets.selected_screen == WidgetScreen::About &&
           ui.state.info_page == CODY::InfoPage::ProjectLink);
     CODY::update_screensaver(ui.state.screensaver, saver_eligible,
-        ui.state.screensaver_last_touch_us, now_us, saver_admitted);
+        ui.state.screensaver_last_touch_us, now_us);
     frame.navigation_opacity = ui.state.navigation.opacity(now_us);
     if (ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible) {
         frame.layer = Layer::Screensaver;
@@ -2223,10 +2215,12 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         ui.character.pixel_demo.suppress_particles = false;
         ui.character.pixel_demo.fixed_touch_bounds = true;
         auto viewport = kMuseViewport;
-        if constexpr (!kStandalonePet) {
-            viewport.x = static_cast<uint16_t>(static_cast<int>(viewport.x) + ui.character.parallax.x);
-            viewport.y = static_cast<uint16_t>(static_cast<int>(viewport.y) + ui.character.parallax.y);
-        }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        viewport = kStandaloneHomeMuse;
+#else
+        viewport.x = static_cast<uint16_t>(static_cast<int>(viewport.x) + ui.character.parallax.x);
+        viewport.y = static_cast<uint16_t>(static_cast<int>(viewport.y) + ui.character.parallax.y);
+#endif
         const auto viewport_error = CODY::set_pixel_demo_viewport(ui.character.pixel_demo, viewport);
         if (viewport_error != ESP_OK) return viewport_error;
         ui.character.muse_frame_due_us = now_us + kMuseFramePeriodUs;
@@ -2260,12 +2254,13 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         if (art.resting) ui.character.muse_frame_due_us = now_us + 160000;
         frame.recorded_home_action = !art.resting && ui.character.pixel_demo.elapsed_us >= CODY::kPixelDemoWakingUs;
         if (frame.recorded_home_action) {
-            const auto caption = CODY::UI::prepare_text(CODY::Typography::secondary(), "Record & review",
-                kRecordHomeButton, CODY::Theme::accent_cyan, ui.character.recorded_voice.home_caption, 17);
-            if (caption != ESP_OK) return caption;
-            const auto live_caption = CODY::UI::prepare_text(CODY::Typography::secondary(), "Live",
-                kLiveHomeButton, CODY::Theme::accent_cyan, ui.character.recorded_voice.home_live_caption, 17);
-            if (live_caption != ESP_OK) return live_caption;
+            auto &voice = ui.character.recorded_voice;
+            const auto record = CODY::UI::prepare_keyboard_action(voice.home_record_button,
+                CODY::Typography::system(), "Record", kRecordHomeButton, CODY::UI::ButtonTone::Primary, 17);
+            if (record != ESP_OK) return record;
+            const auto live = CODY::UI::prepare_keyboard_action(voice.home_live_button, CODY::Typography::system(),
+                "Live", kLiveHomeButton, CODY::UI::ButtonTone::Positive, 17);
+            if (live != ESP_OK) return live;
             const auto hint = CODY::UI::prepare_text(CODY::Typography::secondary(), "Hold Muse to send",
                 kRecordHomeHint, CODY::Theme::primary_muted, ui.character.recorded_voice.home_hint, 17);
             if (hint != ESP_OK) return hint;
@@ -2653,7 +2648,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const auto &power_notice = ui.state.view.power_notice;
     const bool status_surface_visible = !CODY::onboarding_muse_setup_active() && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
         frame.layer != Layer::Birth && frame.layer != Layer::Surprise && (!qr_view || qr_opacity != 0);
-    // The clock-only screensaver and the status icons follow separate visibility rules.
+    // The screensaver readout and the status icons follow separate visibility rules.
     const uint8_t interaction_opacity = ui.state.navigation.opacity(now_us);
     const uint8_t status_opacity = !status_surface_visible || frame.layer == Layer::Screensaver ? 0 :
         qr_view ? std::min(qr_opacity, interaction_opacity) : interaction_opacity;
@@ -2928,11 +2923,10 @@ esp_err_t render(const FrameView &frame, bool force = false,
             }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
             if (error == ESP_OK && frame.recorded_home_action) {
-                const auto &caption = ui.character.recorded_voice.home_caption;
-                error = CODY2D::draw_text_rows(caption, caption.text.length, strip, row, left);
-                const auto &live = ui.character.recorded_voice.home_live_caption;
-                if (error == ESP_OK) error = CODY2D::draw_text_rows(live, live.text.length, strip, row, left);
-                const auto &hint = ui.character.recorded_voice.home_hint;
+                const auto &voice = ui.character.recorded_voice;
+                error = CODY2D::draw_capsule_rows(voice.home_live_button, strip, row, left);
+                if (error == ESP_OK) error = CODY2D::draw_capsule_rows(voice.home_record_button, strip, row, left);
+                const auto &hint = voice.home_hint;
                 if (error == ESP_OK) error = CODY2D::draw_text_rows(hint, hint.text.length, strip, row, left);
             }
 #endif
@@ -4758,8 +4752,23 @@ esp_err_t apply_standby_override()
     auto &ui = *s_ui;
     const bool scene_visible = CODY::onboarding_startup_active() || !ui.state.mascot_home ||
         (ui.state.retired.valid && ui.state.retired.layer == Layer::Scene);
-    const uint32_t seconds = !ui.state.asleep && scene_visible && ui.state.scene.valid && !CODY::onboarding_dashboard_active()
+    uint32_t seconds = !ui.state.asleep && scene_visible && ui.state.scene.valid && !CODY::onboarding_dashboard_active()
         ? ui.state.scene.definition->standby_override_seconds : 0;
+#if defined(ESP_PLATFORM) && CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const bool saver_home = ui.state.mascot_home && !ui.state.asleep && ui.state.retired.valid &&
+        (ui.state.retired.layer == Layer::Mascot || ui.state.retired.layer == Layer::Screensaver) &&
+        ui.state.screensaver.phase != CODY::ScreensaverPhase::Disabled;
+    if (seconds == 0 && saver_home) {
+        constexpr uint32_t saver_display_seconds = 5;
+        const uint32_t saver_deadline = ui.state.screensaver.delay_seconds + saver_display_seconds;
+        uint32_t standby_seconds = 0;
+        if (LUNASHELL_power_manager_get_timeout(LUNASHELL_POWER_TIMEOUT_SCREEN_IDLE, &standby_seconds) == ESP_OK &&
+            standby_seconds != 0 && standby_seconds < saver_deadline) {
+            // Leave time to show the globe before automatic standby. Manual standby is unchanged.
+            seconds = saver_deadline;
+        }
+    }
+#endif
     if (seconds == ui.state.standby_override) return ESP_OK;
     const auto error = LUNASHELL_power_manager_set_scene_standby_override(seconds);
     if (error == ESP_OK) ui.state.standby_override = seconds;
@@ -5747,7 +5756,7 @@ esp_err_t prepare_studio_screensaver(DeviceRuntime &ui, FrameView &frame)
     // an explicit local idle history. It never advances workers or the host clock.
     CODY::ScreensaverModel sample{};
     CODY::update_screensaver(sample, true, 0, 0);
-    CODY::update_screensaver(sample, true, 0, CODY::kScreensaverDelayUs);
+    CODY::update_screensaver(sample, true, 0, static_cast<int64_t>(sample.delay_seconds) * 1000000LL);
     if (sample.settings_error != ESP_OK) return sample.settings_error;
     if (sample.phase != CODY::ScreensaverPhase::Visible || sample.frame != 0) return ESP_ERR_INVALID_STATE;
     ui.state.screensaver = sample;

@@ -100,13 +100,13 @@ inline constexpr uint16_t kPageMarksY = 320;
 
 inline constexpr CODY2D::Rect kHeading{83, 75, 300, 25};
 inline constexpr CODY2D::Rect kFirstNetworkRow{kMenuRowLeft, 145, kMenuRowWidth, 52};
-inline constexpr CODY2D::Rect kShowNetworks{kMenuRowLeft, 294, kMenuRowWidth, 38};
-inline constexpr CODY2D::Rect kScan{kMenuRowLeft, 342, kMenuRowWidth, 38};
-inline constexpr CODY2D::Rect kSelectedScan{127, 370, 212, 30};
-inline constexpr CODY2D::Rect kSelectionAction{109, 326, 248, 40};
-inline constexpr CODY2D::Rect kOpenConfirmation{103, 260, 260, 50};
+inline constexpr CODY2D::Rect kShowNetworks{kMenuRowLeft, 290, kMenuRowWidth, 46};
+inline constexpr CODY2D::Rect kScan{kMenuRowLeft, 342, kMenuRowWidth, 48};
+inline constexpr CODY2D::Rect kSelectedScan{127, 380, 212, 44};
+inline constexpr CODY2D::Rect kSelectionAction{109, 326, 248, 48};
+inline constexpr CODY2D::Rect kOpenConfirmation{103, 260, 260, 51};
 inline constexpr CODY2D::Rect kPagingGesture{73, kFirstNetworkRow.y, 320, 153};
-inline constexpr CODY2D::Rect kContent{73, 73, 320, 310};
+inline constexpr CODY2D::Rect kContent{73, 73, 320, 317};
 
 // index: Zero-based row position on the current Wi-Fi list page.
 constexpr CODY2D::Rect network_row(unsigned index)

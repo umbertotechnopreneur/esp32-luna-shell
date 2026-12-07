@@ -49,15 +49,54 @@
             <span class="unavailable">Valore non disponibile su Cody.</span>
           </fieldset>
         </form>
-        <form class="pref" action="/preferences" method="post" autocomplete="off">
-          <input type="hidden" name="setting" value="saver">
-          <fieldset {{saver_disabled}}>
-            <legend>Screensaver</legend>
-            <p class="hint">Mostra il globo animato quando Muse dorme sulla Home.</p>
-            <div class="value-row"><div class="choices" role="group" aria-label="Screensaver"><label><input type="radio" name="value" value="1" {{saver_on}} required><span>Attivo</span></label><label><input type="radio" name="value" value="0" {{saver_off}}><span>Spento</span></label></div><button class="apply" type="submit">Applica<span class="sr"> screensaver</span></button></div>
-            <span class="unavailable">Valore non disponibile su Cody.</span>
-          </fieldset>
-        </form>
+        <section class="saver-group" aria-labelledby="saver-title">
+          <h3 id="saver-title">Screensaver</h3>
+          <form class="pref" action="/preferences" method="post" autocomplete="off">
+            <input type="hidden" name="setting" value="saver">
+            <fieldset {{saver_disabled}}>
+              <legend>Globo animato</legend>
+              <p class="hint">Compare dopo un periodo di inattività sulla Home.</p>
+              <div class="value-row">
+                <div class="choices" role="group" aria-label="Globo animato">
+                  <label><input type="radio" name="value" value="1" {{saver_on}} required><span>Attivo</span></label>
+                  <label><input type="radio" name="value" value="0" {{saver_off}}><span>Spento</span></label>
+                </div>
+                <button class="apply" type="submit">Applica<span class="sr"> stato del globo animato</span></button>
+              </div>
+              <span class="unavailable">Valore non disponibile su Cody.</span>
+            </fieldset>
+          </form>
+          <form class="pref" action="/preferences" method="post" autocomplete="off">
+            <input type="hidden" name="setting" value="saver-clock">
+            <fieldset {{saver_clock_disabled}}>
+              <legend>Ora e data</legend>
+              <div class="value-row">
+                <div class="choices" role="group" aria-label="Ora e data nello screensaver">
+                  <label><input type="radio" name="value" value="1" {{saver_clock_on}} required><span>Mostra</span></label>
+                  <label><input type="radio" name="value" value="0" {{saver_clock_off}}><span>Nascondi</span></label>
+                </div>
+                <button class="apply" type="submit">Applica<span class="sr"> visibilità di ora e data</span></button>
+              </div>
+              <span class="unavailable">Valore non disponibile su Cody.</span>
+            </fieldset>
+          </form>
+          <form class="pref" action="/preferences" method="post" autocomplete="off">
+            <input type="hidden" name="setting" value="saver-delay">
+            <fieldset {{saver_delay_disabled}}>
+              <legend>Ritardo di avvio</legend>
+              <p class="hint" id="saver-delay-hint">Da {{saver_delay_min}} a {{saver_delay_max}} secondi.</p>
+              <div class="value-row">
+                <label class="seconds">
+                  <span class="sr">Ritardo in secondi</span>
+                  <input type="number" name="value" inputmode="numeric" min="{{saver_delay_min}}" max="{{saver_delay_max}}" step="1" value="{{saver_delay}}" aria-describedby="saver-delay-hint" required>
+                  <span aria-hidden="true">s</span>
+                </label>
+                <button class="apply" type="submit">Applica<span class="sr"> ritardo dello screensaver</span></button>
+              </div>
+              <span class="unavailable">Valore non disponibile su Cody.</span>
+            </fieldset>
+          </form>
+        </section>
       </section>
       <section id="voce" aria-labelledby="voice-title">
         <h2 id="voice-title">OpenAI</h2>

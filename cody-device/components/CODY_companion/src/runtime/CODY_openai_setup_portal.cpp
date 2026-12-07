@@ -4,17 +4,14 @@
 #ifdef ESP_PLATFORM
 #include <cstdio>
 #include <cstring>
-#include <memory>
 #include <initializer_list>
 #include <strings.h>
 #include <mutex>
-#include <new>
 
 #include "CODY_openai_credential.hpp"
-#include "CODY_openai_setup_identity.hpp"
 #include "CODY_openai_setup_page.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
-#include "esp_https_server.h"
+#include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_random.h"
@@ -29,7 +26,7 @@ namespace {
 using State = OpenAISetupPortalState;
 constexpr int64_t kLifetimeUs = 5LL * 60 * 1000000;
 constexpr unsigned kAttemptLimit = 5;
-constexpr char kCookieName[] = "__Host-cody_setup=";
+constexpr char kCookieName[] = "cody_setup=";
 constexpr size_t kTokenChars = 64;
 constexpr size_t kKeyCapacity = kOpenAICredentialCapacity;
 constexpr size_t kMaxBodyBytes = 3 * kKeyCapacity + 100;
@@ -44,7 +41,7 @@ struct Network {
 
 // Lifecycle mutex serializes server allocation/destruction. HTTP callbacks never take it.
 // The mutation gate excludes close/confirm while an authenticated settings write is admitted.
-// The snapshot mutex never covers TLS, NVS, HTTP writes or Wi-Fi queries.
+// The snapshot mutex never covers NVS, HTTP writes or Wi-Fi queries.
 std::mutex s_lifecycle;
 std::mutex s_mutation;
 std::mutex s_view_mutex;
@@ -57,7 +54,7 @@ uint32_t s_generation = 0;
 httpd_handle_t s_http = nullptr;
 
 // The IDF parser logs raw Cookie headers and discarded form bytes at DEBUG.
-// Apply a temporary cap to the affected tags for the lifetime of the TLS listener.
+// Apply a temporary cap to the affected tags for the lifetime of the local listener.
 struct LogCap { const char *tag; esp_log_level_t cap; esp_log_level_t previous = ESP_LOG_NONE; };
 LogCap s_log_caps[]{{"httpd_parse", ESP_LOG_INFO}, {"httpd_txrx", ESP_LOG_INFO}};
 bool s_log_caps_active = false;
@@ -134,7 +131,7 @@ void retire(State state, esp_err_t error)
     wipe(s_candidate, sizeof(s_candidate));
     wipe(s_view.password, sizeof(s_view.password));
     wipe(s_token, sizeof(s_token));
-    s_view.url[0] = s_view.ip[0] = s_view.fingerprint[0] = 0;
+    s_view.url[0] = s_view.ip[0] = 0;
     s_view.state = state;
     s_view.error = error;
     s_view.expires_at_us = 0;
@@ -154,7 +151,7 @@ bool live(uint32_t id, const Network &now)
         esp_timer_get_time() < s_view.expires_at_us && same_network(now, s_net);
 }
 
-// req: ESP-IDF handler with the secure status/headers provided by this component.
+// req: Local HTTP handler receiving uncached, same-origin response policy.
 // Exception: Returns the first header registration failure.
 esp_err_t headers(httpd_req_t *req)
 {
@@ -207,11 +204,11 @@ bool local_socket(httpd_req_t *req, const Network &net)
 
 // req: Incoming request.
 // name: Required header, Host or Origin.
-// expected: Canonical displayed authority, without its implicit HTTPS port.
+// expected: Canonical displayed authority, without its implicit HTTP port.
 bool same_authority(httpd_req_t *req, const char *name, const char *expected)
 {
     char value[56]{}, explicit_port[48]{};
-    std::snprintf(explicit_port, sizeof(explicit_port), "%s:443", expected);
+    std::snprintf(explicit_port, sizeof(explicit_port), "%s:80", expected);
     return httpd_req_get_hdr_value_str(req, name, value, sizeof(value)) == ESP_OK &&
         (std::strcmp(value, expected) == 0 || std::strcmp(value, explicit_port) == 0);
 }
@@ -355,7 +352,7 @@ Submission login(const Form &form, SecretBuffer<160> &cookie)
         }
         wipe(random, sizeof(random));
     }
-    std::snprintf(cookie.bytes, sizeof(cookie.bytes), "%s%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=300",
+    std::snprintf(cookie.bytes, sizeof(cookie.bytes), "%s%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=300",
         kCookieName, s_token);
     return Submission::Login;
 }
@@ -387,7 +384,7 @@ Submission submit(httpd_req_t *req, uint32_t id, const Form &form, FormKind kind
     return error == ESP_ERR_INVALID_ARG ? Submission::Invalid : Submission::Failed;
 }
 
-// req: TLS browser request. This handler never includes user input in any response or log.
+// req: Local browser request. This handler never includes user input in any response or log.
 esp_err_t serve(httpd_req_t *req)
 {
     auto error = headers(req);
@@ -396,7 +393,7 @@ esp_err_t serve(httpd_req_t *req)
     Network now{};
     char origin[40]{};
     const bool routed = read_network(now) == ESP_OK && local_socket(req, now);
-    std::snprintf(origin, sizeof(origin), "https://%s", now.address);
+    std::snprintf(origin, sizeof(origin), "http://%s", now.address);
     bool active, authenticated;
     {
         std::lock_guard<std::mutex> view(s_view_mutex);
@@ -456,7 +453,7 @@ esp_err_t serve(httpd_req_t *req)
 // Exception: Keep the handle for another shutdown attempt if ESP-IDF still owns it.
 esp_err_t stop_listener()
 {
-    const auto error = s_http ? httpd_ssl_stop(s_http) : ESP_OK;
+    const auto error = s_http ? httpd_stop(s_http) : ESP_OK;
     if (error == ESP_OK) {
         s_http = nullptr;
         restore_log_caps();
@@ -492,29 +489,20 @@ void session_watcher(void *context)
 }
 
 // id: Generation carried by every HTTP request until stop.
-// identity: Buffers copied by the HTTPS adapter during startup.
 // Exception: Returns the original listener, route registration or worker allocation error.
-esp_err_t start_listener(uint32_t id, const OpenAISetupIdentity &identity)
+esp_err_t start_listener(uint32_t id)
 {
-    httpd_ssl_config_t cfg = HTTPD_SSL_CONFIG_DEFAULT();
-    cfg.servercert = identity.certificate_der;
-    cfg.servercert_len = identity.certificate_size;
-    cfg.prvtkey_pem = identity.private_key_der;
-    cfg.prvtkey_len = identity.private_key_size;
-    cfg.tls_handshake_timeout_ms = 3500;
-    cfg.httpd.max_open_sockets = 2;
-    cfg.httpd.ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 1;
-    cfg.httpd.max_req_hdr_len = 2048;
-    cfg.httpd.max_resp_headers = 9;
-    cfg.httpd.max_uri_handlers = 7;
-    cfg.httpd.recv_wait_timeout = 2;
-    cfg.httpd.send_wait_timeout = 2;
-#ifdef CONFIG_MBEDTLS_DEBUG
-    // IDF enables plaintext TLS tracing on each handshake in this diagnostic-only build.
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.max_open_sockets = 4;
+    cfg.lru_purge_enable = true;
+    cfg.ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 1;
+    cfg.max_req_hdr_len = 2048;
+    cfg.max_resp_headers = 9;
+    cfg.max_uri_handlers = 7;
+    cfg.recv_wait_timeout = 2;
+    cfg.send_wait_timeout = 2;
     if (!cap_sensitive_logs()) return ESP_ERR_INVALID_STATE;
-    auto error = httpd_ssl_start(&s_http, &cfg);
+    auto error = httpd_start(&s_http, &cfg);
     if (error != ESP_OK) return error;
     for (const char *path : {"/", "/muse.png", "/setup.js", "/setup.css", "/login", "/configure", "/preferences"}) {
         httpd_uri_t route{};
@@ -530,7 +518,7 @@ esp_err_t start_listener(uint32_t id, const OpenAISetupIdentity &identity)
 }
 } // namespace
 
-// No parameters. The settings worker owns certificate creation and listener startup.
+// No parameters. The settings worker owns listener startup.
 // Exception: On failure no password or candidate remains visible.
 esp_err_t start_openai_setup_portal()
 {
@@ -544,13 +532,7 @@ esp_err_t start_openai_setup_portal()
     if (++s_generation == 0) ++s_generation;
     Network net{};
     error = read_network(net);
-    std::unique_ptr<OpenAISetupIdentity> identity;
-    if (error == ESP_OK) {
-        identity.reset(new (std::nothrow) OpenAISetupIdentity{});
-        error = identity ? prepare_openai_setup_identity(net.address, *identity) : ESP_ERR_NO_MEM;
-    }
-    if (error == ESP_OK) error = start_listener(s_generation, *identity);
-    if (identity) wipe(identity->private_key_der, sizeof(identity->private_key_der));
+    if (error == ESP_OK) error = start_listener(s_generation);
     Network after{};
     if (error == ESP_OK) {
         error = read_network(after);
@@ -566,8 +548,7 @@ esp_err_t start_openai_setup_portal()
             s_view.state = State::Listening;
             s_view.expires_at_us = esp_timer_get_time() + kLifetimeUs;
             std::snprintf(s_view.ip, sizeof(s_view.ip), "%s", net.address);
-            std::snprintf(s_view.url, sizeof(s_view.url), "https://%s", net.address);
-            std::memcpy(s_view.fingerprint, identity->fingerprint, sizeof(s_view.fingerprint));
+            std::snprintf(s_view.url, sizeof(s_view.url), "http://%s", net.address);
             constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
             static_assert(sizeof(alphabet) == 33);
             uint8_t random[kOpenAISetupPasswordLength];

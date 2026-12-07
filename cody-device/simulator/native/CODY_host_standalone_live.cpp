@@ -73,7 +73,6 @@ bool source_available() { return s_enabled.load(); }
 
 extern "C" esp_err_t LUNASHELL_wifi_expedite_reconnect(void) { return ESP_ERR_NOT_SUPPORTED; }
 extern "C" esp_err_t cody_host_seed_previous_companion();
-bool CODY::openai_credential_is_persistent() { return false; }
 
 namespace CODY::RecordedVoiceClient {
 // audio: Test-only recording submitted by the real coordinator.

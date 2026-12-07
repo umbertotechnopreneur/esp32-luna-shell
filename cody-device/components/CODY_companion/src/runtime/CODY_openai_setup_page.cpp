@@ -46,6 +46,8 @@ constexpr WebPreference kFields[] = {
     {"brightness", PreferenceId::Brightness, 10, 100},
     {"sounds", PreferenceId::Sounds, 0, 1},
     {"saver", PreferenceId::Screensaver, 0, 1},
+    {"saver-clock", PreferenceId::ScreensaverClock, 0, 1},
+    {"saver-delay", PreferenceId::ScreensaverDelaySeconds, kScreensaverMinDelaySeconds, kScreensaverMaxDelaySeconds},
 };
 
 // start and end: esp-idf embedded binary symbol boundaries. No trailing NUL is required.
@@ -158,20 +160,35 @@ esp_err_t send_home(httpd_req_t *request)
     const auto brightness = project_settings_preference(PreferenceId::Brightness, view);
     const auto sounds = project_settings_preference(PreferenceId::Sounds, view);
     const auto saver = project_settings_preference(PreferenceId::Screensaver, view);
+    const auto saver_clock = project_settings_preference(PreferenceId::ScreensaverClock, view);
+    const auto saver_delay = project_settings_preference(PreferenceId::ScreensaverDelaySeconds, view);
+    const bool delay_available = saver_delay.available && saver_delay.value >= kScreensaverMinDelaySeconds &&
+        saver_delay.value <= kScreensaverMaxDelaySeconds;
 
-    char output[12]{}, light[12]{};
+    char output[12]{}, light[12]{}, delay[12]{}, delay_min[12]{}, delay_max[12]{};
     std::snprintf(output, sizeof(output), "%u", static_cast<unsigned>(volume.available ? volume.value : 0U));
     std::snprintf(light, sizeof(light), "%u", static_cast<unsigned>(brightness.available ? brightness.value : 10U));
+    std::snprintf(delay, sizeof(delay), "%u",
+        static_cast<unsigned>(delay_available ? saver_delay.value : kScreensaverDefaultDelaySeconds));
+    std::snprintf(delay_min, sizeof(delay_min), "%u", static_cast<unsigned>(kScreensaverMinDelaySeconds));
+    std::snprintf(delay_max, sizeof(delay_max), "%u", static_cast<unsigned>(kScreensaverMaxDelaySeconds));
     const Token tokens[] = {
         {"volume", output}, {"brightness", light},
         {"sounds_on", sounds.available && sounds.active ? "checked" : ""},
         {"sounds_off", sounds.available && !sounds.active ? "checked" : ""},
         {"saver_on", saver.available && saver.active ? "checked" : ""},
         {"saver_off", saver.available && !saver.active ? "checked" : ""},
+        {"saver_clock_on", saver_clock.available && saver_clock.active ? "checked" : ""},
+        {"saver_clock_off", saver_clock.available && !saver_clock.active ? "checked" : ""},
+        {"saver_delay", delay},
+        {"saver_delay_min", delay_min},
+        {"saver_delay_max", delay_max},
         {"volume_disabled", volume.available ? "" : "disabled"},
         {"brightness_disabled", brightness.available ? "" : "disabled"},
         {"sounds_disabled", sounds.available ? "" : "disabled"},
         {"saver_disabled", saver.available ? "" : "disabled"},
+        {"saver_clock_disabled", saver_clock.available ? "" : "disabled"},
+        {"saver_delay_disabled", delay_available ? "" : "disabled"},
         {"retention", "Dopo la conferma su Cody, la chiave viene salvata cifrata e resta disponibile al riavvio."},
     };
     return render(request, asset(cody_index_start, cody_index_end), tokens);

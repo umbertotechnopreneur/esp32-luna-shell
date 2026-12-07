@@ -34,13 +34,13 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 
 ## Standalone 1C.1 on the 1.75C
 
-**CODY-STANDALONE-1C.1 · Web setup** is implemented in source. The current page was rendered in Edge at a mobile viewport of 390 × 844 CSS pixels with example values. Firmware build, authenticated browser sessions, simulator and board acceptance are pending. [Device and browser flow](docs/cody/standalone-voice-design.md#milestone-1c1--local-web-setup)
+**CODY-STANDALONE-1C.1 · Web setup** is implemented in source. The 1.75C Debug build, native offline route and mobile Edge layout at 390 × 844 CSS pixels are verified. Authenticated HTTP sessions, preference changes from a phone and board acceptance are pending. [Device and browser flow](docs/cody/standalone-voice-design.md#milestone-1c1--local-web-setup)
 
-- From offline Muse Home open **BOOT → Preferences → Web setup**. With Wi-Fi unavailable, try the Wi-Fi setup or return to the pet. On a shared network, scan the QR from a phone, then tap the QR or **Details**. Repeat by typing the HTTPS address without a camera. Compare all four SHA-256 rows to the certificate shown by the browser before entering the password.
-- On the Italian **Il tuo Cody** page, apply brightness at 10% and 100%, volume at 0% and 100%, Sounds and Screensaver. Check the values in device preferences. Try the three footer links. Confirm that settings are visible only after sign-in. Try the password once per browser session, first with JavaScript enabled, then in a fresh browser session using plain HTML forms with JavaScript disabled.
+- From offline Muse Home open **BOOT → Preferences → Web setup**. With Wi-Fi unavailable, try the Wi-Fi setup or return to the pet. On a shared network, scan the QR from a phone, then tap the QR or **Details**. Repeat by typing the complete HTTP address without a camera and entering the displayed password.
+- On the Italian **Il tuo Cody** page, apply brightness at 10% and 100%, volume at 0% and 100%, Sounds and Screensaver. Save and verify the date/time toggle and the delay at 5, 15 and 300 seconds. Check the values in device preferences. Try the three footer links. Confirm that settings are visible only after sign-in. Try the password once per browser session, first with JavaScript enabled, then in a fresh browser session using plain HTML forms with JavaScript disabled.
 - Submit a project key and try both **Approve** and **Reject** on the device. Check that rejecting or cancelling a replacement preserves the previous key. After approval from the phone and display, power-cycle Cody and verify both voice modes can use the saved software-encrypted key. Check the message when storage fails.
 - Exercise session expiry, the wrong-password limit, Wi-Fi loss and a network change between submission and physical approval. Confirm that stale passwords and pending confirmations cannot be reused, and that the pet is reachable after exiting setup.
-- Enable the globe, return to Home offline and let Muse fall asleep. Try touch and shake to wake. With the globe disabled, observe the ordinary pet/standby cycle. Confirm that the configuration screen remains usable until its own session ends.
+- Enable the globe and return to Home offline. Verify inactivity activation with date and time shown and hidden. Try touch and shake to wake. With the globe disabled, observe the ordinary pet/standby cycle. Confirm that the configuration screen remains usable until its own session ends.
 
 ## Standalone 1E on the 1.75C
 

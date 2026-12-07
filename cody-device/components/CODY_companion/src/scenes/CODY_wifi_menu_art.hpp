@@ -23,24 +23,29 @@ inline esp_err_t prepare_identity(const char *name, CODY2D::TextLine &line)
 
 // label: Complete static action caption.
 // icon: Existing Bluetooth or Wi-Fi glyph.
-// color: Semantic connection color for the glyph.
-// bounds: Original action hit rectangle on the circular display.
+// tone: Keyboard key material for this connection choice.
+// bounds: Shared visual and touch rectangle on the circular display.
 // enabled: True when the route admits the action.
 // control: Retained native control used for both touch and rendering.
 // Exception: Preserves native glyph errors and rejects invalid caption geometry.
-inline esp_err_t prepare_choice(const char *label, CODY2D::ActionIcon icon, uint16_t color,
+inline esp_err_t prepare_choice(const char *label, CODY2D::ActionIcon icon, UI::ButtonTone tone,
     CODY2D::Rect bounds, bool enabled, CODY2D::CapsuleControl &control)
 {
-    constexpr uint16_t label_left = 144;
-    const uint16_t right = bounds.x + bounds.width;
-    if (right <= label_left) return ESP_ERR_INVALID_SIZE;
-    control = {bounds, {}, 0, 0, enabled};
+    constexpr uint16_t label_inset = 61;
+    constexpr uint16_t right_inset = 17;
+    if (bounds.width <= label_inset + right_inset || bounds.height <= UI::kRaisedButtonLipHeight)
+        return ESP_ERR_INVALID_SIZE;
+    control = CODY2D::CapsuleControl{bounds};
+    control.enabled = enabled;
+    control.corner_radius = std::min<uint16_t>(UI::kKeyboardActionRadius, bounds.height / 2U);
+    UI::style_raised_button(control, tone);
+    const auto face_height = static_cast<uint16_t>(bounds.height - control.lip_height);
     control.icon = icon;
-    control.icon_color = color;
-    control.icon_center = {120, static_cast<int16_t>(bounds.y + bounds.height / 2U)};
+    control.icon_center = {static_cast<int16_t>(bounds.x + 37), static_cast<int16_t>(bounds.y + face_height / 2U)};
     return UI::prepare_text(Typography::system(), label,
-        {label_left, bounds.y, static_cast<uint16_t>(right - label_left), bounds.height},
-        enabled ? Theme::text_primary : Theme::text_muted, control.caption, 31, UI::TextAlignment::Left);
+        {static_cast<uint16_t>(bounds.x + label_inset), bounds.y,
+         static_cast<uint16_t>(bounds.width - label_inset - right_inset), face_height},
+        UI::raised_button_ink(tone), control.caption, 31, UI::TextAlignment::Left);
 }
 
 } // namespace CODY::wifi_menu_art

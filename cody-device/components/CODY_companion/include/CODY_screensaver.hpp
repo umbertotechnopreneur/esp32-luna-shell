@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include "CODY_scene.hpp"
+#include "CODY_settings.hpp"
 
 namespace LUNASHELL { struct ClockSnapshot; }
 
@@ -17,9 +18,11 @@ struct ScreensaverModel {
     int64_t started_at_us = 0;
     uint32_t frame = 0;
     esp_err_t settings_error = ESP_OK;
+    uint16_t delay_seconds = kScreensaverDefaultDelaySeconds;
+    bool show_clock = true;
 };
 
-inline constexpr int64_t kScreensaverDelayUs = 15000000;
+inline constexpr int64_t kScreensaverDelayUs = static_cast<int64_t>(kScreensaverDefaultDelaySeconds) * 1000000LL;
 inline constexpr int64_t kScreensaverFrameUs = 40000;
 
 // Small persistent raster cache, owned by the display worker in PSRAM.
@@ -37,6 +40,7 @@ struct ScreensaverPresentation {
     uint32_t frame = 0;
     uint32_t revision = 0;
     bool valid = false;
+    bool show_clock = true;
 };
 
 // model: Retained device state, including the current optional-settings error.

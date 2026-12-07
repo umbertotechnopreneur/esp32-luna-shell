@@ -95,7 +95,7 @@ Rect key_bounds(const TextEntry &entry, uint8_t key)
 // Exception: None.
 uint16_t radius(uint8_t key)
 {
-    return key == Submit ? 20 : 11;
+    return key == Submit ? UI::kKeyboardActionRadius : 11;
 }
 
 // bounds: Existing Back key slot in the keyboard action row.
@@ -471,7 +471,7 @@ esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, con
         auto bounds = key_bounds(entry, key);
         view.key_bounds[key] = bounds;
         if (bounds.width == 0 || key == Back || key == Delete) continue;
-        bounds.height -= 4;
+        bounds.height -= UI::kRaisedButtonLipHeight;
         const auto label = key_label(entry, key, submit_label);
         const auto &font = key == Page ? Typography::secondary() : Typography::system();
         error = centered_line(font, label, bounds, Theme::keyboard_ink, view.captions[key]);

@@ -471,6 +471,7 @@ def exercise(directory, mode):
                    for y in range(92, 244) for x in range(152, 314)):
                 raise AssertionError("The presets did not update Muse's preview")
             advance_setup((233, 412), "pairing")
+            capture_standalone("standalone-pairing")
             navigate((233, 391), "companion-idle")
         else:
             wait_route("companion-idle")
@@ -485,6 +486,10 @@ def exercise(directory, mode):
         wait_route("make-it-yours", offset)
         time.sleep(1.2)
         capture_standalone("standalone-settings")
+        if mode == "--standalone-boot":
+            tap((233, 269))
+            time.sleep(1.2)
+            capture_standalone("standalone-web-setup-offline")
         print(f"Standalone {mode} reached Home and local Settings with Wi-Fi disconnected", flush=True)
         return
 

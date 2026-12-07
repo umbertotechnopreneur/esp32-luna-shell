@@ -21,10 +21,10 @@ using Tone = UI::ButtonTone;
 // The QR rasterizer centers whole modules and its four-module quiet zone inside this tile.
 constexpr DamageRect kBands[] = {{108, 43, 358, 94}, {79, 94, 387, 365}, {114, 365, 352, 418}};
 constexpr CODY2D::Rect kQrTile{99, 95, 268, 268};
-constexpr CODY2D::Rect kLeft{119, 367, 110, 44};
-constexpr CODY2D::Rect kRight{237, 367, 110, 44};
-constexpr CODY2D::Rect kSingle{158, 367, 150, 44};
-constexpr CODY2D::Rect kMiddle{128, 294, 210, 44};
+constexpr CODY2D::Rect kLeft{119, 367, 110, 49};
+constexpr CODY2D::Rect kRight{237, 367, 110, 49};
+constexpr CODY2D::Rect kSingle{158, 367, 150, 49};
+constexpr CODY2D::Rect kMiddle{128, 294, 210, 49};
 
 struct Button {
     Control action = Control::None;
@@ -40,18 +40,15 @@ Buttons page_buttons(Page page)
 {
     const Button cancel{Control::Back, kLeft, "Cancel"};
     const Button done{Control::Done, kRight, "Done", Tone::Primary};
-    const Button compare{Control::Fingerprint, kMiddle, "View fingerprint"};
     switch (page) {
     case Page::Starting:
         return {{{Control::Back, kSingle, "Cancel"}}};
     case Page::Scan:
         return {{cancel, {Control::Details, kRight, "Details", Tone::Primary}}};
     case Page::Connection:
-        return {{cancel, {Control::Scan, kRight, "QR code", Tone::Primary}, compare}};
-    case Page::Fingerprint:
-        return {{{Control::Back, kSingle, "Back"}}};
+        return {{cancel, {Control::Scan, kRight, "QR code", Tone::Primary}}};
     case Page::Review:
-        return {{{Control::Reject, kLeft, "Reject"}, {Control::Approve, kRight, "Approve", Tone::Positive}, compare}};
+        return {{{Control::Reject, kLeft, "Reject"}, {Control::Approve, kRight, "Approve", Tone::Positive}}};
     case Page::Failed:
         return {{{Control::Retry, kLeft, "Retry"}, done, {Control::Wifi, kMiddle, "Set up Wi-Fi"}}};
     case Page::Expired:
@@ -74,7 +71,6 @@ struct PreparedPage {
     char url[48]{};
     char ip_line[20]{};
     char password[kOpenAISetupPasswordLength + 1]{};
-    char fingerprint_rows[4][20]{};
     char timer[24]{};
 };
 
@@ -82,7 +78,7 @@ struct PreparedPage {
 std::array<PreparedPage, 2> s_views{};
 unsigned s_next_view = 0;
 
-// memory: Owned address, password or formatted fingerprint buffer.
+// memory: Owned address or password buffer.
 // length: Buffer size in bytes.
 void wipe(void *memory, size_t length)
 {
@@ -102,26 +98,6 @@ bool copy_field(char (&out)[N], const char (&in)[N])
 }
 
 // view: Receives all four grouped rows when the certificate digest is complete.
-// fingerprint: Exactly 64 hexadecimal digits and the trailing terminator.
-bool format_fingerprint(PreparedPage &view, const char (&fingerprint)[65])
-{
-    if (fingerprint[64] != '\0') return false;
-    for (size_t i = 0; i < 64; ++i) {
-        const char c = fingerprint[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return false;
-    }
-    for (size_t row = 0; row < 4; ++row) {
-        char *out = view.fingerprint_rows[row];
-        for (size_t group = 0; group < 4; ++group) {
-            if (group != 0) *out++ = ' ';
-            std::memcpy(out, fingerprint + row * 16 + group * 4, 4);
-            out += 4;
-        }
-        *out = '\0';
-    }
-    return true;
-}
-
 // view: Owned text buffers and native controls for a single frame.
 // model: Captured portal state with the display owner's current page.
 // Exception: Propagates text errors or a value exceeding the admitted slots.
@@ -154,7 +130,7 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
     switch (model.page) {
     case Page::Starting:
         heading_line("Web setup");
-        line("Opening secure setup", heading, 165);
+        line("Opening web setup", heading, 165);
         line("Keep your phone on the", small, 213);
         line("same Wi-Fi as Cody.", small, 241);
         break;
@@ -172,22 +148,8 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
         line(view.ip_line, small, 155, Theme::primary_muted);
         line("Web password", small, 184, Theme::primary_muted);
         line(copy_field(view.password, model.portal.password) ? view.password : "Unavailable", mono, 211);
-        line("Before signing in, check", small, 247);
-        line("the certificate fingerprint.", small, 269);
+        line("Type the address in your browser.", small, 251);
         time_left(339);
-        break;
-    case Page::Fingerprint:
-        heading_line("Certificate");
-        subtitle("SHA-256 fingerprint");
-        line("Open the certificate on your phone.", small, 116);
-        line("Compare all four rows.", small, 143);
-        if (format_fingerprint(view, model.portal.fingerprint)) {
-            for (uint16_t row = 0; row < 4; ++row) {
-                line(view.fingerprint_rows[row], mono, static_cast<uint16_t>(187 + 35 * row));
-            }
-        } else {
-            line("Fingerprint unavailable", small, 218, Theme::status_error);
-        }
         break;
     case Page::Review:
         heading_line("Web setup");
@@ -222,7 +184,7 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
             line("Check Wi-Fi", heading, 147);
             line("Connect Cody, then try again.", small, 201);
         } else {
-            line("Secure setup unavailable", heading, 147);
+            line("Web setup unavailable", heading, 147);
             line("Check your network and try again.", small, 201);
         }
         break;
@@ -231,12 +193,8 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
     for (const Button &button : page_buttons(model.page)) {
         if (button.action == Control::None) continue;
         auto &face = view.buttons[view.button_count];
-        face = {};
-        face.bounds = button.bounds;
-        error = UI::prepare_text(small, button.caption, button.bounds, UI::raised_button_ink(button.tone),
-                                 face.caption, 24);
+        error = UI::prepare_keyboard_action(face, Typography::system(), button.caption, button.bounds, button.tone, 24);
         if (error != ESP_OK) return error;
-        UI::style_raised_button(face, button.tone);
         ++view.button_count;
     }
     return ESP_OK;
@@ -310,7 +268,6 @@ void clear_openai_setup_view()
 {
     for (auto &view : s_views) {
         wipe(view.password, sizeof(view.password));
-        wipe(view.fingerprint_rows, sizeof(view.fingerprint_rows));
         wipe(view.url, sizeof(view.url));
         wipe(view.ip_line, sizeof(view.ip_line));
         view.line_count = 0;

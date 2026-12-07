@@ -1080,9 +1080,15 @@ struct CodyPreferencesSnapshot : ComponentSnapshot {
     bool screensaver_enabled = false;
     bool screensaver_valid = false;
     esp_err_t screensaver_error = ESP_ERR_INVALID_STATE;
+    bool screensaver_clock_enabled = false;
+    bool screensaver_clock_valid = false;
+    uint16_t screensaver_delay_seconds = 0;
+    esp_err_t screensaver_clock_error = ESP_ERR_INVALID_STATE;
+    bool screensaver_delay_valid = false;
     bool counter_mode_enabled = false;
     bool counter_mode_valid = false;
     CodyCounterPin counter_pin = CodyCounterPin::None;
+    esp_err_t screensaver_delay_error = ESP_ERR_INVALID_STATE;
     esp_err_t counter_mode_error = ESP_ERR_INVALID_STATE;
     esp_err_t counter_pin_error = ESP_ERR_INVALID_STATE;
     bool weekly_alarm_enabled = false;
@@ -1095,24 +1101,25 @@ struct CodyPreferencesSnapshot : ComponentSnapshot {
     bool battery_ring_valid = false;
     esp_err_t assistant_quota_ring_error = ESP_ERR_INVALID_STATE;
     esp_err_t battery_ring_error = ESP_ERR_INVALID_STATE;
+    // Keep flags together so the display can copy the observation within its stack budget.
     bool auto_time_enabled = false;
     bool auto_time_valid = false;
-    esp_err_t auto_time_error = ESP_ERR_INVALID_STATE;
-    // Audio values are accepted and reported by esp_codec_dev; they are not hardware-register measurements.
+    // Audio values are the codec's confirmed settings.
     uint8_t playback_volume_percent = 0;
     bool playback_volume_valid = false;
+    esp_err_t auto_time_error = ESP_ERR_INVALID_STATE;
     esp_err_t playback_volume_error = ESP_ERR_INVALID_STATE;
     uint8_t microphone_gain_db = 0;
     bool microphone_gain_valid = false;
-    esp_err_t microphone_gain_error = ESP_ERR_INVALID_STATE;
     bool synth_voice_enabled = false;
     bool synth_voice_valid = false;
+    esp_err_t microphone_gain_error = ESP_ERR_INVALID_STATE;
     esp_err_t synth_voice_error = ESP_ERR_NOT_SUPPORTED;
     bool dictation_enabled = false;
     bool dictation_valid = false;
-    esp_err_t dictation_error = ESP_ERR_INVALID_STATE;
     bool sofia_enabled = false;
     bool sofia_valid = false;
+    esp_err_t dictation_error = ESP_ERR_INVALID_STATE;
     esp_err_t sofia_error = ESP_ERR_INVALID_STATE;
     CodyUserNameSnapshot user_name;
 };

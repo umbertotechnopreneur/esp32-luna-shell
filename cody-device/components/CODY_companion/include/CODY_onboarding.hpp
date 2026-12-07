@@ -99,7 +99,7 @@ inline constexpr LogicalRect kMuseGreetingBounds{89, 74, 288, 288};
 // Exception: None.
 bool onboarding_muse_greeting_active();
 
-// No parameters. First-run, personalization and the temporary HTTPS setup own BOOT and Home until they exit.
+// No parameters. First-run, personalization and the temporary HTTP setup own BOOT and Home until they exit.
 bool onboarding_muse_setup_active();
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE

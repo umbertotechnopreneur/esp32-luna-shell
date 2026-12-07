@@ -81,6 +81,12 @@ PreferencePresentation project_settings_preference(PreferenceId identity, const 
         result.value = preferences.microphone_gain_db; break;
     case PreferenceId::Screensaver:
         use_switch(preferences.screensaver_valid, preferences.screensaver_enabled, preferences.screensaver_error); break;
+    case PreferenceId::ScreensaverClock:
+        use_switch(preferences.screensaver_clock_valid, preferences.screensaver_clock_enabled,
+            preferences.screensaver_clock_error); break;
+    case PreferenceId::ScreensaverDelaySeconds:
+        use_switch(preferences.screensaver_delay_valid, false, preferences.screensaver_delay_error);
+        result.value = preferences.screensaver_delay_seconds; break;
     case PreferenceId::AssistantQuotaRing:
         use_switch(preferences.assistant_quota_ring_valid, preferences.assistant_quota_ring_enabled, preferences.assistant_quota_ring_error); break;
     case PreferenceId::BatteryRing:
@@ -194,7 +200,7 @@ bool preference_would_change(PreferenceId preference, uint32_t value, const Sett
     if (!previous.available || (preference == PreferenceId::Orientation && previous.active)) return false;
     const bool numeric = preference == PreferenceId::Brightness || preference == PreferenceId::Orientation ||
         preference == PreferenceId::IdleDelay || preference == PreferenceId::Parallax || preference == PreferenceId::CharacterTheme ||
-        preference == PreferenceId::CounterPin ||
+        preference == PreferenceId::CounterPin || preference == PreferenceId::ScreensaverDelaySeconds ||
         preference == PreferenceId::QuietStart || preference == PreferenceId::QuietEnd ||
         preference == PreferenceId::PlaybackVolume || preference == PreferenceId::MicrophoneGain;
     return value != (numeric ? previous.value : static_cast<uint32_t>(previous.active));

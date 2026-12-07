@@ -84,6 +84,7 @@ struct ButtonMaterial {
 
 inline constexpr uint8_t kRaisedButtonLipHeight = 4;
 inline constexpr uint16_t kRaisedButtonCornerRadius = 12;
+inline constexpr uint16_t kKeyboardActionRadius = 20;
 
 // tone: Semantic action role. The keyboard and other action views use the same faces.
 constexpr ButtonMaterial raised_button_material(ButtonTone tone)
@@ -130,6 +131,20 @@ inline void style_raised_button(CODY2D::CapsuleControl &control, ButtonTone tone
     }
     control.caption.color = raised_button_ink(tone);
     control.icon_color = raised_button_ink(tone);
+}
+
+// Use the keyboard submit geometry and center the caption above the key's lip.
+inline esp_err_t prepare_keyboard_action(CODY2D::CapsuleControl &control, const CODY2D::MonoFont &font,
+    const char *label, CODY2D::Rect bounds, ButtonTone tone, size_t maximum)
+{
+    if (bounds.height <= kRaisedButtonLipHeight) return ESP_ERR_INVALID_SIZE;
+    control = CODY2D::CapsuleControl{bounds};
+    control.corner_radius = std::min<uint16_t>(kKeyboardActionRadius, bounds.height / 2U);
+    auto face = bounds;
+    face.height -= kRaisedButtonLipHeight;
+    const auto error = prepare_text(font, label, face, raised_button_ink(tone), control.caption, maximum);
+    if (error == ESP_OK) style_raised_button(control, tone);
+    return error;
 }
 
 // Existing content-view gradients; these are distinct from the setup palette roles.
