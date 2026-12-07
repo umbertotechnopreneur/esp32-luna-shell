@@ -17,7 +17,6 @@
 """Convert logical Studio images at the native RGB565 boundary, without drawing policy."""
 
 import ctypes as C
-from PIL import Image
 
 
 LOGICAL_FRAME_SIZE = (466, 466)
@@ -44,7 +43,7 @@ def image_to_native_rgb565(image):
 # pixels: Complete native-endian RGB565 array, read only after the native operation succeeds.
 # Returns a new RGB image; conversion never publishes or changes the caller's existing image.
 # Raises ValueError for a buffer that does not cover the logical display exactly.
-def native_rgb565_to_image(pixels):
+def native_rgb565_to_rgb(pixels):
     if len(pixels) != LOGICAL_PIXEL_COUNT:
         raise ValueError("Native RGB565 output must cover the complete logical display")
 
@@ -59,4 +58,9 @@ def native_rgb565_to_image(pixels):
         rgb[destination + 1] = (green << 2) | (green >> 4)
         rgb[destination + 2] = (blue << 3) | (blue >> 2)
 
-    return Image.frombytes("RGB", LOGICAL_FRAME_SIZE, bytes(rgb))
+    return bytes(rgb)
+
+
+def native_rgb565_to_image(pixels):
+    from PIL import Image
+    return Image.frombytes("RGB", LOGICAL_FRAME_SIZE, native_rgb565_to_rgb(pixels))

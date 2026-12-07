@@ -1,0 +1,201 @@
+"""Drive two interruption journeys against the native Cody Standalone simulator."""
+from ctypes import c_bool, c_int, c_int16, c_size_t, c_uint32, POINTER
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[2]
+WINDOWS = ROOT / "cody-device" / "simulator" / "windows"
+OUTPUT = ROOT / "artifacts" / "simulator" / "standalone-live"
+IDLE, CONNECTING, LIVE = 0, 11, 12
+FIELDS = ("phase", "speaking", "resuming", "error", "opened", "ready",
+          "interruptions", "canceled", "late_rejected", "workers", "correction_1", "correction_2")
+
+
+class Scenario:
+    def __init__(self, directory):
+        os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
+        sys.path.insert(0, str(WINDOWS))
+        from cody_native_device import NativeDevice
+        self.directory = directory
+        self.device = NativeDevice({"reason": "SIMULATED-STANDALONE-LIVE"},
+                                   directory / "session.nvs", 80, True, 1,
+                                   audio_mode="test-probe")
+        self.api = self.device.api
+        self.invoke("seed")
+        self.device.apply_snapshot({
+            "network": {"connected": True, "ssid": "Simulated Live", "rssi": -48},
+            "battery": {"level_percent": 79},
+            "clock": {"epoch_seconds": 1788610000, "utc_offset_minutes": 0},
+        })
+        self.device.start()
+        self.device.boot_completed()
+        self.invoke("enable")
+        time.sleep(2.1)
+
+    def invoke(self, suffix, arguments=(), values=(), returns=c_int):
+        function = getattr(self.api, "cody_host_standalone_live_" + suffix)
+        function.argtypes, function.restype = list(arguments), returns
+        result = function(*values)
+        if returns is not None and result:
+            raise RuntimeError(f"Standalone Live simulator {suffix}: {result:#x}")
+
+    def state(self):
+        data = (c_uint32 * len(FIELDS))()
+        self.invoke("state", (POINTER(c_uint32), c_size_t), (data, len(data)))
+        return dict(zip(FIELDS, data, strict=True))
+
+    def wait(self, description, matches, timeout=12):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            state = self.state()
+            if matches(state):
+                return state
+            time.sleep(.015)
+        raise AssertionError(f"{description}: {self.state()}")
+
+    def capture(self, label, expected_phase, *, speaking=False):
+        time.sleep(.16)
+        state = self.state()
+        if state["phase"] != expected_phase or state["error"] or (speaking and not state["speaking"]):
+            raise AssertionError(f"Unexpected phase for {label}: {state}")
+        from cody_native_display import completed_rgb565_frame
+        from cody_native_rgb565 import LOGICAL_FRAME_SIZE, native_rgb565_to_rgb
+        pixels, _ = completed_rgb565_frame(self.api)
+        width, height = LOGICAL_FRAME_SIZE
+        ppm = f"P6\n{width} {height}\n255\n".encode("ascii") + native_rgb565_to_rgb(pixels)
+        # Export after the scenario. Starting an image encoder here can outlast a reply.
+        (self.directory / f"{label}.ppm").write_bytes(ppm)
+
+
+    def tap(self, x, y):
+        self.device.touch(True, x, y)
+        time.sleep(.08)
+        self.device.touch(False, x, y)
+
+    def release_socket(self, index):
+        self.invoke("ready", (c_uint32,), (index,), None)
+        self.wait(f"speaker on connection {index}",
+                  lambda s: s["ready"] == index and s["phase"] == LIVE and s["speaking"])
+
+    def start(self):
+        self.tap(143, 385)
+        self.wait("first connection held", lambda s: s["opened"] == 1 and s["phase"] == CONNECTING)
+        self.release_socket(1)
+        self.capture("01-speaking", LIVE, speaking=True)
+
+    def cut(self, index):
+        self.wait(f"speaker still active before cut {index}", lambda s: s["speaking"], timeout=2)
+        # Quiet AFE blocks rearm the detector before the simulated correction.
+        for sample, speech, blocks in ((0, False, 7), (index * 1111, True, 4)):
+            for _ in range(blocks):
+                self.invoke("feed", (c_int16, c_bool, c_uint32), (sample, speech, 320))
+                time.sleep(.02)
+        self.wait(f"cut {index}, old block rejected",
+                  lambda s: s["opened"] == index + 1 and s["phase"] == CONNECTING
+                  and s["resuming"] and not s["speaking"] and s["late_rejected"] == index)
+        self.capture(f"0{index * 2}-reconnecting", CONNECTING)
+
+    def assert_correction(self, index):
+        state = self.wait(f"correction {index} reached replacement",
+                          lambda s: s[f"correction_{index}"] >= 960)
+        if state["interruptions"] != index or state["late_rejected"] != index:
+            raise AssertionError(f"Duplicate or stale interruption: {state}")
+        return state
+
+    def end(self, expected_opened, rejected):
+        self.tap(171, 390)
+        self.wait("return to Home and worker retired",
+                  lambda s: s["phase"] == IDLE and s["workers"] == 0 and s["late_rejected"] == rejected)
+        self.invoke("ready", (c_uint32,), (expected_opened,), None)
+        time.sleep(.6)
+        state = self.state()
+        if state["opened"] != expected_opened or state["speaking"] or state["phase"] != IDLE:
+            raise AssertionError(f"Ended call reopened: {state}")
+        self.capture("06-home", IDLE)
+
+
+def run_worker(directory, case):
+    directory.mkdir(parents=True, exist_ok=True)
+    test = Scenario(directory)
+    test.start()
+    test.cut(1)
+    if case == "twice":
+        test.release_socket(2)
+        test.assert_correction(1)
+        test.capture("03-speaking", LIVE, speaking=True)
+        test.cut(2)
+        test.release_socket(3)
+        test.assert_correction(2)
+        test.capture("05-speaking", LIVE, speaking=True)
+        test.end(3, 3)
+    else:
+        test.end(2, 2)
+        state = test.state()
+        if state["ready"] != 1 or state["canceled"] != 1 or state["correction_1"]:
+            raise AssertionError(f"End allowed the replacement to start: {state}")
+    print(f"{case}: synthetic Live scenario passed.")
+
+
+def render_storyboard(directory):
+    tiles = [
+        ("1. Cody parla", ("twice", "01-speaking")),
+        ("2. Prima interruzione", ("twice", "02-reconnecting")),
+        ("3. Nuova risposta", ("twice", "03-speaking")),
+        ("4. Seconda interruzione", ("twice", "04-reconnecting")),
+        ("5. Risposta alla correzione", ("twice", "05-speaking")),
+        ("1. Cody parla", ("end", "01-speaking")),
+        ("2. Riconnessione in corso", ("end", "02-reconnecting")),
+        ("3. End riporta a Muse", ("end", "06-home")),
+    ]
+    fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    headline = fonts / "segoeuib.ttf"
+    caption = fonts / "segoeui.ttf"
+    command = ["magick", "-size", "1355x705", "xc:#edeae3", "-fill", "#17241f",
+               "-font", headline.as_posix(), "-pointsize", "24",
+               "-annotate", "+24+36", "Due interruzioni di fila",
+               "-annotate", "+24+378", "End durante la riconnessione"]
+    for index, (text, (case, frame)) in enumerate(tiles):
+        column = index if index < 5 else index - 5
+        y = 53 if index < 5 else 397
+        x = 22 + column * 265
+        command += ["(", str(directory / case / f"{frame}.ppm"), "-resize", "240x240", ")",
+                    "-geometry", f"+{x}+{y}", "-composite",
+                    "-font", caption.as_posix(), "-pointsize", "16",
+                    "-annotate", f"+{x}+{y + 265}", text]
+    subprocess.run([*command, str(directory / "cody-live-simulator.png")], check=True, timeout=30)
+
+
+def main():
+    if sys.argv[1:2] == ["--worker"]:
+        directory = Path(sys.argv[2]).resolve()
+        if not directory.is_relative_to(OUTPUT):
+            raise ValueError("Standalone Live scenario output must stay in the simulator artifacts")
+        run_worker(directory, sys.argv[3])
+        return
+    if not shutil.which("magick"):
+        raise RuntimeError("ImageMagick must already be available to capture the simulator screenshots")
+    directory = OUTPUT / uuid4().hex
+    directory.mkdir(parents=True)
+    failures = []
+    for case in ("twice", "end"):
+        output = directory / case
+        output.mkdir()
+        log = output / "native.log"
+        with log.open("wb") as diagnostics:
+            result = subprocess.run([sys.executable, "-B", __file__, "--worker", str(output), case],
+                                    cwd=ROOT, stdout=diagnostics, stderr=subprocess.STDOUT, timeout=90)
+        if result.returncode != 0:
+            failures.append(f"{case} failed in {output}\n{log.read_text(encoding='utf-8', errors='replace')[-4400:]}")
+    if failures:
+        raise RuntimeError("\n".join(failures))
+    render_storyboard(directory)
+    print(f"Standalone Live scenarios passed: {directory}")
+
+
+if __name__ == "__main__":
+    main()

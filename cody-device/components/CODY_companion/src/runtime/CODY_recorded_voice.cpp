@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Umberto Giacobbi */
 #include "CODY_recorded_voice.hpp"
 
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) || (defined(CODY_HOST_SIMULATOR) && CONFIG_LUNA_SHELL_CODY_STANDALONE)
 #include "CODY_recorded_voice_client.hpp"
 #include "CODY_live_barge_in.hpp"
 #include "CODY_standalone_profile.hpp"
@@ -14,7 +14,15 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef ESP_PLATFORM
 #include "mbedtls/platform_util.h"
+#else
+static void mbedtls_platform_zeroize(void *data, size_t bytes)
+{
+    auto *out = static_cast<volatile unsigned char *>(data);
+    while (bytes--) *out++ = 0;
+}
+#endif
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
 #include "LUNASHELL_tts.hpp"
 #endif
@@ -580,7 +588,9 @@ void worker(void *)
     }
     mbedtls_platform_zeroize(text, sizeof(text));
     mbedtls_platform_zeroize(answer, sizeof(answer));
+#ifdef ESP_PLATFORM
     vTaskDelete(nullptr);
+#endif
 }
 
 // Caller holds the state mutex. No automatic retry can duplicate a user submission.

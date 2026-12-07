@@ -169,7 +169,7 @@ def completed_studio_worker_frame():
 
 # api: Optional already verified runtime for live preview; captures reverify provenance.
 # Raises RuntimeError when the owner has not yet published a valid frame or fails.
-def completed_frame(api=None):
+def completed_rgb565_frame(api=None):
     if api is None:
         api = load_runtime_library("graphics-device")
     snapshot = api.cody_host_display_snapshot
@@ -181,4 +181,9 @@ def completed_frame(api=None):
     error = snapshot(pixels, LOGICAL_PIXEL_COUNT, ctypes.byref(revision))
     if error:
         raise NativeDisplayError(error)
-    return native_rgb565_to_image(pixels), revision.value
+    return pixels, revision.value
+
+
+def completed_frame(api=None):
+    pixels, revision = completed_rgb565_frame(api)
+    return native_rgb565_to_image(pixels), revision
