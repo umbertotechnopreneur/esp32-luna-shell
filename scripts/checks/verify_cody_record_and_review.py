@@ -1,5 +1,8 @@
 """Exercise Cody Standalone Record & review with its native display and mixer."""
-from ctypes import POINTER, c_bool, c_char_p, c_int, c_int16, c_size_t, c_uint32, create_string_buffer
+from ctypes import (POINTER, byref, c_bool, c_char_p, c_int, c_int16,
+                    c_size_t, c_uint32, create_string_buffer, sizeof)
+import subprocess
+import sys
 import time
 from uuid import uuid4
 
@@ -42,7 +45,7 @@ class ReviewScenario(Scenario):
     def release_reply(self):
         self.review("reply_ready", (c_bool,), (True,), None)
 
-    def record_draft(self, prefix):
+    def record_draft(self, prefix, *, positive, negative):
         self.tap(277, 385)
         self.wait("Cody's local greeting", lambda s: s["phase"] == INTRO and s["speaking"])
         self.capture(f"{prefix}-greeting", INTRO, speaking=True)
@@ -51,7 +54,7 @@ class ReviewScenario(Scenario):
         checksum = 2166136261
         blocks = 70
         for block in range(blocks):
-            sample = 3400 if block % 2 else -2100
+            sample = positive if block % 2 else negative
             self.invoke("feed", (c_int16, c_bool, c_uint32), (sample, True, 320))
             for _ in range(320):
                 checksum = ((checksum ^ (sample & 0xffff)) * 16777619) & 0xffffffff
@@ -61,7 +64,40 @@ class ReviewScenario(Scenario):
         self.capture(f"{prefix}-draft", DRAFT)
         return 320 * blocks, checksum
 
-    def listen(self, x, y, return_to, frames, *, interrupt=False):
+    def pcm_probe(self):
+        from cody_studio_audio import AudioProbe
+
+        probe = AudioProbe()
+        query = self.api.cody_host_audio_test_snapshot
+        query.argtypes, query.restype = [POINTER(AudioProbe), c_size_t], c_int
+        error = query(byref(probe), sizeof(probe))
+        if error:
+            raise RuntimeError(f"Read native codec probe: {error:#x}")
+        return probe
+
+    def assert_preview_level(self, start, expected_level):
+        probe = self.pcm_probe()
+        if start >= probe.stored_frames or probe.truncated:
+            raise AssertionError("The codec probe did not retain the full preview")
+        buffer = (c_int16 * probe.stored_frames)()
+        written = c_size_t()
+        read = self.api.cody_host_audio_test_read
+        read.argtypes, read.restype = [POINTER(c_int16), c_size_t, POINTER(c_size_t)], c_int
+        error = read(buffer, len(buffer), byref(written))
+        if error or written.value != len(buffer):
+            raise AssertionError(f"Read preview PCM failed: error={error:#x}, frames={written.value}")
+        samples = buffer[start:]
+        peak = max(abs(sample) for sample in samples)
+        marker_count = sum(abs(sample - expected_level) <= 4 for sample in samples)
+        # Half the stimulus holds a positive marker. Require sustained gain
+        # at that level and reject full-scale clipping in the mixer output.
+        if marker_count < len(samples) // 4 or peak >= 32767:
+            raise AssertionError(
+                f"Preview expected sustained {expected_level}, got peak {peak} and {marker_count} marker samples")
+        print(f"Preview codec PCM: sustained level {expected_level}, observed peak {peak}")
+
+    def listen(self, x, y, return_to, frames, *, interrupt=False, expected_level=None):
+        start = self.pcm_probe().stored_frames if expected_level is not None else 0
         self.tap(x, y)
         self.wait("native mixer plays reviewed PCM", lambda s: s["phase"] == PREVIEWING and s["speaking"])
         if interrupt:
@@ -70,14 +106,16 @@ class ReviewScenario(Scenario):
             self.phase(return_to, "Stop restores the review screen", error=0)
         else:
             self.phase(return_to, "complete local playback restores review", retired_frames=frames, error=0)
+            if expected_level is not None:
+                self.assert_preview_level(start, expected_level)
 
 
 def exercise(directory):
     scenario = ReviewScenario(directory)
     scenario.wifi(False)
-    frames, checksum = scenario.record_draft("audio")
+    frames, checksum = scenario.record_draft("audio", positive=1000, negative=-600)
     scenario.listen(169, 342, DRAFT, frames, interrupt=True)
-    scenario.listen(169, 342, DRAFT, frames)
+    scenario.listen(169, 342, DRAFT, frames, expected_level=8000)
     scenario.tap(302, 395)
     scenario.phase(DRAFT, "offline Send preserves the draft", audio_turns=0, error=INVALID_STATE,
                    duration=frames // 16)
@@ -95,7 +133,7 @@ def exercise(directory):
     scenario.tap(233, 395)
     scenario.phase(IDLE, "Done returns to Muse", generation=0, mixer_active=0)
 
-    frames, checksum = scenario.record_draft("transcript")
+    frames, checksum = scenario.record_draft("transcript", positive=3400, negative=-2100)
     scenario.tap(302, 342)
     scenario.phase(TRANSCRIPT, "explicit transcription returns UTF-8 text", transcriptions=1,
                    frames=frames, checksum=checksum, text=TRANSCRIPT_TEXT, audio_turns=1, text_turns=0, error=0)
@@ -117,10 +155,27 @@ def exercise(directory):
     scenario.capture("transcript-canceled-home", IDLE)
 
 
+def check_loud_preview(directory):
+    scenario = ReviewScenario(directory)
+    scenario.wifi(False)
+    frames, _ = scenario.record_draft("loud", positive=24000, negative=-17000)
+    scenario.listen(169, 342, DRAFT, frames, expected_level=24000)
+
+
 def main():
+    if len(sys.argv) > 1:
+        if sys.argv[1:] != ["--loud-preview"]:
+            raise SystemExit("Only --loud-preview is supported")
+        directory = OUTPUT / uuid4().hex
+        directory.mkdir(parents=True)
+        check_loud_preview(directory)
+        return
+
     directory = OUTPUT / uuid4().hex
     directory.mkdir(parents=True)
     exercise(directory)
+    # The native PCM probe is bounded and shared for the life of its process.
+    subprocess.run([sys.executable, __file__, "--loud-preview"], check=True, timeout=60)
     print(f"Record & review passed with synthetic network and native mixer output: {directory}")
 
 

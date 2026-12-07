@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include <algorithm>
 #include <mutex>
 
 namespace LUNASHELL::voice_reply {
@@ -179,12 +180,14 @@ Status status()
         conversation_speech_playing(s_mixer_generation)};
 }
 
-// pcm: Borrowed authenticated mono PCM16LE.
-// frames: Number of source frames. The network thread never blocks on playback.
-// Exception: Reports task allocation, backpressure or the preserved codec error.
-esp_err_t enqueue(const uint8_t *pcm, size_t frames)
+// pcm: Borrowed mono PCM16LE. Only the mixer-queue copy can be amplified.
+// frames: Number of source frames. The caller never blocks on playback.
+// gain_per_mille: Source gain applied before the mixer and the echo reference.
+// Exception: Reports invalid input, task allocation, backpressure or the preserved codec error.
+esp_err_t enqueue(const uint8_t *pcm, size_t frames, uint16_t gain_per_mille)
 {
-    if (!pcm || !frames || frames > kBlockFrames) return ESP_ERR_INVALID_ARG;
+    if (!pcm || !frames || frames > kBlockFrames ||
+        gain_per_mille < kUnityGain || gain_per_mille > kMaxPlaybackGain) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> guard(s_lock);
     if (s_error != ESP_OK) return s_error;
     if (!conversation_speech_reserved.load(std::memory_order_acquire)) return ESP_ERR_INVALID_STATE;
@@ -198,8 +201,14 @@ esp_err_t enqueue(const uint8_t *pcm, size_t frames)
     }
     auto &block = s_blocks[(s_read + s_count) % kCapacity];
     block.frames = frames;
-    for (size_t i = 0; i < frames; ++i)
-        block.samples[i] = static_cast<int16_t>(uint16_t(pcm[2*i]) | (uint16_t(pcm[2*i+1]) << 8));
+    for (size_t i = 0; i < frames; ++i) {
+        const auto sample = static_cast<int16_t>(uint16_t(pcm[2 * i]) | (uint16_t(pcm[2 * i + 1]) << 8));
+        block.samples[i] = sample;
+        if (gain_per_mille != kUnityGain) {
+            const int32_t amplified = static_cast<int32_t>(sample) * gain_per_mille / kUnityGain;
+            block.samples[i] = static_cast<int16_t>(std::clamp<int32_t>(amplified, INT16_MIN, INT16_MAX));
+        }
+    }
     ++s_count;
     xTaskNotifyGive(s_task);
     return ESP_OK;
@@ -232,7 +241,9 @@ esp_err_t reset() { return ESP_ERR_NOT_SUPPORTED; }
 Status status() { return {false, false, 0, ESP_ERR_NOT_SUPPORTED}; }
 // pcm: Unused because this profile has no speech mixer input.
 // frames: Actual received frame count, never silently accepted.
-esp_err_t enqueue(const uint8_t *pcm, size_t frames) { (void)pcm; (void)frames; return ESP_ERR_NOT_SUPPORTED; }
+// gain_per_mille: Unused because this profile has no speech mixer input.
+// Exception: Always reports ESP_ERR_NOT_SUPPORTED.
+esp_err_t enqueue(const uint8_t *, size_t, uint16_t) { return ESP_ERR_NOT_SUPPORTED; }
 // discard: No stream exists to retain or retire in this profile.
 void finish(bool discard) { (void)discard; }
 // No parameters: no conversation speech reservation exists in this profile.

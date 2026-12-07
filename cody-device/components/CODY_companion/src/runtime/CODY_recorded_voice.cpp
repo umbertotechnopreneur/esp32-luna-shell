@@ -158,6 +158,7 @@ struct Operation {
     bool muted = false;
     bool preview = false;
     bool played = false;
+    uint16_t playback_gain = output::kUnityGain;
 };
 
 bool cancelled(void *context)
@@ -183,7 +184,10 @@ bool speaker_muted()
         options.preferences.playback_volume_valid && options.preferences.playback_volume_percent == 0;
 }
 
-// Provider PCM is 16 kHz here. Preserve every accepted frame while the mixer applies backpressure.
+// context: Playback operation with its gain fixed for the entire utterance.
+// frames: Borrowed mono PCM at 16 kHz.
+// count: Number of source frames to enqueue without dropping samples.
+// Exception: Preserves cancellation, admission and mixer timeout errors.
 esp_err_t play(void *context, const int16_t *frames, size_t count)
 {
     auto &op = *static_cast<Operation *>(context);
@@ -214,7 +218,7 @@ esp_err_t play(void *context, const int16_t *frames, size_t count)
     while (count) {
         if (cancelled(&op)) return ESP_ERR_INVALID_STATE;
         const auto block = std::min(count, output::kBlockFrames);
-        const auto error = output::enqueue(reinterpret_cast<const uint8_t *>(frames), block);
+        const auto error = output::enqueue(reinterpret_cast<const uint8_t *>(frames), block, op.playback_gain);
         publish_playback(op);
         if (error == ESP_OK) {
             count -= block;
@@ -298,9 +302,30 @@ esp_err_t introduce(Operation &op, const char *name)
 #endif
 }
 
+// audio: Immutable mono draft held by the current worker.
+// frames: Length of the admitted draft in samples.
+uint16_t draft_playback_gain(const int16_t *audio, size_t frames)
+{
+    constexpr int32_t kTargetPeak = 16384; // -6 dBFS leaves mixer headroom.
+    constexpr int32_t kQuietFloor = 96;    // Avoid amplifying near-silent input.
+    int32_t peak = 0;
+    for (size_t i = 0; i < frames; ++i) {
+        const int32_t sample = audio[i];
+        peak = std::max(peak, sample < 0 ? -sample : sample);
+    }
+    if (peak < kQuietFloor || peak >= kTargetPeak) return output::kUnityGain;
+    return static_cast<uint16_t>(std::min<int32_t>(
+        output::kMaxPlaybackGain, kTargetPeak * output::kUnityGain / peak));
+}
+
+// op: Current preview operation and cancellation owner.
+// audio: Immutable mono draft; transcription and Send share the original samples.
+// frames: Exact duration of the draft in samples.
+// Exception: Preserves cancellation, muted output and mixer errors.
 esp_err_t replay_draft(Operation &op, const int16_t *audio, size_t frames)
 {
     op.preview = true;
+    op.playback_gain = draft_playback_gain(audio, frames);
     const auto error = play(&op, audio, frames);
     if (op.muted) return kRecordedVoicePlaybackMuted;
     return retire_playback(op, error);

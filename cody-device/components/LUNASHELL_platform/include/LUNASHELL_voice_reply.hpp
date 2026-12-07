@@ -7,6 +7,8 @@
 namespace LUNASHELL::voice_reply {
 
 inline constexpr size_t kBlockFrames = 480;
+inline constexpr uint16_t kUnityGain = 1000;
+inline constexpr uint16_t kMaxPlaybackGain = 8 * kUnityGain;
 struct Status {
     bool active;
     bool writable;
@@ -20,10 +22,11 @@ struct Status {
 esp_err_t reset();
 // No parameters: returns the worker's bounded playout and backpressure projection.
 Status status();
-// pcm: Authenticated little-endian mono PCM16 bytes at 16 kHz.
+// pcm: Borrowed little-endian mono PCM16 bytes at 16 kHz.
 // frames: Actual decoded frame count, up to kBlockFrames.
+// gain_per_mille: Playback gain from kUnityGain through kMaxPlaybackGain.
 // Exception: Returns queue or worker admission errors without dropping a block.
-esp_err_t enqueue(const uint8_t *pcm, size_t frames);
+esp_err_t enqueue(const uint8_t *pcm, size_t frames, uint16_t gain_per_mille = kUnityGain);
 // discard: Drop queued network and mixer PCM for this segment. An interrupted
 // codec tail has no exact played-frame receipt and reports zero retired frames.
 void finish(bool discard);
