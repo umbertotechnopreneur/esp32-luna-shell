@@ -18,6 +18,7 @@ struct RecordedVoiceView {
     RecordedVoicePhase phase = RecordedVoicePhase::Idle;
     uint16_t elapsed_ms = 0;
     bool announcing = false;
+    bool resuming_live = false;
     esp_err_t error = ESP_OK;
     char text[kRecordedVoiceTextCapacity]{};
 };
@@ -31,5 +32,6 @@ esp_err_t play_recorded_voice(uint32_t generation);
 esp_err_t transcribe_recorded_voice(uint32_t generation);
 esp_err_t send_recorded_voice(uint32_t generation);
 esp_err_t edit_recorded_voice(uint32_t generation, const char *text);
+esp_err_t interrupt_live_reply(uint32_t generation);
 void cancel_recorded_voice(uint32_t generation);
 } // namespace CODY

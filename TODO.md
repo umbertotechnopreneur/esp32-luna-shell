@@ -46,7 +46,7 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 
 - Confirm foreground **Live**, **End**, the return to Muse and a fresh wake event with Sofia enabled. With wake disabled, a spoken phrase must leave the microphone upload closed until the owner taps **Live**. Try Home, the globe and Preferences.
 - Compare first-syllable capture over warm Wi-Fi and cold reconnection. Check the local draft on a failure before upload and the terminal error after a transmitted turn. Confirm a new call starts with fresh audio.
-- Speak over the reply at three volumes. Measure the echo and the audible tail after interruption and End. Verify muted playback, inactivity closure, standby and a stable memory floor over repeated calls. Physical acceptance is pending. [Live interaction](docs/cody/standalone-voice-design.md#milestone-1e--live-on-cody)
+- Speak over the reply at three volumes. Try short noise, a genuine correction, the Interrupt button, consecutive interruptions and End during reconnection. Compare the retained first syllable and verify no old answer returns. Measure the echo and the audible tail after interruption and End. Verify muted playback, inactivity closure, standby and a stable memory floor over repeated calls. Physical acceptance is pending. [Live interaction](docs/cody/standalone-voice-design.md#milestone-1e--live-on-cody)
 
 ## Standalone 1D on the 1.75C
 

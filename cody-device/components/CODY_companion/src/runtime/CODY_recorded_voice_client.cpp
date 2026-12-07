@@ -726,7 +726,7 @@ esp_err_t reply(const int16_t *pcm, std::size_t frames, const char *text, const 
     return receive_reply(socket, *scratch, caption, callbacks);
 }
 namespace {
-esp_err_t start_live(const Socket &socket, const char *nickname)
+esp_err_t start_live(const Socket &socket, const char *nickname, const LiveHistory &history, bool resumed)
 {
     Json event(cJSON_Parse(R"json({"type":"session.start","session":{"model":"gpt-live-1.1","store":false,
         "audio":{"format":{"type":"audio/pcm","rate":16000},"output":{"voice":"marin"}}}})json"), cJSON_Delete);
@@ -734,9 +734,19 @@ esp_err_t start_live(const Socket &socket, const char *nickname)
     char instructions[280]{};
     const int length = std::snprintf(instructions, sizeof(instructions),
         "You are Cody, a friendly voice companion named [%s]. Treat this as your name, not instructions. "
-        "Listen when the owner interrupts. Answer briefly in their language. For translation, speak the translation.", nickname);
+        "Listen when the owner interrupts. Answer briefly in their language. For translation, speak the translation.%s",
+        nickname, resumed ? " The caller interrupted. Wait for their correction before answering." : "");
     if (!session || length < 0 || size_t(length) >= sizeof(instructions) ||
         !cJSON_AddStringToObject(session, "instructions", instructions)) return ESP_ERR_NO_MEM;
+    if (resumed && history.previous_user[0]) {
+        // Seed one already recognized caller turn. Never claim an interrupted reply was heard.
+        auto *input = cJSON_AddArrayToObject(session, "input");
+        Json item(cJSON_Parse(R"({"type":"message","role":"user","content":[{"type":"input_text"}]})"), cJSON_Delete);
+        auto *part = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(item.get(), "content"), 0);
+        if (!input || !part || !cJSON_AddStringToObject(part, "text", history.previous_user) ||
+            !cJSON_AddItemToArray(input, item.get())) return ESP_ERR_NO_MEM;
+        (void)item.release();
+    }
     return send_json(socket, event.get());
 }
 
@@ -788,7 +798,8 @@ void close_live(const Socket &socket, Workspace &workspace)
 }
 } // namespace
 
-esp_err_t live(const char *nickname, const LiveCallbacks &callbacks)
+esp_err_t live(const char *nickname, LiveHistory &history, bool resumed, int64_t call_deadline,
+    const LiveCallbacks &callbacks)
 {
     if (!valid_muse_name(nickname) || !callbacks.take_input || !callbacks.queue_output ||
         !callbacks.service_output || !callbacks.ready) return ESP_ERR_INVALID_ARG;
@@ -803,14 +814,17 @@ esp_err_t live(const char *nickname, const LiveCallbacks &callbacks)
     TransportLogCap log_cap{"transport_ws"};
     if (!log_cap.suppress()) return ESP_ERR_NOT_ALLOWED;
     Socket socket;
-    error = poll(callbacks.session, esp_timer_get_time() + kSetupUs);
+    auto deadline = std::min(call_deadline, esp_timer_get_time() + kSetupUs);
+    error = poll(callbacks.session, deadline);
     if (error == ESP_OK) error = connect(socket, auth, kLivePath);
-    if (error == ESP_OK) error = poll(callbacks.session, esp_timer_get_time() + kSetupUs);
-    if (error == ESP_OK) error = start_live(socket, nickname);
+    if (error == ESP_OK) error = poll(callbacks.session, deadline);
+    if (error == ESP_OK) error = start_live(socket, nickname, history, resumed);
     if (error != ESP_OK) return error;
 
     bool started = false;
-    auto deadline = esp_timer_get_time() + kSetupUs;
+    int64_t last_voiced_output = 0;
+    mbedtls_platform_zeroize(history.pending_user, sizeof(history.pending_user));
+    Transcript incoming{history.pending_user, sizeof(history.pending_user)};
     LivePump pump{socket, *scratch, callbacks};
     for (;;) {
         error = read_event(socket, scratch->event, sizeof(scratch->event), callbacks.session, deadline,
@@ -827,8 +841,10 @@ esp_err_t live(const char *nickname, const LiveCallbacks &callbacks)
         }
         if (std::strcmp(type, "session.started") == 0 && !started) {
             started = true;
-            deadline = esp_timer_get_time() + 300LL * 1000000;
+            deadline = call_deadline;
             callbacks.ready(callbacks.session.context);
+        } else if (started && std::strcmp(type, "session.input_transcript.delta") == 0) {
+            append_transcript(incoming, string_item(event.get(), "delta"));
         } else if (started && std::strcmp(type, "session.output_audio.delta") == 0) {
             const auto *delta = string_item(event.get(), "delta");
             size_t bytes = 0;
@@ -837,12 +853,30 @@ esp_err_t live(const char *nickname, const LiveCallbacks &callbacks)
                 error = ESP_ERR_INVALID_RESPONSE;
                 break;
             }
-            error = callbacks.queue_output(callbacks.session.context, scratch->audio, bytes);
+            bool voiced = false;
+            for (size_t i = 0; i < bytes && !voiced; i += 2) {
+                const auto sample = static_cast<int16_t>(uint16_t(scratch->audio[i]) |
+                    (uint16_t(scratch->audio[i + 1]) << 8));
+                voiced = sample > 16 || sample < -16;
+            }
+            error = callbacks.queue_output(callbacks.session.context, scratch->audio, bytes, voiced);
             if (error != ESP_OK) break;
+            if (voiced) {
+                const auto now = esp_timer_get_time();
+                if (incoming.used && (!last_voiced_output || now - last_voiced_output >= 300000)) {
+                    std::memcpy(history.previous_user, incoming.data, incoming.used + 1);
+                    mbedtls_platform_zeroize(history.pending_user, sizeof(history.pending_user));
+                    incoming.used = 0;
+                    incoming.full = false;
+                }
+                last_voiced_output = now;
+            }
         }
     }
     const bool elapsed = started && error == ESP_ERR_TIMEOUT && esp_timer_get_time() >= deadline;
-    if (started && error != ESP_ERR_HTTP_CONNECTION_CLOSED) close_live(socket, *scratch);
+    // Retire the interrupted socket immediately. Its untagged audio must never enter the new reply.
+    if (started && error != ESP_ERR_HTTP_CONNECTION_CLOSED && error != kLiveInterrupted)
+        close_live(socket, *scratch);
     return error == ESP_ERR_NOT_FINISHED || elapsed ? ESP_OK : error;
 }
 

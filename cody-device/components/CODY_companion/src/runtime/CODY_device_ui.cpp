@@ -151,7 +151,7 @@ enum class Target : uint8_t {
 using RecordedMode = CODY::RecordedVoiceMode;
 using RecordedPhase = CODY::RecordedVoicePhase;
 
-enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next };
+enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next, Interrupt };
 
 struct RecordedVoiceButton {
     RecordedAction action = RecordedAction::None;
@@ -1566,7 +1566,9 @@ RecordedButtons recorded_voice_buttons(const RecordedVoiceUi &ui)
     }
     case RecordedPhase::LiveConnecting:
     case RecordedPhase::Live:
-        return {{{RecordedAction::Back, "End", center}}};
+        return {{{RecordedAction::Back, "End", left},
+            ui.view.phase == RecordedPhase::Live && ui.view.announcing ?
+                RecordedVoiceButton{RecordedAction::Interrupt, "Interrupt", right} : RecordedVoiceButton{}}};
     case RecordedPhase::Introducing:
     case RecordedPhase::Sending:
     case RecordedPhase::Transcribing:
@@ -1650,9 +1652,9 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     switch (phase) {
     case RecordedPhase::LiveConnecting:
         heading = "Live";
-        detail = "Connecting";
-        pose = Pose::Thinking;
-        symbol = Symbol::Thinking;
+        detail = record.view.resuming_live ? "Keep speaking" : "Connecting";
+        pose = record.view.resuming_live ? Pose::Listening : Pose::Thinking;
+        symbol = record.view.resuming_live ? Symbol::None : Symbol::Thinking;
         break;
     case RecordedPhase::Live:
         heading = "Live";
@@ -3659,6 +3661,10 @@ void activate_recorded_voice(DeviceRuntime &ui, RecordedAction action)
     case RecordedAction::Back:
         CODY::cancel_recorded_voice(generation);
         voice.quick_generation = 0;
+        break;
+    case RecordedAction::Interrupt:
+        // An acoustic interruption may already have retired this rendered action.
+        (void)CODY::interrupt_live_reply(generation);
         break;
     case RecordedAction::Stop: voice.local_error = CODY::stop_recorded_voice(generation); break;
     case RecordedAction::Listen: voice.local_error = CODY::play_recorded_voice(generation); break;

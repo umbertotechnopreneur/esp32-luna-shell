@@ -394,7 +394,27 @@ sequenceDiagram
 
 Input and output use a single WebSocket at 16 kHz and independent bounded PCM queues. Cody sends audio after the server accepts the session. When a connection fails before the first audio handoff, an intact local recording is offered as a draft. Once audio has been handed to the transport, recovery requires a new deliberate call. **End**, standby and leaving for Preferences retire the foreground capture and speaker. The call also ends after twenty seconds of inactivity or five minutes total.
 
-The model receives near-end speech while it is speaking. Local **End** is deterministic. The speaker tail, echo cancellation and the effect of double talk need board measurement. The current client keeps no reconnection history or usage journal. [Live WebSocket reference](https://developers.openai.com/api/reference/resources/live/primary-websocket)
+When the owner speaks over Cody, three frames of about 20 ms of consecutive AFE speech trigger an interruption after the microphone has rearmed from quiet. **Interrupt** offers a touch control while Cody is speaking. Both paths discard the queued speaker audio immediately, preserve the beginning of the correction and open a replacement Live connection. The microphone keeps capturing during the handoff. The screen shows **Keep speaking**. **End** still leaves the call and takes precedence over a replacement.
+
+The primary WebSocket does not attach playback timestamps or turn completion events to its PCM. The replacement keeps late audio from the retired socket out of the speaker. Cody delays at most a 200 ms tail of microphone audio during playout and sends the retained correction only through the replacement. It can seed the new connection with the latest bounded caller transcript associated with an earlier reply. It does not seed assistant speech. That context is forgotten when the call closes. Total call duration still includes time before interruption. Echo, false triggers and the tail already in the physical codec need board measurement. [Live WebSocket reference](https://developers.openai.com/api/reference/resources/live/primary-websocket)
+
+```mermaid
+sequenceDiagram
+    participant AFE as Echo-cancelled microphone
+    participant Cody as Cody
+    participant Speaker
+    participant Old as Original Live connection
+    participant New as Replacement Live connection
+    AFE->>Cody: Consecutive speech during audible output
+    Cody->>Speaker: Discard queued PCM
+    Cody-xOld: Retire old connection
+    AFE->>Cody: Keep capturing the correction
+    Cody->>New: Start with bounded caller context
+    New-->>Cody: Session ready
+    Cody->>New: Send retained correction, then current microphone PCM
+    New-->>Cody: New answer
+    Cody->>Speaker: Play new answer
+```
 
 ## Direct API contracts
 
