@@ -406,6 +406,19 @@ def exercise(directory, mode):
                 raise AssertionError(f"Invisible navigation accepted a touch at {point}")
 
     if standalone:
+        from cody_native_display import completed_rgb565_frame
+        from cody_native_rgb565 import LOGICAL_FRAME_SIZE, native_rgb565_to_rgb
+
+        def capture_standalone(name):
+            pixels, revision = completed_rgb565_frame(device.api)
+            if revision == 0:
+                raise AssertionError(f"Incomplete standalone framebuffer: {name}")
+            rgb = native_rgb565_to_rgb(pixels)
+            width, height = LOGICAL_FRAME_SIZE
+            subprocess.run(["magick", "-size", f"{width}x{height}", "-depth", "8", "RGB:-",
+                            str(directory / f"{name}.png")], input=rgb, check=True, timeout=15)
+            return pixels
+
         if device.read_snapshot()["network"]["connected"] is not False:
             raise AssertionError("The standalone journey requires an explicitly disconnected Wi-Fi radio")
         lines = log.read_text(encoding="utf-8", errors="replace")
@@ -435,32 +448,43 @@ def exercise(directory, mode):
             first_log = log.read_text(encoding="utf-8", errors="replace")
             if "Muse setup step: name" in first_log or "Atlas route entered: companion-idle" in first_log:
                 raise AssertionError("A held or outside touch acknowledged the first greeting")
-            capture("standalone-greeting")
+            capture_standalone("standalone-greeting")
             advance_setup((233, 200), "name")
             # Append the native keyboard's first letter to the prefilled nickname.
             tap((66, 174))
             time.sleep(0.45)
-            capture("standalone-name")
+            capture_standalone("standalone-name")
             advance_setup((233, 405), "color")
-            tap((295, 274))
+            tap((326, 312))
             time.sleep(0.45)
-            tap((233, 363))
+            color = capture_standalone("standalone-preset")
+            tap((326, 355))
             time.sleep(0.45)
-            capture("standalone-monochrome")
+            monochrome = capture_standalone("standalone-monochrome")
+            selected_color = 294 * 466 + 300
+            selected_mono = 337 * 466 + 300
+            if not (color[selected_color] == monochrome[selected_mono] and
+                    color[selected_color] != monochrome[selected_color] and
+                    color[selected_mono] != monochrome[selected_mono]):
+                raise AssertionError("The selection outline did not move to the black-and-white preset")
+            if all(color[y * 466 + x] == monochrome[y * 466 + x]
+                   for y in range(92, 244) for x in range(152, 314)):
+                raise AssertionError("The presets did not update Muse's preview")
             advance_setup((233, 412), "pairing")
             navigate((233, 391), "companion-idle")
         else:
             wait_route("companion-idle")
             if any(marker in lines for marker in ("Muse introduction completed", "Standalone first meeting:", "Muse setup step: name")):
                 raise AssertionError("Restart repeated a completed standalone birth or first meeting")
-        home = capture("standalone-home" if mode == "--standalone-boot" else "standalone-restart")
-        if home.crop((150, 140, 316, 280)).convert("L").getextrema()[1] < 80:
+        home = capture_standalone("standalone-home" if mode == "--standalone-boot" else "standalone-restart")
+        if not any((home[y * 466 + x] >> 5) & 63 >= 20
+                   for y in range(140, 280) for x in range(150, 316)):
             raise AssertionError("The mascot viewport on the retired offline Home frame is blank")
         offset = log.stat().st_size
         device.boot()
         wait_route("make-it-yours", offset)
         time.sleep(1.2)
-        capture("standalone-settings")
+        capture_standalone("standalone-settings")
         print(f"Standalone {mode} reached Home and local Settings with Wi-Fi disconnected", flush=True)
         return
 

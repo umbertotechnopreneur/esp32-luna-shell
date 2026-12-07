@@ -920,17 +920,26 @@ bool s_muse_editing = false;
 const char *s_muse_hint = nullptr;
 uint32_t s_muse_revision = 0;
 uint32_t s_muse_retired_revision = 0;
-enum class MuseControl : uint8_t { None, Hue, Saturation, Mono, Next, Back, Voice, Wifi, Skip };
+enum class MuseControl : uint8_t { None, Next, Back, Voice, Wifi, Skip, FirstPreset };
 MuseControl s_muse_contact = MuseControl::None;
-constexpr CODY2D::Rect kMuseHue{108, 251, 250, 44};
-constexpr CODY2D::Rect kMuseSaturation{108, 296, 250, 44};
-constexpr CODY2D::Rect kMuseMono{108, 342, 250, 43};
+constexpr MuseAppearance kMusePresets[] = {
+    {0, 100, false}, {30, 74, false}, {65, 90, false}, {97, 72, false},
+    {130, 98, false}, {164, 76, false}, {195, 98, false}, {227, 68, false},
+    {259, 91, false}, {292, 70, false}, {325, 96, false}, {0, 100, true},
+};
+std::array<uint16_t, std::size(kMusePresets)> s_muse_swatches{};
+
+// index: Preset index in the four-column palette, shared by drawing and touch.
+constexpr CODY2D::Rect muse_preset_bounds(size_t index)
+{
+    return {static_cast<uint16_t>(114 + (index % 4) * 62),
+        static_cast<uint16_t>(251 + (index / 4) * 43), 52, 36};
+}
 constexpr CODY2D::Rect kMuseNext{151, 389, 164, 46};
 constexpr CODY2D::Rect kMuseVoice{102, 256, 262, 48};
 constexpr CODY2D::Rect kMuseWifi{102, 313, 262, 48};
 constexpr CODY2D::Rect kMuseSkip{123, 368, 220, 49};
-std::array<uint16_t, 24> s_muse_hue_colors{};
-std::array<uint16_t, 24> s_muse_saturation_colors{};
+
 #endif
 enum class FirstRunIntro : uint8_t { None, Welcome, Connect };
 // The setup preference remains durable until Wi-Fi succeeds; these pages are
@@ -3083,18 +3092,21 @@ static esp_err_t draw_muse_choices(const void *state, CODY2D::Surface strip, uin
         error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
     }
     if (error != ESP_OK || s_muse_draft.step != MuseSetupStep::Color) return error;
-    for (unsigned track = 0; track < 2 && error == ESP_OK; ++track) {
-        const auto &colors = track == 0 ? s_muse_hue_colors : s_muse_saturation_colors;
-        const auto bounds = track == 0 ? kMuseHue : kMuseSaturation;
-        const int top = bounds.y + 28;
-        for (unsigned i = 0; i < colors.size() && error == ESP_OK; ++i) {
-            const int left = bounds.x + i * bounds.width / colors.size();
-            const int right = bounds.x + (i + 1) * bounds.width / colors.size();
-            error = paint_muse_mark(strip, row, column, left, top, right - left, 9, colors[i]);
-        }
-        const int value = track == 0 ? s_muse_draft.appearance.hue_degrees : s_muse_draft.appearance.saturation_percent;
-        const int x = bounds.x + value * (bounds.width - 3) / (track == 0 ? 359 : 100);
-        if (error == ESP_OK) error = paint_muse_mark(strip, row, column, x, top - 2, 3, 13, Theme::text_bright);
+    const auto &look = s_muse_draft.appearance;
+    for (size_t i = 0; i < std::size(kMusePresets) && error == ESP_OK; ++i) {
+        const auto bounds = muse_preset_bounds(i);
+        const auto preset = kMusePresets[i];
+        const bool selected = preset == look || (preset.monochrome && look.monochrome);
+        auto fill = [&](int inset, int left, int width, uint16_t color) {
+            if (error == ESP_OK)
+                error = paint_muse_mark(strip, row, column, bounds.x + left, bounds.y + inset,
+                    width, bounds.height - 2 * inset, color);
+        };
+        fill(0, 0, bounds.width, selected ? Theme::text_bright : Theme::text_muted);
+        fill(3, 3, bounds.width - 6, kPairingBackground);
+        const int inner_width = bounds.width - 10;
+        fill(5, 5, inner_width, preset.monochrome ? 0x0000 : s_muse_swatches[i]);
+        if (preset.monochrome) fill(5, 5 + inner_width / 2, inner_width / 2, 0xFFFF);
     }
     return error;
 }
@@ -3127,20 +3139,9 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
         };
         add(s_muse_hint ? s_muse_hint : color ? "Muse color" : "Wake word: Sofi", 57, 244, true);
         if (color) {
-            add("Hue", 250, 248);
-            add("Saturation", 295, 248);
-            add(s_muse_draft.appearance.monochrome ? "Black & white: on" : "Black & white: off", 347, 248);
             add(s_muse_editing ? "Save" : "Next", 394, 160);
-            for (size_t i = 0; i < s_muse_hue_colors.size(); ++i) {
-                auto sample = s_muse_draft.appearance;
-                sample.monochrome = false;
-                sample.saturation_percent = 100;
-                sample.hue_degrees = static_cast<uint16_t>(359U * i / (s_muse_hue_colors.size() - 1));
-                s_muse_hue_colors[i] = muse_coat_swatch(sample);
-                sample.hue_degrees = s_muse_draft.appearance.hue_degrees;
-                sample.saturation_percent = static_cast<uint8_t>(100U * i / (s_muse_saturation_colors.size() - 1));
-                s_muse_saturation_colors[i] = muse_coat_swatch(sample);
-            }
+            for (size_t i = 0; i < s_muse_swatches.size(); ++i)
+                s_muse_swatches[i] = muse_coat_swatch(kMusePresets[i]);
         } else {
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
             add("Hear my name", 266, 244);
@@ -11719,7 +11720,7 @@ static esp_err_t handle_web_setup_touch(SceneFrame &scene, CODY2D::Point point, 
 }
 
 // point: Logical acquired touch point on the visible color or pairing page.
-// Returns one action; the same rectangles own their captions and color tracks.
+// Returns one action using the same preset bounds as the renderer.
 static MuseControl muse_control_at(CODY2D::Point point)
 {
     if (UI::lateral_navigation_button(NavigationDirection::Previous).contains(point)) return MuseControl::Back;
@@ -11727,10 +11728,11 @@ static MuseControl muse_control_at(CODY2D::Point point)
         return point.x >= r.x && point.x < r.x + r.width && point.y >= r.y && point.y < r.y + r.height;
     };
     if (s_muse_draft.step == MuseSetupStep::Color) {
-        if (inside(kMuseHue)) return MuseControl::Hue;
-        if (inside(kMuseSaturation)) return MuseControl::Saturation;
-        if (inside(kMuseMono)) return MuseControl::Mono;
         if (inside(kMuseNext)) return MuseControl::Next;
+        for (size_t i = 0; i < std::size(kMusePresets); ++i) {
+            if (inside(muse_preset_bounds(i)))
+                return static_cast<MuseControl>(static_cast<size_t>(MuseControl::FirstPreset) + i);
+        }
     }
     if (s_muse_draft.step == MuseSetupStep::Pairing) {
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
@@ -11785,33 +11787,24 @@ static esp_err_t handle_muse_setup_touch(SceneFrame &scene, CODY2D::Point point,
     }
     const auto control = s_muse_contact;
     if (control == MuseControl::None) return ESP_OK;
-    const bool slider = control == MuseControl::Hue || control == MuseControl::Saturation;
     if (rotation != s_swipe_rotation || muse_control_at(point) != control ||
-        (!slider && (std::abs(point.x - s_swipe_start.x) > 12 || std::abs(point.y - s_swipe_start.y) > 12))) {
+        std::abs(point.x - s_swipe_start.x) > 12 || std::abs(point.y - s_swipe_start.y) > 12) {
         s_muse_contact = MuseControl::None;
         return ESP_OK;
-    }
-    if (slider && pressed) {
-        auto &look = s_muse_draft.appearance;
-        const auto bounds = control == MuseControl::Hue ? kMuseHue : kMuseSaturation;
-        const int relative = point.x - bounds.x;
-        const auto hue = static_cast<uint16_t>(relative * 359 / (bounds.width - 1));
-        const auto saturation = static_cast<uint8_t>(relative * 100 / (bounds.width - 1));
-        if (!look.monochrome && (control == MuseControl::Hue ? hue == look.hue_degrees :
-            saturation == look.saturation_percent)) return ESP_OK;
-        look.monochrome = false;
-        if (control == MuseControl::Hue) look.hue_degrees = hue;
-        else look.saturation_percent = saturation;
-        s_muse_hint = nullptr;
-        return attach_muse_setup(scene);
     }
     if (pressed) return ESP_OK;
     s_muse_contact = MuseControl::None;
     s_muse_hint = nullptr;
-    switch (control) {
-    case MuseControl::Mono:
-        s_muse_draft.appearance.monochrome = !s_muse_draft.appearance.monochrome;
+    if (control >= MuseControl::FirstPreset) {
+        const auto index = static_cast<size_t>(control) - static_cast<size_t>(MuseControl::FirstPreset);
+        const auto preset = kMusePresets[index];
+        auto &look = s_muse_draft.appearance;
+        // The black-and-white preset keeps the last chromatic look in the stored profile.
+        if (preset.monochrome) look.monochrome = true;
+        else look = preset;
         return attach_muse_setup(scene);
+    }
+    switch (control) {
     case MuseControl::Next:
         return queue_muse_setup(scene, s_muse_editing ? MuseSetupStep::Complete : MuseSetupStep::Pairing);
     case MuseControl::Back:
