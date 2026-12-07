@@ -19,7 +19,6 @@ struct OpenAISetupViewModel {
     OpenAISetupPortalSnapshot portal{};
     uint32_t revision = 0;
     uint16_t remaining_seconds = 0;
-    bool persistent = false;
 };
 
 // scene: Route frame with its default title hidden.

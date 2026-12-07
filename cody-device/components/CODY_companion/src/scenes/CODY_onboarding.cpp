@@ -64,7 +64,6 @@
 #include "CODY_settings.hpp"
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 #include "CODY_standalone_profile.hpp"
-#include "CODY_openai_credential.hpp"
 #include "CODY_openai_setup_portal.hpp"
 #include "CODY_openai_setup_view.hpp"
 #endif
@@ -1486,7 +1485,19 @@ void execute_command(const Command &command, Result &result)
             ESP_LOGE(kTag, "Birth intro request retired before persistence (%s)", esp_err_to_name(result.error));
             return;
         }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        StandaloneProfile profile{};
+        result.error = read_standalone_profile(profile);
+        if (result.error == ESP_OK) result.error = persist_first_boot_music_pending(true);
+        if (result.error == ESP_OK) result.error = persist_birth_intro_pending(true);
+        if (result.error == ESP_OK) {
+            profile.step = MuseSetupStep::Greeting;
+            result.error = save_standalone_profile(profile);
+        }
+        if (result.error == ESP_OK) result.error = LUNASHELL_power_manager_request_restart();
+#else
         result.error = persist_birth_intro_pending(true);
+#endif
         return;
     }
     if (command.work == Work::RefreshAudioPreferences) {
@@ -2033,7 +2044,11 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = "Sync time";
         break;
     case OnboardingAction::ScheduleBirthIntro:
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        label = s_birth_intro_scheduled ? "Restarting" : "Replay setup";
+#else
         label = s_birth_intro_scheduled ? "Next restart" : "Replay intro";
+#endif
         break;
     case OnboardingAction::SynthOptions:
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
@@ -9799,7 +9814,6 @@ static esp_err_t update_web_setup(SceneFrame &scene, const Result *receipt, bool
         break;
     case State::Saved:
         page = Page::Saved;
-        s_web_view.persistent = openai_credential_is_persistent();
         s_web_watch = false;
         break;
     case State::Expired: page = Page::Expired; s_web_watch = false; break;

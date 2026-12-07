@@ -41,7 +41,6 @@ param(
     [switch]$ActivityClassifier,
     [switch]$ActivityCapture,
     [switch]$AudioAudition,
-    [switch]$EncryptedStorage,
 
     # A reviewed board YAML selects its compiler profile before ESP-IDF runs.
     [string]$BoardConfig,
@@ -80,19 +79,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot '../common/SerialPorts.ps1')
-
-if ($EncryptedStorage) {
-    if ($Profile -ne 'cody-standalone' -or $BuildMode -ne 'Release' -or $BoardConfig -or
-        ($PSBoundParameters.ContainsKey('Feature') -and $Feature -ne 'wake-word')) {
-        throw '-EncryptedStorage requires Cody Standalone Release with wake-word on 1.75C.'
-    }
-    if ($env:LUNASHELL_WHATSAPP_EXPERIMENT -eq '1') {
-        throw '-EncryptedStorage is available only for the standalone component graph.'
-    }
-    if ($Action -in @('flash', 'combo', 'recover')) {
-        throw 'EncryptedStorage requires first-boot provisioning and an encrypted update path. The routine flash commands do not prepare either.'
-    }
-}
 
 # Resolve the serial choice before toolchain output, builds or process cleanup.
 if ($Action -in @('flash','reset','monitor','capture','erase','combo','port-status','recover')) {
@@ -445,15 +431,9 @@ if ($AudioAudition) {
     $SelectedProfileVariant.generated_sdkconfig += '-audio-audition'
     $SelectedProfileVariant.default_build_dir += '-audio-audition'
 }
-if ($EncryptedStorage) {
-    $ProfileBuildKey += '-encrypted'
-    $SelectedProfileVariant.generated_sdkconfig += '-encrypted'
-    $SelectedProfileVariant.default_build_dir += '-encrypted'
-}
 $hostArtifactSuffix = if ($IsLinux) { '-linux' } else { '' }
 $profileArtifactKey = "$ProfileBuildKey$hostArtifactSuffix"
-$FeaturePartitionPath = Get-FirmwareFeaturePartitionPath -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board `
-    -EncryptedStorage:$EncryptedStorage
+$FeaturePartitionPath = Get-FirmwareFeaturePartitionPath -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board
 $SelectedSdkconfigDefaults = @(
     $SelectedProfileVariant.defaults |
         ForEach-Object { Resolve-ProfileCatalogPath "$_" }
@@ -542,9 +522,6 @@ if ($SelectedSdkconfigDefaults.Count -eq 0) {
 if ($Board -ceq 'waveshare-esp32s3-touch-amoled-1.75c') {
     $SelectedSdkconfigDefaults += Resolve-ProfileCatalogPath 'config/sdkconfig/v1/boards/waveshare-esp32s3-touch-amoled-1.75c.defaults'
 }
-if ($EncryptedStorage) {
-    $SelectedSdkconfigDefaults += Resolve-ProfileCatalogPath 'config/sdkconfig/v1/features/encrypted-storage.defaults'
-}
 # Apply mode policy last, independently of board/profile/module selection.
 $SelectedSdkconfigDefaults += @(
     $modeSelection.Defaults | ForEach-Object { Resolve-ProfileCatalogPath $_ }
@@ -601,11 +578,6 @@ function Assert-BoardSdkconfig {
     $standaloneEnabled = [regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNA_SHELL_CODY_STANDALONE=y\r?$')
     if ($standaloneEnabled -ne ($Profile -eq 'cody-standalone')) {
         throw 'Generated standalone configuration disagrees with the selected profile.'
-    }
-    foreach ($symbol in @('SECURE_FLASH_ENC_ENABLED', 'NVS_ENCRYPTION', 'NVS_SEC_KEY_PROTECT_USING_FLASH_ENC')) {
-        if ([regex]::IsMatch($activityConfigText, "(?m)^CONFIG_$symbol=y`r?$") -ne [bool]$EncryptedStorage) {
-            throw "Generated $symbol disagrees with -EncryptedStorage."
-        }
     }
     $relayEnabled = [regex]::IsMatch($activityConfigText, '(?m)^CONFIG_LUNASHELL_CODY_RELAY_PROBE=y\r?$')
     if ($relayEnabled -ne [bool]$RelayHost) {
@@ -1424,7 +1396,6 @@ function Get-DependencyLockUpdateCommand([string]$RequestedBuildDir) {
     if ($ActivityCapture) { $selector += ' -ActivityCapture' }
     if ($AudioAudition) { $selector += ' -AudioAudition' }
     if ($RelayHost) { $selector += " -RelayHost $RelayHost" }
-    if ($EncryptedStorage) { $selector += ' -EncryptedStorage' }
     return (
         "pwsh -NoProfile -File ./scripts/device.ps1 update-lock " +
         $selector +
@@ -1608,7 +1579,7 @@ function Invoke-ProfileConfiguration(
     Assert-FirmwareBuildModeConfiguration `
         -SdkconfigText (Get-Content -Raw -LiteralPath $ProfileSdkconfigPath) -BuildMode $BuildMode
     Assert-WakeWordConfiguration -SdkconfigText (Get-Content -Raw -LiteralPath $ProfileSdkconfigPath) `
-        -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board -Profile $Profile -EncryptedStorage:$EncryptedStorage
+        -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board -Profile $Profile
 }
 
 # No parameters: fingerprint the selected profile, mode, defaults and generated configuration.
@@ -1649,7 +1620,7 @@ function Get-SdkconfigDefaultsState {
     Assert-FirmwareBuildModeConfiguration `
         -SdkconfigText (Get-Content -Raw -LiteralPath $generatedSdkconfig) -BuildMode $BuildMode
     Assert-WakeWordConfiguration -SdkconfigText (Get-Content -Raw -LiteralPath $generatedSdkconfig) `
-        -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board -Profile $Profile -EncryptedStorage:$EncryptedStorage
+        -ProjectRoot $FirmwareRoot -Feature $Feature -Board $Board -Profile $Profile
     $sdkconfigHash = (
         Get-FileHash -LiteralPath $generatedSdkconfig -Algorithm SHA256
     ).Hash.ToLowerInvariant()
@@ -1716,7 +1687,6 @@ function Get-SetTargetRecoveryCommand([string]$RequestedBuildDir) {
     if ($ActivityCapture) { $selector += ' -ActivityCapture' }
     if ($AudioAudition) { $selector += ' -AudioAudition' }
     if ($RelayHost) { $selector += " -RelayHost $RelayHost" }
-    if ($EncryptedStorage) { $selector += ' -EncryptedStorage' }
     return (
         "pwsh -NoProfile -File ./scripts/device.ps1 set-target " +
         "$selector -BuildMode $BuildMode -BuildDir '" + $RequestedBuildDir.Replace("'", "''") + "'"

@@ -175,32 +175,6 @@ elseif(NOT CONFIG_LUNASHELL_BUILD_BOARD_PROFILE_WAVESHARE_ESP32S3_TOUCH_AMOLED_1
        NOT CONFIG_ESPTOOLPY_FLASHSIZE_16MB)
     message(FATAL_ERROR "Unknown physical board or mismatched prototype flash size")
 endif()
-if(CONFIG_SECURE_FLASH_ENC_ENABLED)
-    if(NOT CONFIG_LUNA_SHELL_CODY_STANDALONE OR NOT _wake_word_selected OR
-       NOT CONFIG_LUNASHELL_BUILD_BOARD_PROFILE_WAVESHARE_ESP32S3_TOUCH_AMOLED_1_75C OR
-       NOT LUNASHELL_BUILD_MODE STREQUAL "Release" OR
-       NOT CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT OR
-       NOT CONFIG_SECURE_FLASH_CHECK_ENC_EN_IN_APP OR
-       NOT CONFIG_NVS_ENCRYPTION OR NOT CONFIG_NVS_SEC_KEY_PROTECT_USING_FLASH_ENC OR
-       CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION OR NOT CONFIG_ESP_COREDUMP_ENABLE_TO_NONE)
-        message(FATAL_ERROR "Encrypted storage requires the standalone security and partition policy")
-    endif()
-    set(_feature_partition_table "config/partitions/amoled-1.75c-wake-word-encrypted.csv")
-    esptool_py_partition_needs_encryption(_wake_model_encrypted model)
-    if(NOT _wake_model_encrypted)
-        message(FATAL_ERROR "The memory-mapped wake model must be encrypted")
-    endif()
-    partition_table_get_partition_info(_nvs_keys_offset "--partition-type data --partition-subtype nvs_keys" "offset")
-    partition_table_get_partition_info(_nvs_keys_size "--partition-type data --partition-subtype nvs_keys" "size")
-    if(NOT _nvs_keys_offset OR NOT _nvs_keys_size)
-        message(FATAL_ERROR "Encrypted storage requires the dedicated NVS keys partition")
-    endif()
-    math(EXPR _nvs_keys_offset_value "${_nvs_keys_offset}")
-    math(EXPR _nvs_keys_size_value "${_nvs_keys_size}")
-    if(NOT _nvs_keys_offset_value EQUAL 61440 OR NOT _nvs_keys_size_value EQUAL 4096)
-        message(FATAL_ERROR "NVS keys must occupy the reviewed 0xf000 sector")
-    endif()
-endif()
 if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR
    NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL _feature_partition_table)
     message(FATAL_ERROR "Selected feature requires its reviewed partition table: ${_feature_partition_table}")

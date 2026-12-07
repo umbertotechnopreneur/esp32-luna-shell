@@ -7,7 +7,6 @@
 #include <cstring>
 #include <string_view>
 
-#include "CODY_openai_credential.hpp"
 #include "CODY_openai_setup_portal.hpp"
 #include "esp_random.h"
 #include "CODY_settings.hpp"
@@ -173,9 +172,7 @@ esp_err_t send_home(httpd_req_t *request)
         {"brightness_disabled", brightness.available ? "" : "disabled"},
         {"sounds_disabled", sounds.available ? "" : "disabled"},
         {"saver_disabled", saver.available ? "" : "disabled"},
-        {"retention", openai_credential_is_persistent()
-            ? "Dopo la conferma su Cody, la chiave resta sul dispositivo anche al riavvio."
-            : "Dopo la conferma su Cody, la chiave resta in memoria fino allo spegnimento o al riavvio."},
+        {"retention", "Dopo la conferma su Cody, la chiave viene salvata cifrata e resta disponibile al riavvio."},
     };
     return render(request, asset(cody_index_start, cody_index_end), tokens);
 }

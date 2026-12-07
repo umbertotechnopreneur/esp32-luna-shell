@@ -204,7 +204,7 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
     case Page::Saved:
         heading_line("Web setup");
         line("OpenAI key ready", heading, 149);
-        line(model.persistent ? "Stored on this Cody." : "Available until Cody restarts.", small, 208);
+        line("Stored on this Cody.", small, 208);
         break;
     case Page::Rejected:
         heading_line("Web setup");

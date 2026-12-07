@@ -105,7 +105,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNA_SHELL_CODY_STANDALONE)
         "src/runtime/CODY_recorded_voice_client.cpp"
         "src/scenes/CODY_openai_setup_view.cpp")
     idf_component_optional_requires(PRIVATE esp_https_server esp_http_server esp_netif esp_hw_support
-        lwip mbedtls nvs_flash efuse esp_http_client tcp_transport esp-tls espressif__cjson)
+        lwip mbedtls nvs_flash esp_http_client tcp_transport esp-tls espressif__cjson)
     foreach(asset IN ITEMS index.html login.html feedback.html setup.css setup.js muse.png)
         if(asset STREQUAL "setup.css")
             set(symbol css)

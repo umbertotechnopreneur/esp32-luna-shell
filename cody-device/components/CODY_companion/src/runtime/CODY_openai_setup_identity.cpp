@@ -9,9 +9,7 @@
 #include <new>
 #include <type_traits>
 #include <utility>
-#include "CODY_openai_credential.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
-#include "LUNASHELL_settings.hpp"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "lwip/inet.h"
@@ -26,7 +24,6 @@
 namespace CODY {
 namespace {
 using namespace std::chrono;
-constexpr char kKey[] = "setup_tls_id";
 constexpr char kTag[] = "CODY_setup_tls";
 constexpr uint32_t kRecordVersion = 1;
 constexpr int kLifetimeDays = 365;
@@ -184,31 +181,6 @@ esp_err_t issue(IdentityRecord &record, uint32_t address, int32_t today)
     return error;
 }
 
-// record: Bounded DER loaded from encrypted NVS. Check that both halves and the persisted IP agree.
-esp_err_t validate_stored_identity(const IdentityRecord &record)
-{
-    mbedtls_x509_crt cert;
-    mbedtls_x509_crt_init(&cert);
-    mbedtls_pk_context key;
-    mbedtls_pk_init(&key);
-    int code = mbedtls_x509_crt_parse_der(&cert, record.certificate, record.certificate_size);
-    if (!code) code = mbedtls_pk_parse_key(&key, record.private_key, record.private_key_size, nullptr, 0);
-    if (!code) code = mbedtls_pk_check_pair(&cert.pk, &key);
-    bool matches_ip = false;
-    for (const auto *entry = &cert.subject_alt_names; !code && entry; entry = entry->next) {
-        const auto &san = entry->buf;
-        if (san.tag == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_X509_SAN_IP_ADDRESS) &&
-            san.len == sizeof(record.ip) && std::memcmp(san.p, &record.ip, sizeof(record.ip)) == 0) {
-            matches_ip = true;
-            break;
-        }
-    }
-    mbedtls_pk_free(&key);
-    mbedtls_x509_crt_free(&cert);
-    if (code) return crypto_failure("validate local identity", code);
-    return matches_ip ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
-}
-
 // record: The exact active certificate and private key. Only the public certificate is fingerprinted.
 // out: TLS adapter destination, published only after hashing succeeds.
 // Exception: Reports crypto errors without publishing a partial identity.
@@ -235,7 +207,7 @@ esp_err_t export_identity(const IdentityRecord &record, OpenAISetupIdentity &out
 
 // ipv4: Actual station address for the displayed URL and authenticated IP subject alternative name.
 // out: Owns transient TLS input; caller wipes private key bytes after the listener copies them.
-// Exception: Only genuine absence creates a new key. Invalid records and store failures remain visible.
+// Exception: Returns date, allocation or cryptography errors.
 esp_err_t prepare_openai_setup_identity(const char *ipv4, OpenAISetupIdentity &out)
 {
     in_addr address{};
@@ -248,42 +220,14 @@ esp_err_t prepare_openai_setup_identity(const char *ipv4, OpenAISetupIdentity &o
     if (error != ESP_OK) return error;
     RecordPtr working(new (std::nothrow) IdentityRecord{});
     if (!working) return ESP_ERR_NO_MEM;
-    const bool persistent = openai_credential_is_persistent();
-    auto &store = LUNASHELL::UserSettingsService::instance();
-    bool found = false;
-    if (persistent) {
-        error = store.getBlobExact(kKey, working.get(), sizeof(*working));
-        if (error != ESP_OK && error != ESP_ERR_NVS_NOT_FOUND) return error;
-        found = error == ESP_OK;
-    } else if (s_volatile_record) {
-        *working = *s_volatile_record;
-        found = true;
+    if (s_volatile_record && s_volatile_record->ip == address.s_addr &&
+        today >= s_volatile_record->issue_day - 1 && today < s_volatile_record->issue_day + kLifetimeDays) {
+        return export_identity(*s_volatile_record, out);
     }
-    if (found && (working->version != kRecordVersion || !working->ip ||
-        working->issue_day < 10957 || working->issue_day > 47481 ||
-        !working->certificate_size || working->certificate_size > sizeof(working->certificate) ||
-        !working->private_key_size || working->private_key_size > sizeof(working->private_key))) return ESP_ERR_INVALID_RESPONSE;
-
-    if (found && persistent) {
-        error = validate_stored_identity(*working);
-        if (error != ESP_OK) return error;
-    }
-    if (!found || working->ip != address.s_addr || today < working->issue_day - 1 ||
-        today >= working->issue_day + kLifetimeDays) {
-        error = issue(*working, address.s_addr, today);
-        if (error != ESP_OK) return error;
-        if (persistent) {
-            error = store.setBlob(kKey, working.get(), sizeof(*working));
-            if (error != ESP_OK) return error;
-            RecordPtr verified(new (std::nothrow) IdentityRecord{});
-            if (!verified) return ESP_ERR_NO_MEM;
-            error = store.getBlobExact(kKey, verified.get(), sizeof(*verified));
-            if (error != ESP_OK) return error;
-            if (std::memcmp(working.get(), verified.get(), sizeof(*working)) != 0) return ESP_ERR_INVALID_RESPONSE;
-        }
-    }
+    error = issue(*working, address.s_addr, today);
+    if (error != ESP_OK) return error;
     error = export_identity(*working, out);
-    if (error == ESP_OK && !persistent) s_volatile_record = std::move(working);
+    if (error == ESP_OK) s_volatile_record = std::move(working);
     return error;
 }
 } // namespace CODY

@@ -26,7 +26,7 @@ function Get-FirmwareActions {
 # Throws no exceptions.
 function Get-DeviceActionParameters {
     $idf = @('Board','Profile','Feature','BoardConfig','BuildMode','BuildDir','IdfPath','ToolsPath','PythonExe','ActivityClassifier','ActivityCapture')
-    $configuredFirmware = $idf + @('RelayHost','AudioAudition','EncryptedStorage')
+    $configuredFirmware = $idf + @('RelayHost','AudioAudition')
     $serial = @('Port','Baud','WaitSeconds')
     $inventory = @(if (-not $IsLinux) { $idf })
     return @{
