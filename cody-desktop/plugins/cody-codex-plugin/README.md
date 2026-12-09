@@ -25,8 +25,10 @@ The Windows and Linux service uses local MCP for Codex, CCP1 for pairing and
 companion services, and CCP2 for authenticated state synchronization.
 
 CCP **0.7.13** groups observed work by chat, turn and operation. Open **BOOT → Notifications**
-or **Codex → Chats**, pick a chat to read its activity, and tap **Follow** to keep that
-feed on this Cody. The desktop's chat and counter projection keep their own selection.
+or **Codex → Chats** to see up to five active chats. Questions for this Cody appear first,
+followed by the most recently active turns. Drag the list vertically, tap a chat to read
+its grouped activity, and tap **Follow** to keep that feed on this Cody. The icon uses the
+project color configured in Codex Desktop. Missing or unsupported colors appear gray. The desktop's chat and counter projection keep their own selection.
 An actionable question from another chat shows its own project and chat title.
 After the recipient acknowledges the answer, Cody restores the activity page you left.
 

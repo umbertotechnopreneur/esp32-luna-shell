@@ -9,6 +9,60 @@
     "transparency": "Alpha and compositing are supplied by the renderer; black is a color, not a transparency key."
   },
   "device": {
+    "project": {
+      "unknown": {
+        "rgb565": "0xA576",
+        "srgb": "#A5AEB5"
+      },
+      "black": {
+        "rgb565": "0x7C11",
+        "srgb": "#7B828C"
+      },
+      "blue": {
+        "rgb565": "0x54FF",
+        "srgb": "#529EFF"
+      },
+      "green": {
+        "rgb565": "0x6650",
+        "srgb": "#63CB84"
+      },
+      "orange": {
+        "rgb565": "0xFD4B",
+        "srgb": "#FFAA5A"
+      },
+      "pink": {
+        "rgb565": "0xFC99",
+        "srgb": "#FF92CE"
+      },
+      "purple": {
+        "rgb565": "0xBC9F",
+        "srgb": "#BD92FF"
+      },
+      "red": {
+        "rgb565": "0xFBF0",
+        "srgb": "#FF7D84"
+      },
+      "yellow": {
+        "rgb565": "0xFEAB",
+        "srgb": "#FFD75A"
+      },
+      "cyan": {
+        "rgb565": "0x5EFF",
+        "srgb": "#5ADFFF"
+      },
+      "teal": {
+        "rgb565": "0x56B7",
+        "srgb": "#52D7BD"
+      },
+      "white": {
+        "rgb565": "0xF7BF",
+        "srgb": "#F7F7FF"
+      },
+      "brown": {
+        "rgb565": "0xC46C",
+        "srgb": "#C68E63"
+      }
+    },
     "primary": {
       "default": {
         "rgb565": "0x953F",

@@ -324,7 +324,7 @@ void project_chats(CodexBrowserPage &draft, const Domain::StateChatPage &source,
             ? row.title.value.data() : "Untitled chat";
         const auto *project = row.project[0] ? row.project.data() : "Project unavailable";
         auto &visual = draft.rows[draft.count++];
-        set_row(visual, title, project, Icon::Branch, codex_project_color(row.project.data()), {Action::Chat, row.id.value});
+        set_row(visual, title, project, Icon::Branch, codex_project_color(row.project_color), {Action::Chat, row.id.value});
         const char *marker = row.pending_question ? "? " : saved.valid() && row.id == saved ? "Following / " : "";
         if (marker[0]) std::snprintf(visual.detail.data(), visual.detail.size(), "%s%.*s", marker,
             static_cast<int>(visual.detail.size() - std::strlen(marker) - 1), project);
@@ -486,8 +486,8 @@ void project_questions(CodexBrowserPage &draft, const Domain::StateQuestionPage 
 }
 
 // browser: Current scope, page trail, and caller-owned query scratch.
-// Exception: None. An unavailable query leaves its actual status on the page.
-void read_page(CodexBrowser &browser)
+// Returns false only while the transport is refreshing the exact activity page restored after a question.
+bool read_page(CodexBrowser &browser)
 {
     auto &service = DeviceSnapshotService::instance();
     auto &draft = browser.draft;
@@ -519,7 +519,7 @@ void read_page(CodexBrowser &browser)
         } else if (browser.selection_error != ESP_OK) {
             show_error(draft.note, browser.selection_error);
         }
-        return;
+        return true;
     }
     if ((browser.route == Route::Turns || browser.route == Route::ChatActivity) && read_chat(browser, browser.chat) == ESP_OK) {
         const auto *page = std::get_if<Domain::StateChatPage>(&browser.observation.page);
@@ -531,6 +531,7 @@ void read_page(CodexBrowser &browser)
                 if (browser.route == Route::ChatActivity) copy(draft.heading, chat.title.value.data());
             }
             if (browser.route == Route::ChatActivity) {
+                draft.project_color = chat.project_color;
                 copy(draft.project, chat.project[0] ? chat.project.data() : "Project unavailable");
                 draft.follow_available &= browser.observation.health == StateViewHealth::Live;
             }
@@ -572,6 +573,12 @@ void read_page(CodexBrowser &browser)
         position.reset();
         error = service.readCodexDomainObservation(page_request(browser, position), browser.observation);
     }
+    if (browser.awaiting_returned_activity && browser.route == Route::ChatActivity &&
+        error == ESP_ERR_NOT_FINISHED && browser.first_activity_key && browser.page.count &&
+        browser.page.source == browser.chat.source && browser.page.rows[0].control.id == browser.first_activity_key) {
+        return false;
+    }
+    browser.awaiting_returned_activity = false;
     if (error != ESP_OK) {
         if (browser.route == Route::PendingQuestions && error == ESP_ERR_NOT_SUPPORTED) {
             // The signed inbox can still serve questions without state-v1 question coverage.
@@ -581,7 +588,7 @@ void read_page(CodexBrowser &browser)
         } else {
             show_error(draft.note, error);
         }
-        return;
+        return true;
     }
 
     const auto &result = browser.observation;
@@ -641,6 +648,7 @@ void read_page(CodexBrowser &browser)
     if (browser.selection_error != ESP_OK) {
         std::snprintf(draft.note.data(), draft.note.size(), "Selection: %s", esp_err_to_name(browser.selection_error));
     }
+    return true;
 }
 
 // left: Last rendered presentation, including retired control IDs.
@@ -648,7 +656,7 @@ void read_page(CodexBrowser &browser)
 bool same_page(const CodexBrowserPage &left, const CodexBrowserPage &right)
 {
     if (left.count != right.count || std::strcmp(left.note.data(), right.note.data()) != 0 ||
-        left.heading != right.heading || left.project != right.project || left.followed != right.followed ||
+        left.heading != right.heading || left.project != right.project || left.project_color != right.project_color || left.followed != right.followed ||
         left.follow_available != right.follow_available || left.source != right.source || left.resume != right.resume ||
         left.generation != right.generation ||
         left.previous != right.previous || left.next.after != right.next.after ||
@@ -792,7 +800,7 @@ esp_err_t prepare_layout(CodexBrowser &browser)
         SceneData::title_font, {73, 89, 320, 44}, kWhite, true);
     if (error == ESP_OK && activity && page.project[0]) {
         error = add_line(browser, page.project.data(), Typography::secondary(), {126, 72, 240, 22},
-            codex_project_color(page.project.data()), false);
+            codex_project_color(page.project_color), false);
     }
     if (error == ESP_OK) error = add_line(browser, page.note.data(), Typography::secondary(),
         {73, 136, 320, static_cast<uint16_t>(hub ? 21 : 26)}, kMuted, true);
@@ -910,7 +918,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t row, uint
         strip, row, column);
     if (error != ESP_OK) return error;
     if (browser.route == Route::ChatActivity && browser.page.project[0]) {
-        error = CODY2D::draw_action_icon_rows(Icon::Branch, {98, 72, 21, 21}, codex_project_color(browser.page.project.data()),
+        error = CODY2D::draw_action_icon_rows(Icon::Branch, {98, 72, 21, 21}, codex_project_color(browser.page.project_color),
             strip, row, column);
         if (error != ESP_OK) return error;
     }
@@ -954,6 +962,7 @@ void choose_chat(CodexBrowser &browser, Domain::ChatId chat)
     browser.records.reset();
     browser.first_activity_key = 0;
     browser.resume_activity_frame = false;
+    browser.awaiting_returned_activity = false;
     browser.route = Route::ChatActivity;
     browser.refresh_at_us = 0;
 }
@@ -985,7 +994,7 @@ void open_codex_browser(CodexBrowser &browser)
     browser.bookmark_sound_pending = false;
 }
 
-// browser: Caller-owned browser, preserving a followed chat independently of desktop focus.
+// browser: Opens the active picker. Following a chat remains independent of entering from BOOT.
 void open_chat_notifications(CodexBrowser &browser)
 {
     open_codex_browser(browser);
@@ -994,11 +1003,6 @@ void open_chat_notifications(CodexBrowser &browser)
     browser.chats.reset();
     browser.chat_scroll = 0;
     browser.chat_scroll_anchor = 0;
-    Domain::ChatId saved{};
-    if (DeviceSnapshotService::instance().readCodexSelection(saved) == ESP_OK && saved.valid()) {
-        browser.turns_parent = Route::Chats;
-        choose_chat(browser, saved);
-    }
 }
 
 // browser: Display-owned browser retaining the page of each caller.
@@ -1033,6 +1037,7 @@ esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneCont
     if (browser.resume_activity_frame && browser.drawn_route == Route::ChatActivity && browser.route == Route::ChatActivity) {
         browser.resume_activity_frame = false;
         browser.first_activity_key = browser.page.count ? browser.page.rows[0].control.id : 0;
+        browser.awaiting_returned_activity = browser.first_activity_key != 0;
         browser.refresh_at_us = now_us + kRefreshUs;
         return attach_browser_content(browser, content);
     }
@@ -1045,6 +1050,7 @@ esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneCont
         auto &draft = browser.draft;
         draft.heading.fill(0);
         draft.project.fill(0);
+        draft.project_color = 0;
         draft.followed = {};
         draft.follow_available = false;
         draft.note.fill(0);
@@ -1064,7 +1070,7 @@ esp_err_t prepare_codex_browser(CodexBrowser &browser, int64_t now_us, SceneCont
                 set_row(draft.rows[0], browser.detail.operation.data(), "Latest step", browser.detail.icon, kCyan);
                 draft.count = 1;
             }
-        } else read_page(browser);
+        } else if (!read_page(browser)) return attach_browser_content(browser, content);
         const bool navigation_pulse = (browser.route == Route::PendingQuestions || browser.route == Route::Turns) &&
             browser.navigation_animation_until_us > now_us &&
             ((browser.navigation_animation_until_us - now_us) / kRefreshUs) % 2 == 0;
@@ -1165,6 +1171,7 @@ CodexBrowserDestination activate_codex_browser(CodexBrowser &browser, CodexBrows
 {
     browser.refresh_at_us = 0;
     browser.selection_error = ESP_OK;
+    browser.awaiting_returned_activity = false;
     switch (control.action) {
     case Action::CodyNow:
         browser.route = Route::CodyNow;

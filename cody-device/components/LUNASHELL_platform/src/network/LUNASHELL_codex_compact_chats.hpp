@@ -22,6 +22,10 @@ struct Request {
 
 // No parameters. Invalidate all outstanding requests and observations on association loss.
 void invalidate();
+// chat: Stable source-qualified selection; now: current device clock. Only signed, fresh rows can be followed.
+esp_err_t validate_selection(CODY::Domain::ChatId chat, int64_t now);
+// project, title: Exact pair from an originating question; zero on missing/ambiguous matches.
+uint8_t project_color(const char *project, const char *title);
 // now: Current device clock. request receives a pending request whose consumer is still visible.
 // Returns false if no retrieval or retry is due.
 bool next_request(int64_t now, Request &request);

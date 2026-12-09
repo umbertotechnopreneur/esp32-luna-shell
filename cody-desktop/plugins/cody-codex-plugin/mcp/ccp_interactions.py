@@ -1076,6 +1076,23 @@ class InteractionStore:
             if payload != ticket.payload:
                 self._commit({request_id: replace(ticket, payload=payload)})
 
+    # Returns sessions needed for unfinished replies, unresolved questions or pending native approvals.
+    # Raises RegistryStorageError if the ledger cannot safely establish the pending set.
+    def pinned_activity_sessions(self) -> frozenset[str]:
+        with self._condition:
+            if self._storage_failure is not None:
+                raise self._storage_failure
+            self._expire()
+            pins = set()
+            for ticket in self._tickets.values():
+                if ticket.chat_id and retains_question_state(ticket):
+                    pins.add(ticket.chat_id)
+                if (ticket.native_session and ticket.state not in CLOSED_TICKETS
+                        and ticket.payload.kind in {EventKind.APPROVAL_ON_PC, EventKind.REPLY_READY}
+                        and ticket.payload.status not in {"No longer pending on PC", "Earlier reply"}):
+                    pins.add(ticket.native_session)
+            return frozenset(pins)
+
     # No parameters: exact turn identities pinned by retained semantic questions.
     def associated_question_turns(self) -> frozenset[tuple[str, str]]:
         with self._condition:
@@ -1101,6 +1118,23 @@ class InteractionStore:
                 item.payload.title, item.payload.choices, item.question_state, item.state,
                 item.answer_id, item.selected_id, item.state_observed_ns, item.state_restored,
             ) for item in owned)
+
+    # device_id: Authenticated physical or simulated recipient.
+    # association_id: Digest of its currently paired key.
+    # Returns only native chat IDs with an unanswered, unexpired ticket for this recipient.
+    # Raises RegistryStorageError if the ledger cannot safely establish pending status.
+    def pending_chat_observations(self, device_id: str, association_id: str) -> dict[str, int]:
+        with self._condition:
+            if self._storage_failure is not None:
+                raise self._storage_failure
+            self._expire()
+            rows: dict[str, int] = {}
+            for ticket in self._tickets.values():
+                if (ticket.chat_id and ticket.question_state == "open" and ticket.state == "pending"
+                        and owns_question(device_id, association_id, ticket)):
+                    observed = 0 if ticket.state_restored else ticket.state_observed_ns
+                    rows[ticket.chat_id] = max(rows.get(ticket.chat_id, 0), observed)
+            return rows
 
     # device_id: Authenticated retained recipient, scoped to the transfer.
     # association_id: Exact digest of the session's paired key.

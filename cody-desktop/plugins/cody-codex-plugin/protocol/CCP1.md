@@ -638,6 +638,49 @@ CCP 0.6.4, firmware and the explicit simulator must be updated together.
 Earlier READY/COMMITTED layouts and HMAC domains are rejected; there is no
 compatibility fallback. The saved pairing record format remains unchanged.
 
+## Active chat list and grouped activity
+
+The physical chat browser requests one page from the paired PC using the current
+heartbeat nonce. Both sides use the same UDP endpoint and association as the
+inbox. The PC snapshots eligible chats on demand. It places pending questions
+for that recipient first, then recent work in descending observation order. A
+working turn requires a current-epoch hook observation within its two-minute
+lease. The directory contains at most five chats. An explicitly opened chat can
+continue displaying its grouped events after its turn finishes.
+
+| Message | Ordered authenticated fields | HMAC domain |
+| --- | --- | --- |
+| `CHATCAP` | `device,pc,nonce,seq,view,chat,offset,anchor` | `chat-cap-v1` |
+| `CHATPAGE` | Same eight fields followed by `data` | `chat-page-v1` |
+
+Append `proof` to either message. The nonzero `seq` and the `chat` and
+`anchor` tokens are sixteen lowercase hexadecimal digits. A receiver checks
+all eight echoed fields against its pending selection before applying the
+response. A retry can use the current confirmed nonce with the same logical
+selection. The directory uses `view=chats` and zero chat, offset and anchor.
+For `view=events`, chat is the exact selected token. A zero anchor addresses
+a decimal offset from 0 through 65535. A nonzero anchor with offset 0 includes
+that group as the first row. Offset 1 starts immediately after that group.
+
+The `data` field is unpadded base64url. All binary integers use network byte
+order. The fixed header is version (u8, 1), status (u8), first index (u16),
+total (u16), row count (u8), and state-v1 source token (u64). Status 0 carries
+an available page, including a genuinely empty directory. Status 1 identifies
+a missing chat or anchor. Status 2 identifies unavailable source data. Error
+pages have zero rows, index and total. A length-prefixed string has a one-byte
+byte count and printable ASCII payload. Long list titles show a 96-byte preview
+ending in three dots. The diagnostic state retains the full title.
+
+| View | Row layout |
+| --- | --- |
+| Directory, up to five | Chat token (u64), flags (u8, bit 0 pending question), project color (u8), project (up to 64 bytes), title (up to 96 bytes) |
+| Events, up to three | Stable group token (u64), kind (u8, 0 tool or 1 compaction), state (u8, 0 unknown, 1 running, 2 returned, 3 completed), call count (u16), label (up to 96 bytes) |
+
+Project colors are 0 unknown, 1 black, 2 blue, 3 green, 4 orange, 5 pink, 6
+purple, 7 red, 8 yellow, 9 cyan, 10 teal, 11 white and 12 brown. The directory
+total equals its returned count. An events page reports the number of retained
+groups for the selected chat and the first returned group's index.
+
 ## Activity ownership and presentation
 
 The link key authenticates every activity field in the documented order. `chat`

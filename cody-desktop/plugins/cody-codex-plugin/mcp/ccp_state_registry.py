@@ -550,14 +550,19 @@ class StateRegistry:
         self._remove_turn(staged, min(candidates)[1])
 
     # staged: Candidate generation.
+    # needs_turn: A prompt must admit a turn in this same transaction.
     # Raises RegistryRejection if every retained chat is open or has unresolved work.
-    def _reserve_chat(self, staged: dict[Key, Record]) -> None:
+    def _reserve_chat(self, staged: dict[Key, Record], needs_turn: bool) -> None:
         chats = [(key, row) for key, row in staged.items() if key[0] == "chat"]
         if len(chats) < SOURCE_LIMITS["chats"]:
             return
-        candidates = sorted((fact_at(row, "lifecycle").observation.revision, key)
+        turn_owners = [row.body["chat"] for key, row in staged.items() if key[0] == "turn"]
+        need_both_slots = needs_turn and len(turn_owners) >= SOURCE_LIMITS["turns"]
+        owners = set(turn_owners) if need_both_slots else set()
+        candidates = sorted((need_both_slots and key[1] not in owners,
+                             fact_at(row, "lifecycle").observation.revision, key)
                             for key, row in chats if fact_at(row, "lifecycle").value in {"closed", "archived"})
-        for _, candidate in candidates:
+        for _, _, candidate in candidates:
             turns = [(key, row) for key, row in staged.items()
                      if key[0] == "turn" and row.body["chat"] == candidate[1]]
             if all(self._evictable_turn(staged, key, row) for key, row in turns):
@@ -650,7 +655,7 @@ class StateRegistry:
         if chat is None:
             if event not in {HookEvent.SESSION_START, HookEvent.PROMPT}:
                 raise RegistryRejection("missing_reference", "Hook has no admitted native chat")
-            self._reserve_chat(staged)
+            self._reserve_chat(staged, event is HookEvent.PROMPT)
             chat = Record(chat_id, {"title": Fact(), "lifecycle": Fact("open", observed),
                                     "current_turn": Fact()})
             staged[chat_key] = chat
@@ -1037,13 +1042,21 @@ class StateRegistry:
             "revision": hex64(self._revision),
         }
 
+    # Returns session identities still owned by a pending interaction, across all paired recipients.
+    def pinned_activity_sessions(self) -> frozenset[str]:
+        with self._lock:
+            return self._questions.pinned_activity_sessions() if self._questions is not None else frozenset()
+
     # pc_id: Authenticated owner of this device connection.
     # recipient: Confirmed device and key association for pending question lookup.
     # view, chat_id: Active directory or an explicitly opened chat's grouped activity.
     # offset, anchor: Requested event page or exact inclusive group identity.
     # colors: Project colors cached by the native metadata reader, keyed by original session ID.
+    # expected_work: Independent live hook owner saw a current turn that may lack a registry row.
+    # observed_chats, observed_groups: Current-process hook facts independent of durable registry capacity.
     def compact_chat_page(self, pc_id: str, recipient: Recipient, view: str,
-                          chat_id: str, offset: int, anchor: str, colors: dict[str, int]) -> str:
+                          chat_id: str, offset: int, anchor: str, colors: dict[str, int],
+                          expected_work: bool = False, *, observed_chats=None, observed_groups=None) -> str:
         from ccp_compact_chat import directory, events, pack_page
 
         source = self.binding(pc_id)["source_id"]
@@ -1051,18 +1064,17 @@ class StateRegistry:
             if self._storage_failure is not None:
                 return pack_page(source, 2)
             if view == "events":
-                return events(self._records, self._epoch, chat_id, offset, anchor, source)
+                return events(self._records, self._epoch, chat_id, offset, anchor, source, observed_groups)
             pending: dict[str, int] = {}
             if self._questions is not None:
                 try:
-                    for ticket in self._questions.state_questions(*recipient):
-                        if ticket.question_state == "open" and ticket.ticket_state == "pending" and ticket.chat_id:
-                            identity = token("chat", (ticket.chat_id,))
-                            pending[identity] = max(pending.get(identity, 0), ticket.observed_ns)
+                    observed = self._questions.pending_chat_observations(*recipient)
+                    pending = {token("chat", (chat,)): timestamp for chat, timestamp in observed.items()}
                 except RegistryStorageError:
                     return pack_page(source, 2)
             blocked = self._capacity_failure is not None and self._capacity_failure[0] == self._revision
-            return directory(self._records, self._epoch, time.monotonic_ns(), pending, source, blocked, colors)
+            return directory(self._records, self._epoch, time.monotonic_ns(), pending, source,
+                             blocked or expected_work, colors, observed_chats or {})
 
     # pc_id: Retained broker identity used in the authenticated source binding.
     # request: Validated resync or next document from the current wire session.

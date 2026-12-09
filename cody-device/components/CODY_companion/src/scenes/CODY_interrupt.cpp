@@ -4,6 +4,7 @@
 #include "CODY_codex_event_presentation.hpp"
 #include "CODY_typography.hpp"
 #include "LUNASHELL_platform.h"
+#include "LUNASHELL_codex_state_status.hpp"
 #include "esp_log.h"
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"
@@ -35,6 +36,7 @@ struct Interrupt {
     Events::Plan plan{};
     StyledTitle heading{}, source{}, source_first{}, project{};
     CODY2D::Rect project_icon{};
+    uint8_t project_color = 0;
     uint16_t source_offset = 0;
     uint32_t frame_revision = 0;
     CODY2D::TextLine lines[8]{};
@@ -439,7 +441,7 @@ esp_err_t draw_interrupt(const void *raw, CODY2D::Surface strip, uint16_t row, u
     }
     if (result == ESP_OK && view.project.scale) {
         result = CODY2D::draw_action_icon_rows(CODY2D::ActionIcon::Branch, view.project_icon,
-            codex_project_color(view.event.context), strip, row, column);
+            codex_project_color(view.project_color), strip, row, column);
         if (result == ESP_OK)
             result = draw_styled_title_rows(view.project, strip, row, column, view.project.text.length, true);
     }
@@ -582,6 +584,8 @@ esp_err_t open_remote_interrupt(const LUNASHELL::CodexEventSnapshot &event, int6
     if (result != ESP_OK) return result;
     auto &view = *s_interrupt;
     retain_event(view, event);
+    view.project_color = event.kind == Kind::Question
+        ? LUNASHELL::readCodexProjectColor(event.context, event.origin_title) : 0;
     view.owns_current = view.online = true;
     change_page(view, event.kind == Kind::Question ? Page::Introduction : Page::Notice);
     if (event.kind == Kind::Question) observe_question(view);

@@ -44,6 +44,7 @@ struct CodexBrowserPage {
     std::array<CodexBrowserRow, kActiveChatLimit> rows{};
     std::array<char, 256> heading{};
     std::array<char, 65> project{};
+    uint8_t project_color = 0;
     std::array<char, 72> note{};
     Domain::ChatId followed{};
     bool follow_available = false;
@@ -84,6 +85,7 @@ struct CodexBrowser {
     bool saving_follow = false;
     bool from_notifications = false;
     bool resume_activity_frame = false;
+    bool awaiting_returned_activity = false;
     uint64_t first_activity_key = 0;
     CodexBrowserRow detail{};
     Domain::TurnId turn{};
@@ -117,7 +119,7 @@ struct CodexBrowser {
 // browser: Display-owned route and projection.
 void open_codex_browser(CodexBrowser &browser);
 
-// browser: Enters the followed chat, or the active picker if no bookmark is available.
+// browser: Opens the current active list from the Notifications menu.
 void open_chat_notifications(CodexBrowser &browser);
 
 // browser: Display-owned route and cursor state. Only the current child closes.

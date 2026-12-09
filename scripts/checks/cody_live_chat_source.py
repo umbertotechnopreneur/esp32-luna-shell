@@ -11,6 +11,7 @@ import time
 
 from ccp_chat_title import NativeChatTitleReader
 from ccp_codex_hooks import decode_hook
+from ccp_project_color import NativeProjectColors
 from ccp_state_registry import SOURCE_LIMITS, StateRegistry, token
 from ccp_studio_command import tool_script_command_label
 from ccp_usage import resolved_native_path
@@ -103,8 +104,10 @@ def import_chats(api):
         raise ValueError("Observation time cannot be in the future")
     registry = StateRegistry()
     rows = []
+    roots = {}
     for session in sessions:
         title, cwd, path = locate(session, home)
+        roots[session] = cwd
         turn, started, calls = read_turn(session, path, cutoff)
         if not calls:
             raise ValueError("The selected chat has no observed tool activity in this turn")
@@ -132,13 +135,16 @@ def import_chats(api):
             observe(event, at, **fields)
         registry.observe_title(session, title, time.monotonic())
         rows.append(dict(id=int(token("chat", (session,)), 16), title=title, calls=len(calls), observed=cutoff))
-    import_registry(api, registry)
+    observed = NativeProjectColors(home).read(roots)
+    colors = {row['id']: observed.get(session, 0) for session, row in zip(sessions, rows)}
+    import_registry(api, registry, colors)
     return rows
 
 
 # api: Isolated native host which owns the real StateStore and rendered display.
 # registry: Bounded test registry. No observations are sent to the user's broker.
-def import_registry(api, registry):
+# colors: Configured project palette IDs keyed by the exact same registry identities.
+def import_registry(api, registry, colors):
     owner = "studio-chat-observation"
     binding = registry.binding(owner)
     request = dict(kind="resync", source_id=binding["source_id"], epoch=binding["epoch"],
@@ -153,6 +159,11 @@ def import_registry(api, registry):
     result = push(data, len(data), *(int(envelope[k], 16) for k in ("source_id", "epoch", "revision", "request_id")))
     if result:
         raise RuntimeError(f"Native chat StateStore rejected the observed source ({result:#x})")
+    apply_color = api.cody_host_set_chat_project_color
+    apply_color.argtypes, apply_color.restype = [ctypes.c_uint64, ctypes.c_uint8], ctypes.c_int
+    for chat, color in colors.items():
+        if color and apply_color(chat, color):
+            raise RuntimeError("Native chat projection rejected its project color")
 
 
 # api: Native off-screen display whose most recent frame has retired.

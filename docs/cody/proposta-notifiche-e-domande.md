@@ -14,20 +14,20 @@ The existing firmware can bring an informational event to the foreground. During
 
 | Step | What appears on Cody | What a tap does |
 |---|---|---|
-| **1 · Active chats** | Each row starts with the project icon and project name, then the chat title on its own line. A chat awaiting a choice on Cody carries a question mark and appears first. A compact unread count fits beside the title when available. | Tap a row to open that chat and read its recent activity. |
+| **1 · Active chats** | Up to five rows show the project icon, project name and chat title. The icon uses the project color configured in Codex, with gray for an unknown color. A chat awaiting a choice on Cody appears first. | Drag vertically to scroll. A scrollbar on the right shows the position. Tap a row to read its recent activity. |
 | **2 · Chat** | The project and chat title remain visible. Below them are the current state, its age, and the latest meaningful steps. **Follow** is available in the header area. | Tap **Follow** to receive this chat's subsequent events in Notifications. Opening another chat lets you look around while keeping the subscription. |
-| **3 · Following** | The selected chat has a **Following** marker in the picker. Opening Notifications again goes straight to its activity. | **Choose chat** returns to the same picker. **Follow** on another chat switches the subscription. **Unfollow** goes back to browsing on demand. |
+| **3 · Following** | The selected chat has a **Following** marker in the picker. Opening Notifications again shows the active-chat picker. | **Choose chat** returns to the same picker. **Follow** on another chat switches the subscription. **Unfollow** goes back to browsing on demand. |
 | **4 · Event detail** | A grouped command shows its user-facing activity label, count and outcome when available. A reply shows the original message and the answer from the same turn. | Open a row for details. Back restores the same chat and scroll position. |
 
-**One picker.** **BOOT → Notifications** starts at **Active chats** on first use. **BOOT → Codex → Chats** opens the same picker directly. Local Cody notices remain available as a separate source within Notifications. Project icons help recognition. When the PC has no project icon, Cody uses a local project symbol next to the project name. Give the text the widest part of the circle. Let a long chat title wrap and show its full wording in the detail.
+**One picker.** **BOOT → Notifications** opens **Active chats**. **BOOT → Codex → Chats** opens the same picker directly. Local Cody notices remain available as a separate source within Notifications. Project icons help recognition. When the PC has no project icon, Cody uses a local project symbol next to the project name. Give the text the widest part of the circle. Let a long chat title wrap and show its full wording in the detail.
 
-**Which chats appear.** List user-facing chats that the PC currently observes working or waiting for input. Keep a followed chat reachable after it finishes so the user can read its last answer. Show which chat has an outstanding Cody question even when another chat is followed. Order the other rows by recent activity and keep the row under the user's finger stable. If no chats are active, say so. After disconnection, label the last observed activity with its age until the PC confirms a fresh state.
+**Which chats appear.** List user-facing chats that the PC currently observes working or waiting for input. A finished chat leaves the picker. While its event feed is open, keep the user's place through another chat's question. Show which chat has an outstanding Cody question even when another chat is followed. Order the other rows by recent activity and keep the row under the user's finger stable. If no chats are active, say so. After disconnection, label the last observed activity with its age until the PC confirms a fresh state.
 
 ```mermaid
 flowchart TD
     M["BOOT menu"] --> N["Notifications"]
     M --> C["Codex / Chats"]
-    N -->|"First visit or Choose chat"| L["Active chats · project and title"]
+    N -->|"Open active chats"| L["Active chats · project and title"]
     C --> L
     L -->|"Tap chat A"| A["Chat A · fields and recent activity"]
     A -->|"Follow"| S["Chat A · Following"]
@@ -115,7 +115,7 @@ flowchart TB
 |---|---|
 | Follow A. A and B share the same project and title. Both run commands. | The IDs keep the two histories distinct. Only A updates the subscribed feed. Opening B explicitly shows only B. |
 | Read a row in A. B sends a question that can be answered on Cody. | B's project and chat title appear with the question mark. After a confirmed answer, the same row in A returns and A is still followed. |
-| Leave Credits open during twenty updates to a PR and several replies. | No informational sound or interruption. Opening Notifications shows the followed chat, with one current row for that PR if its chat association is known. |
+| Leave Credits open during twenty updates to a PR and several replies. | No informational sound or interruption. Opening Notifications shows the active chats. Opening the relevant chat shows its grouped events. |
 | Switch from A to B just as a delayed update for A arrives. | The open feed continues showing B. The late update belongs to A's history. Back restores the previous list position. |
 | Disconnect during a question or while following a chat, then reconnect. | A retransmitted question appears once, its confirmation refers to the original ID, and seen revisions stay seen. The selected chat resumes. The last counter value shows its age until fresh data arrives. |
 

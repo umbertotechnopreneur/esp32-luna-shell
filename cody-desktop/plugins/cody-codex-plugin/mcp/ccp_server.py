@@ -1461,9 +1461,8 @@ class CompanionResponder:
             raise ValueError("CCP chat page selection malformed")
         peer = self._display_request_peer(fields, source, names, "chat-cap-v1")
         recipient = (fields["device"], hashlib.sha256(peer.key).hexdigest())
-        colors = self._activity.project_colors() if directory else {}
-        page = self._activity.state_registry.compact_chat_page(
-            self._state.pc_id, recipient, fields["view"], fields["chat"], offset, fields["anchor"], colors)
+        page = self._activity.compact_chat_page(self._state.pc_id, recipient, fields["view"],
+                                                fields["chat"], offset, fields["anchor"])
         values = [fields[name] for name in names] + [page]
         payload = encode_datagram("CHATPAGE", list(zip((*names, "data"), values))
                                   + [("proof", make_proof(peer.key, "chat-page-v1", *values))])
@@ -2132,6 +2131,7 @@ class CcpService:
             try:
                 notice_sent = self.notify_hook_notice(observation)
                 if observation.event == "UserPromptSubmit":
+                    self.activity.refresh_notice_title(observation)
                     result["physical_question_routing"] = bool(self.physical_event_targets())
                 if notice_sent:
                     self.notifications_error = None

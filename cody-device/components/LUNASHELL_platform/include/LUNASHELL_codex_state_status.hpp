@@ -37,6 +37,10 @@ esp_err_t readCodexDomainStatus(CodexDomainStatus &status);
 // Exception: Returns ESP_ERR_TIMEOUT on owner contention, or the query failure.
 esp_err_t readCodexDomain(const CODY::Domain::StateQuery &query, CODY::Domain::StateQueryResult &result);
 
+// project, title: Full originating project and chat title. Zero means unavailable or ambiguous.
+// Only the already authenticated directory is consulted. Owner contention returns immediately.
+uint8_t readCodexProjectColor(const char *project, const char *title);
+
 // status: Copied source metadata and evidence from the committed CCP owner.
 // Exception: Returns the original owner error without changing status.
 esp_err_t readCodexAssistantStatus(CODY::Domain::AssistantStatus &status);

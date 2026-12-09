@@ -31,6 +31,7 @@ from ccp_state_registry import HISTORICAL_EVENTS, RegistryRejection, StateRegist
 from ccp_repository import checkout_leaf
 from ccp_pricing import PriceCache, PriceProjection
 from ccp_usage import NativeUsageReader, safe_usage_error
+from ccp_project_color import ProjectColorSampler
 from ccp_chat_title import ChatTitleObservation, NativeChatTitleReader, TITLE_LEASE_SECONDS, TITLE_MAX_BYTES, TitleState
 from ccp_tool_labels import MAX_TOOL_LABEL_LENGTH, tool_display_label
 
@@ -99,6 +100,7 @@ class ToolCallObservation:
     tool_name: str
     started_ns: int
     finished_ns: int | None = None
+    display_label: str = ""
 
 
 @dataclass
@@ -191,6 +193,7 @@ class ActivityStore:
         self._revision = 0
         self._usage = NativeUsageReader()
         self._titles = NativeChatTitleReader()
+        self._project_colors = ProjectColorSampler(self._titles.home)
         self._title_signature = ("", "", TitleState.UNAVAILABLE)
         self._usage_lock = threading.Lock()
         self._usage_error = ""
@@ -280,12 +283,15 @@ class ActivityStore:
                         return historical
                     raise ValueError("Chat has not been observed at SessionStart or UserPromptSubmit")
                 if len(self._sessions) >= MAX_SESSIONS:
-                    expired = next((identity for identity, item in self._sessions.items()
-                                    if item.phase == Phase.ENDED
-                                    and identity != self._followed_session_id), None)
-                    if expired is None:
+                    pinned = self.state_registry.pinned_activity_sessions()
+                    candidates = (item for item in self._sessions.values()
+                                  if item.phase in {Phase.READY, Phase.ENDED}
+                                  and item.session_id != self._followed_session_id and item.session_id not in pinned
+                                  and not any(call.finished_ns is None for call in item.tool_calls.values()))
+                    oldest = min(candidates, key=lambda item: (item.last_event_ns, item.session_id), default=None)
+                    if oldest is None:
                         raise ValueError("CCP chat registry is full; close unused Codex chats")
-                    self._discard_tool_history(self._sessions.pop(expired))
+                    self._discard_tool_history(self._sessions.pop(oldest.session_id))
                 session = Session(session_id, cwd, project_label(cwd))
                 self._sessions[session_id] = session
             if emitted_ns <= session.last_event_ns:
@@ -391,7 +397,8 @@ class ActivityStore:
                     label = native.command_label or tool_display_label(native.tool_name)
                     session.tools[tool_id] = phase
                     session.tool_labels[tool_id] = label
-                    session.tool_calls[tool_id] = ToolCallObservation(tool_id, native.tool_name, emitted_ns)
+                    session.tool_calls[tool_id] = ToolCallObservation(tool_id, native.tool_name, emitted_ns,
+                                                                  display_label=label)
                     session.phase = phase
                 elif name == "PostToolUse":
                     tool_id = native.tool_use_id
@@ -519,6 +526,8 @@ class ActivityStore:
 
         if observation.question_request_id:
             return True
+        if observation.event == "UserPromptSubmit":
+            return current.phase not in {Phase.READY, Phase.ENDED, Phase.INTERRUPTED}
         is_followed = current.session_id == self._followed_session_id
         if observation.event == "PermissionRequest":
             return current.phase == Phase.PAUSED and is_followed
@@ -527,14 +536,17 @@ class ActivityStore:
         return False
 
     # self: Canonical lifecycle owner; source reads retain their original timestamps and errors.
-    # observation: Native approval, reply or correlated question result with its exact chat identity.
+    # observation: Native prompt, approval, reply or correlated question result with its exact chat identity.
     # Returns refreshed immutable metadata or withdraws both eligibility flags after a race.
     # Source failures remain explicit in session.chat_title and are logged by the acquisition owner.
     def refresh_notice_title(self, observation: HookObservation) -> HookObservation:
+        prompt = observation.event == "UserPromptSubmit"
+        if prompt:
+            self.project_colors()
         approval = (observation.event == "PermissionRequest" and observation.followed
                     and observation.phase == Phase.PAUSED)
         reply_ready = observation.event == "Stop" and observation.reply_ready
-        if not approval and not reply_ready and not observation.question_request_id:
+        if not prompt and not approval and not reply_ready and not observation.question_request_id:
             return observation
 
         withdrawn = replace(observation, followed=False, reply_ready=False, title="")
@@ -548,7 +560,8 @@ class ActivityStore:
 
         # The exact native metadata owner performs IO without blocking hook acceptance.
         with self._usage_lock:
-            source_title = self._titles.read_once(observation.session_id, cwd)
+            source_title = (self._titles.poll(observation.session_id, cwd) if prompt
+                            else self._titles.read_once(observation.session_id, cwd))
 
         with self._lock:
             if not self._notice_origin_is_current(observation, session):
@@ -582,6 +595,35 @@ class ActivityStore:
             # Admission survives dismissal, expiry and another target's failure.
             # Only a genuine new native turn resets this bounded recipient set.
             session.approval_notice_devices.add(device_id)
+
+    # pc_id, recipient: Authenticated owner and exact device/key association of this read.
+    # view, chat_id: Small directory or the activity for exactly one opened chat.
+    # offset, anchor: Page index or stable inclusive/exclusive anchor selected by the device.
+    def compact_chat_page(self, pc_id, recipient, view, chat_id, offset, anchor):
+        from ccp_compact_chat import ChatObservation, observed_groups
+        from ccp_state_registry import token
+
+        directory = view == "chats"
+        colors = self.project_colors() if directory else {}
+        with self._lock:
+            now = time.monotonic()
+            chats = {}
+            groups = None
+            for session in self._sessions.values():
+                identity = token("chat", (session.session_id,))
+                if directory:
+                    active = (bool(session.turn_id) and 0 <= now - session.observed_at <= ACTIVITY_LEASE_SECONDS
+                              and session.phase in {Phase.WORKING, Phase.EDITING, Phase.RUNNING, Phase.PAUSED})
+                    title = session.chat_title.title if session.chat_title.state == TitleState.CURRENT else ""
+                    chats[identity] = ChatObservation(session.session_id, session.last_event_ns, active,
+                                                      session.project, title)
+                elif identity == chat_id:
+                    groups = observed_groups(session)
+                    break
+            # Use the same activity -> registry lock order as native hook admission. Both views
+            # describe this instant even if another prompt, stop or completion is arriving.
+            return self.state_registry.compact_chat_page(pc_id, recipient, view, chat_id, offset,
+                                                         anchor, colors, observed_chats=chats, observed_groups=groups)
 
     # No parameters: exposes identities and local context only, never chat contents.
     def list_sessions(self) -> list[dict[str, Any]]:
@@ -649,6 +691,13 @@ class ActivityStore:
                 return None
             return [(session.tool_calls[tool].tool_name, session.tool_labels[tool], session.tools[tool])
                     for tool in reversed(session.tools)]
+
+    # Returns cached, configured colors for the exact hook-owned sessions.
+    def project_colors(self) -> dict[str, int]:
+        with self._lock:
+            paths = {identity: session.cwd for identity, session in self._sessions.items()
+                     if session.phase != Phase.ENDED}
+        return self._project_colors.cached(paths)
 
     # No parameters: paired devices mirror this PC's latest user-prompt context.
     def snapshot(self) -> dict[str, str]:

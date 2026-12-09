@@ -84,6 +84,7 @@ static_assert(sizeof(AssistantStatus) <= 512, "Keep each source projection bound
 
 struct StateChatRow {
     ChatId id{};
+    uint8_t project_color = 0; // Wire palette ID; zero when the PC has no configured color.
     std::array<char, 65> project{};
     bool pending_question = false;
     StateValueView<std::array<char, 256>> title{};

@@ -134,6 +134,7 @@ bool decode(const Request &request, const char *data, Page &page)
         for (unsigned j = 0; j < i; ++j) if (page.rows[j].id == row.id) return false;
         if (chats) {
             row.color = in.number(1);
+            if (row.color > 12) return false;
             in.text(row.project);
         } else {
             row.state = in.number(1);
@@ -231,6 +232,36 @@ void invalidate()
         state.received = state.wanted = state.sent = 0;
         state.pending.seq = state.generation = 0;
     }
+}
+
+esp_err_t validate_selection(CODY::Domain::ChatId chat, int64_t now)
+{
+    const auto &events = slot(View::Events);
+    if (events.generation && !events.page.status && events.page.request.chat == chat.value &&
+        events.page.source == chat.source.value && recent(now, events.received, kPageLeaseUs)) return ESP_OK;
+    const auto &directory = slot(View::Chats);
+    if (!directory.generation || directory.page.status || directory.page.source != chat.source.value ||
+        !recent(now, directory.received, kPageLeaseUs)) return ESP_ERR_INVALID_STATE;
+    for (unsigned i = 0; i < directory.page.count; ++i) {
+        if (directory.page.rows[i].id == chat.value) return ESP_OK;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+uint8_t project_color(const char *project, const char *title)
+{
+    const auto &directory = slot(View::Chats);
+    if (!project || !*project || !title || !*title || !directory.generation || directory.page.status) return 0;
+    uint8_t color = 0;
+    bool found = false;
+    for (unsigned i = 0; i < directory.page.count; ++i) {
+        const auto &row = directory.page.rows[i];
+        if (std::strcmp(row.project.data(), project) || std::strcmp(row.label.data(), title)) continue;
+        if (found) return 0;
+        found = true;
+        color = row.color;
+    }
+    return color;
 }
 
 bool next_request(int64_t now, Request &next)

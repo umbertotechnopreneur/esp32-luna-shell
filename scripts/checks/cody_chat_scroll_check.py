@@ -24,13 +24,14 @@ def exercise_active_chat_scroll(device, navigate, capture, tap, swipe, not_now):
     ids = []
     for i in range(7):
         chat = f"studio-scroll-{i}"
+        project = "Solar" if i in (3, 5) else f"Project-{i}"
         for name in (("UserPromptSubmit", "Stop") if i == 6 else ("UserPromptSubmit",)):
             stamp += 10_000
-            event = dict(hook_event_name=name, session_id=chat, turn_id="turn", cwd=f"D:/Project-{i}", emitted_ns=stamp)
+            event = dict(hook_event_name=name, session_id=chat, turn_id="turn", cwd=f"D:/{project}", emitted_ns=stamp)
             registry.observe(decode_hook(event, stamp))
         registry.observe_title(chat, f"Conversation {i}", time.monotonic())
         ids.append(int(token("chat", (chat,)), 16))
-    import_registry(device.api, registry)
+    import_registry(device.api, registry, {ids[3]: 8, ids[5]: 8})
     view = chat_view_reader(device.api)
 
     def wait_for(predicate):
@@ -54,6 +55,15 @@ def exercise_active_chat_scroll(device, navigate, capture, tap, swipe, not_now):
     newest = tuple(reversed(ids[1:6]))
     wait_for(lambda v: v[0] == 102 and v[3] == 0 and v[4] == newest[:3])
     first = capture("01-active-chats-top")
+    # Two real row renderers for one configured yellow project; the intervening project is unconfigured.
+    def brightest_icon(frame, cy):
+        tile = frame.crop((101, cy - 18, 138, cy + 18)).convert("RGB")
+        return max(tile.getdata(), key=sum)
+    yellow, grey, same_yellow = [brightest_icon(first, cy) for cy in (194, 254, 314)]
+    if yellow != same_yellow or not (yellow[0] > 225 and yellow[1] > 170 and yellow[2] < 140):
+        raise AssertionError(f"Configured project yellow did not match on both chats: {yellow}, {same_yellow}")
+    if max(grey) - min(grey) > 35 or max(grey) < 100:
+        raise AssertionError(f"Unconfigured project icon did not render neutral grey: {grey}")
     # Flat list rows have no horizontal divider across their label area.
     for y in range(166, 346):
         if all(first.getpixel((x, y)) != (0, 0, 0) for x in range(138, 365)):

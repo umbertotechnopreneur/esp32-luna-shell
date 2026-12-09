@@ -1,6 +1,7 @@
 #include "CODY_host_live_chats.hpp"
 #include "CODY_state_store.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
+#include "LUNASHELL_codex_state_status.hpp"
 #include "LUNASHELL_snapshot_internal.hpp"
 #include "esp_timer.h"
 
@@ -22,6 +23,8 @@ using namespace LUNASHELL;
 std::mutex s_store_mutex;
 StateStore s_store;
 bool s_published = false;
+struct ChatColor { uint64_t chat = 0; uint8_t color = 0; };
+std::array<ChatColor, 5> s_colors{};
 using ReplySink = int (*)(const char *, const char *);
 std::atomic<ReplySink> s_reply_sink{nullptr};
 using DismissSink = int (*)(const char *);
@@ -41,7 +44,14 @@ esp_err_t query(const Domain::StateQuery &request, Domain::StateQueryResult &res
     handled = s_published;
     if (!handled) return ESP_ERR_NOT_FOUND;
     const auto error = s_store.query(request, esp_timer_get_time(), true, result);
-    return error == Protocol::RejectCode::None ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (error != Protocol::RejectCode::None) return ESP_ERR_INVALID_STATE;
+    if (auto *page = std::get_if<Domain::StateChatPage>(&result.page)) {
+        for (unsigned i = 0; i < page->count; ++i) {
+            for (const auto &entry : s_colors)
+                if (entry.chat == page->rows[i].id.value) page->rows[i].project_color = entry.color;
+        }
+    }
+    return ESP_OK;
 }
 
 esp_err_t reply(const char *request, const char *choice)
@@ -94,9 +104,56 @@ LIVE_EXPORT int cody_host_import_chat_snapshot(const uint8_t *input, size_t size
         identity.document_bytes = size;
         error = s_store.commit(identity, now, esp_timer_get_time());
     }
-    if (error == Protocol::RejectCode::None) s_published = true;
-    else s_store.cancel();
+    if (error == Protocol::RejectCode::None) {
+        s_colors.fill({});
+        s_published = true;
+    } else s_store.cancel();
     return static_cast<int>(error);
+}
+
+// chat: Stable native registry ID from the imported SIMULATED source.
+// color: Known Codex project palette ID from that same projection.
+// Returns the original unsupported, invalid input or capacity error.
+LIVE_EXPORT int cody_host_set_chat_project_color(uint64_t chat, uint8_t color)
+{
+    if (!chat || !color || color > 12) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_store_mutex);
+    if (!s_published) return ESP_ERR_INVALID_STATE;
+    for (auto &entry : s_colors) {
+        if (!entry.chat || entry.chat == chat) {
+            entry = {chat, color};
+            return ESP_OK;
+        }
+    }
+    return ESP_ERR_NO_MEM;
+}
+
+// project: Originating project from the received question.
+// chat_title: Originating chat title from that question.
+uint8_t LUNASHELL::readCodexProjectColor(const char *project, const char *chat_title)
+{
+    if (!project || !chat_title || !*project || !*chat_title) return 0;
+    std::lock_guard<std::mutex> lock(s_store_mutex);
+    if (!s_published) return 0;
+    StateQuery request{};
+    request.kind = StateQueryKind::ActiveChats;
+    StateQueryResult result{};
+    uint8_t color = 0;
+    bool matched = false;
+    do {
+        if (s_store.query(request, esp_timer_get_time(), true, result) != Protocol::RejectCode::None) return 0;
+        const auto *page = std::get_if<StateChatPage>(&result.page);
+        if (!page) return 0;
+        for (unsigned i = 0; i < page->count; ++i) {
+            const auto &chat = page->rows[i];
+            if (std::strcmp(project, chat.project.data()) || std::strcmp(chat_title, chat.title.value.data())) continue;
+            if (matched) return 0;
+            matched = true;
+            for (const auto &entry : s_colors) if (entry.chat == chat.id.value) color = entry.color;
+        }
+        request.cursor = result.next;
+    } while (request.cursor.after);
+    return color;
 }
 
 // callback: Active in-process SIMULATED endpoint, or null to detach after stopping native input.

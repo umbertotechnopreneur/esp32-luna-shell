@@ -28,6 +28,7 @@
     CONFIG_LUNASHELL_BUILD_ENABLE_WIFI && CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX
 
 #include "LUNASHELL_codex_state_wire.hpp"
+#include "LUNASHELL_codex_compact_chats.hpp"
 #include "LUNASHELL_codex_state_saved.hpp"
 #include "LUNASHELL_codex_recovery_saved.hpp"
 #include "LUNASHELL_settings.hpp"
@@ -879,6 +880,7 @@ esp_err_t eraseLinkRecord(const char *key)
 // Exception: Returns the original snapshot publication failure; historical rows never become current.
 esp_err_t invalidateInboxLocked(bool clear)
 {
+    LUNASHELL::compact_chats::invalidate();
     if (clear) {
         s_inbox_observation = {};
         s_inbox_candidate = {};
@@ -4570,6 +4572,87 @@ esp_err_t sendTerminalEventAckLocked(const char *request_id, LUNASHELL::CodexEve
     return error;
 }
 
+// request: One scoped compact page requested by the display.
+// Exception: Called with s_mutex held by the network worker; no request is acknowledged on send.
+esp_err_t sendChatPageRequestLocked(const LUNASHELL::compact_chats::Request &request)
+{
+    const char *view = request.view == LUNASHELL::compact_chats::View::Chats ? "chats" : "events";
+    const auto seq = static_cast<unsigned long long>(request.seq);
+    const auto chat = static_cast<unsigned long long>(request.chat);
+    const auto anchor = static_cast<unsigned long long>(request.anchor);
+    const auto offset = static_cast<unsigned>(request.offset);
+    const char *device = s_link_snapshot.device_id;
+    const char *pc = s_link_snapshot.paired_pc_id;
+    auto &input = s_event_proof_input;
+    const int n = std::snprintf(input, sizeof(input), "chat-cap-v1|%s|%s|%s|%016llx|%s|%016llx|%u|%016llx",
+        device, pc, s_ready_nonce, seq, view, chat, offset, anchor);
+    uint8_t digest[32]{};
+    char hex[65]{};
+    esp_err_t error = n > 0 && static_cast<size_t>(n) < sizeof(input) ?
+        hmacSha256(s_persisted_link.link_key, sizeof(s_persisted_link.link_key), input, digest) : ESP_ERR_INVALID_SIZE;
+    if (error == ESP_OK) error = encodeHex(digest, sizeof(digest), hex, sizeof(hex));
+    if (error == ESP_OK) {
+        auto &packet = s_event_ack_packet;
+        const auto bytes = std::snprintf(packet, sizeof(packet),
+            "CCP1|CHATCAP|device=%s|pc=%s|nonce=%s|seq=%016llx|view=%s|chat=%016llx|offset=%u|anchor=%016llx|proof=%s",
+            device, pc, s_ready_nonce, seq, view, chat, offset, anchor, hex);
+        in_addr address{};
+        if (bytes <= 0 || static_cast<size_t>(bytes) >= sizeof(packet)) error = ESP_ERR_INVALID_SIZE;
+        else if (inet_pton(AF_INET, s_link_snapshot.peer_ip_address, &address) != 1) error = ESP_ERR_INVALID_STATE;
+        else error = sendDatagram(packet, address, kPluginPort, "CCP CHATCAP");
+        wipe(packet, sizeof(packet));
+    }
+    wipe(input, sizeof(input));
+    wipe(digest, sizeof(digest));
+    wipe(hex, sizeof(hex));
+    return error;
+}
+
+// text: Exactly sixteen canonical lowercase hexadecimal digits from the wire.
+// value: Decoded identifier; zero fields are constrained by the authenticated pending request.
+bool chatToken(const char *text, uint64_t &value)
+{
+    if (std::strlen(text) != 16) return false;
+    value = 0;
+    for (size_t i = 0; i < 16; ++i) {
+        const char c = text[i];
+        unsigned digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else return false;
+        value = (value << 4) | digit;
+    }
+    return true;
+}
+
+// payload: One compact, authenticated PC page. source: Endpoint of the established association.
+// Exception: Rejects unsolicited, expired or malformed packets without changing the visible page.
+esp_err_t acceptChatPage(const char *payload, const sockaddr_in &source)
+{
+    static constexpr const char *names[] = {"device","pc","nonce","seq","view","chat","offset","anchor","data","proof"};
+    char *values[10]{};
+    if (!parseEventFields(payload, "CCP1|CHATPAGE|", names, 10, values)) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> guard(s_mutex);
+    auto error = admitEventEnvelopeLocked(source, values[0], values[1], values[2], InboundCommand::Maintenance);
+    if (error != ESP_OK) return error;
+    const int64_t now = esp_timer_get_time();
+    if (!LUNASHELL::codex_presence::ready_current(s_link_snapshot, now)) return ESP_ERR_TIMEOUT;
+    const int n = std::snprintf(s_event_proof_input, sizeof(s_event_proof_input),
+        "chat-page-v1|%s|%s|%s|%s|%s|%s|%s|%s|%s", values[0], values[1], values[2], values[3],
+        values[4], values[5], values[6], values[7], values[8]);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(s_event_proof_input)) return ESP_ERR_INVALID_SIZE;
+    error = verifyEventProofLocked(values[9]);
+    if (error != ESP_OK) return error;
+    LUNASHELL::compact_chats::Request requested{};
+    if (std::strcmp(values[4], "events") == 0) requested.view = LUNASHELL::compact_chats::View::Events;
+    else if (std::strcmp(values[4], "chats") != 0) return ESP_ERR_INVALID_ARG;
+    if (std::strcmp(values[6], "1") == 0) requested.offset = 1;
+    else if (std::strcmp(values[6], "0") != 0) return ESP_ERR_INVALID_ARG;
+    if (!chatToken(values[3], requested.seq) || !chatToken(values[5], requested.chat) ||
+        !chatToken(values[7], requested.anchor)) return ESP_ERR_INVALID_ARG;
+    return LUNASHELL::compact_chats::receive(requested, values[8], now);
+}
+
 // payload: Complete bounded INBOX envelope, never logged with chat text.
 // source: Observed UDP endpoint matched against the current authenticated READY.
 // Exception: Returns envelope, authentication, schema or publication errors.
@@ -5198,6 +5281,11 @@ void handleDatagram(const char *payload, const sockaddr_in &source)
             }
             return;
         }
+        if (std::strncmp(payload, "CCP1|CHATPAGE|", 14) == 0) {
+            const auto error = acceptChatPage(payload, source);
+            if (error != ESP_OK) reportDatagramRejection("CHATPAGE", error);
+            return;
+        }
         if (std::strncmp(payload, "CCP1|INBOX|", 11) == 0) {
             const auto error = acceptInbox(payload, source);
             if (error != ESP_OK) reportDatagramRejection("INBOX", error);
@@ -5343,6 +5431,7 @@ void receiveDatagrams()
         const bool extended_activity = std::strncmp(payload, "CCP1|ACTIVITY|", 14) == 0 &&
             received <= static_cast<int>(kMaximumActivityDatagramBytes);
         const bool extended_technical = (std::strncmp(payload, "CCP1|TECH|", 10) == 0 ||
+            std::strncmp(payload, "CCP1|CHATPAGE|", 14) == 0 ||
             std::strncmp(payload, "CCP1|INBOX|", 11) == 0) &&
             received <= static_cast<int>(kMaximumActivityDatagramBytes);
         const bool extended_account = (std::strncmp(payload, kAccountPrefix, sizeof(kAccountPrefix) - 1) == 0 &&
@@ -5703,6 +5792,20 @@ void maintainCounterCapabilities()
     }
 }
 
+// No parameters. Drive requests only while a visible, authenticated compact view has an outstanding read.
+void maintainChatPages()
+{
+    std::lock_guard<std::mutex> guard(s_mutex);
+    const auto now = esp_timer_get_time();
+    if (!s_link_present || s_candidate_present || s_pending != Command::None || !s_ready_nonce[0] ||
+        !LUNASHELL::codex_presence::ready_current(s_link_snapshot, now)) return;
+    LUNASHELL::compact_chats::Request request{};
+    if (LUNASHELL::compact_chats::next_request(now, request)) {
+        const auto result = sendChatPageRequestLocked(request);
+        if (result != ESP_OK) ESP_LOGW(kTag, "Compact chat page request failed (%s)", esp_err_to_name(result));
+    }
+}
+
 // context: Unused singleton-task context; static state is protected by s_mutex.
 void codexLinkWorker(void *context)
 {
@@ -5732,6 +5835,7 @@ void codexLinkWorker(void *context)
         }
 #endif
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
+        maintainChatPages();
         maintainPcAlertCapability();
         maintainDebugScreen();
         maintainAnimation();
@@ -5786,6 +5890,12 @@ esp_err_t LUNASHELL::readCodexDomain(const CODY::Domain::StateQuery &query,
     std::unique_lock<std::mutex> guard(s_mutex, std::try_to_lock);
     if (!guard.owns_lock()) return ESP_ERR_TIMEOUT;
     const auto now = esp_timer_get_time();
+    if (query.kind == CODY::Domain::StateQueryKind::ActiveChats || query.kind == CODY::Domain::StateQueryKind::ChatActivity ||
+        (query.kind == CODY::Domain::StateQueryKind::Chat && query.compact_chat_metadata)) {
+        if (!s_link_present || s_candidate_present || s_pending != Command::None ||
+            !codex_presence::ready_current(s_link_snapshot, now)) return ESP_ERR_INVALID_STATE;
+        return compact_chats::query(query, result, now);
+    }
     return codex_state::copy_query(query, result, now > 0 ? static_cast<uint64_t>(now) : 0,
         now > 0 && stateLinkEligibleLocked());
 }
@@ -5801,6 +5911,16 @@ esp_err_t LUNASHELL::readCodexAssistantStatus(CODY::Domain::AssistantStatus &sta
         now > 0 && stateLinkEligibleLocked());
 }
 
+// project, title: Full display origin of a semantic question, looked up in the last signed directory only.
+uint8_t LUNASHELL::readCodexProjectColor(const char *project, const char *title)
+{
+    std::unique_lock<std::mutex> guard(s_mutex, std::try_to_lock);
+    const auto now = esp_timer_get_time();
+    if (!guard.owns_lock() || !s_link_present || s_candidate_present || s_pending != Command::None ||
+        !codex_presence::ready_current(s_link_snapshot, now)) return 0;
+    return compact_chats::project_color(project, title);
+}
+
 // chat: Exact current authenticated chat, or explicit zero to clear the pairing's bookmark.
 esp_err_t LUNASHELL::saveCodexSelection(const CODY::Domain::ChatId &chat)
 {
@@ -5812,7 +5932,8 @@ esp_err_t LUNASHELL::saveCodexSelection(const CODY::Domain::ChatId &chat)
     if (now <= 0) return ESP_ERR_INVALID_STATE;
     if (chat != CODY::Domain::ChatId{}) {
         if (!stateLinkEligibleLocked()) return ESP_ERR_INVALID_STATE;
-        const auto validation = codex_state::validate_bookmark(chat, static_cast<uint64_t>(now));
+        if (!codex_presence::ready_current(s_link_snapshot, now)) return ESP_ERR_INVALID_STATE;
+        const auto validation = compact_chats::validate_selection(chat, now);
         if (validation != ESP_OK) return validation;
     }
     const auto error = codex_recovery::queue_selection(chat, static_cast<uint64_t>(now));
@@ -6479,6 +6600,9 @@ esp_err_t LUNASHELL::readCodexDomain(const CODY::Domain::StateQuery &query,
     (void)result;
     return ESP_ERR_NOT_SUPPORTED;
 }
+
+// project, title: Unused in a profile without a connected Codex owner.
+uint8_t LUNASHELL::readCodexProjectColor(const char *, const char *) { return 0; }
 
 // chat: Unused selection in a profile without the Cody domain.
 esp_err_t LUNASHELL::saveCodexSelection(const CODY::Domain::ChatId &chat)

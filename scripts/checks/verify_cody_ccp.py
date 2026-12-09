@@ -1930,6 +1930,25 @@ class HookRoutingTests(unittest.TestCase):
         with patch.object(activity.time, "monotonic_ns", return_value=self.event_ns + 1):
             return self.service.observe_hook(event)
 
+    # self: Real prompt handling with a native title lookup for each chat before any heartbeat.
+    # Raises AssertionError if the focused chat supplies the title of another live directory row.
+    def test_two_prompt_titles_are_bound_before_heartbeat(self):
+        from ccp_state_registry import key_for
+
+        titles = {"chat-a": "First chat", "chat-b": "Second chat"}
+        def title_for(session, cwd):
+            return native_title.ChatTitleObservation(titles[session], native_title.TitleState.CURRENT,
+                                                    self.event_ns / 1e9)
+
+        owner = self.service.activity
+        with patch.object(owner._titles, "poll", side_effect=title_for) as sampled:
+            self.observe("UserPromptSubmit", "chat-a", "turn-a")
+            self.observe("UserPromptSubmit", "chat-b", "turn-b")
+        self.assertEqual([call.args[0] for call in sampled.call_args_list], ["chat-a", "chat-b"])
+        page = ccp.state_tools.read_state(owner.state_registry, "a" * 32, {"view": "chats", "limit": 8})
+        actual = {row["id"]: row["title"]["value"] for row in page["rows"]}
+        self.assertEqual(actual, {key_for("chat", (identity,))[1]: name for identity, name in titles.items()})
+
     # self: Native display text with paired Markdown, literal punctuation and bounded long words.
     # Raises AssertionError if the preview invents content, removes literal markers or ends mid-word unnecessarily.
     def test_reply_excerpt_preserves_words_and_only_unwraps_paired_markdown(self):
@@ -2817,12 +2836,17 @@ class CompactChatPageTests(unittest.TestCase):
 
     # view, chat, offset, anchor: The exact compact page and its cursor.
     # colors: Optional genuine project-color metadata, isolated by session ID.
-    def page(self, view="chats", chat=None, offset=0, anchor=None, colors=None):
+    # expected_work: Current legacy hook intake which the registry may have failed to admit.
+    def page(self, view="chats", chat=None, offset=0, anchor=None, colors=None, expected_work=False):
+        encoded = self.registry.compact_chat_page(self.pc, self.recipient, view,
+            chat or self.zero, offset, anchor or self.zero, colors or {}, expected_work)
+        return self._decode_page(view, encoded)
+
+    # view, encoded: Native compact query kind and its complete, authenticated binary page data.
+    def _decode_page(self, view, encoded):
         import base64
         import struct
 
-        encoded = self.registry.compact_chat_page(self.pc, self.recipient, view,
-            chat or self.zero, offset, anchor or self.zero, colors or {})
         data = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
         version, status, first, total, count, source = struct.unpack_from("!BBHHBQ", data)
         self.assertEqual(version, 1)
@@ -2858,20 +2882,20 @@ class CompactChatPageTests(unittest.TestCase):
         self.observe("idle", "SessionStart")
         self.registry.observe_title("a", "A" * 120, self.clock / 1e9)
         owner = Mock()
-        owner.state_questions.side_effect = lambda device, association: (
-            [Mock(question_state="open", ticket_state="pending", chat_id="a", observed_ns=self.clock)]
-            if (device, association) == self.recipient else [])
+        owner.pending_chat_observations.side_effect = lambda device, association: (
+            {"a": self.clock} if (device, association) == self.recipient else {})
         self.registry.attach_questions(owner)
         status, first, count, rows = self.page(colors={"a": 8})
         self.assertEqual((status, first, count), (0, 0, 5))
         self.assertEqual([row[0] for row in rows], [self.identity(n) for n in "afedc"])
         self.assertEqual(rows[0][1:], (1, 8, "Cody", "A" * 93 + "..."))
-        owner.state_questions.assert_called_once_with(*self.recipient)
+        owner.pending_chat_observations.assert_called_once_with(*self.recipient)
         with patch("ccp_state_registry.time.monotonic_ns", return_value=self.clock + 121_000_000_000):
             self.assertEqual([r[0] for r in self.page()[3]], [self.identity("a")])
-            owner.state_questions.side_effect = None
-            owner.state_questions.return_value = []
+            owner.pending_chat_observations.side_effect = None
+            owner.pending_chat_observations.return_value = {}
             self.assertEqual(self.page(), (0, 0, 0, []))
+            self.assertEqual(self.page(expected_work=True), (2, 0, 0, []))
 
     # self: Genuine grouped calls to two chats and a changed list while paging through one.
     def test_stable_feed_anchor_and_exclusive_next(self):
@@ -2893,6 +2917,115 @@ class CompactChatPageTests(unittest.TestCase):
         self.assertEqual(resumed[3][0], first[3][-1])
         self.assertEqual(self.page("events", chosen, 0, "f" * 16), (1, 0, 0, []))
         self.assertEqual(self.page("events", self.identity("missing")), (1, 0, 0, []))
+
+    # self: The real 64-slot hook cache receives stopped sessions, a pending question and an unfinished tool.
+    def test_completed_sessions_make_room_without_losing_pending_work(self):
+        from ccp_state_registry import SOURCE_LIMITS
+
+        ledger = interactions.InteractionStore()
+        owner = activity.ActivityStore(state_registry=self.registry)
+        self.registry.attach_questions(ledger)
+        device, association = self.recipient
+
+        def observe(session, name="UserPromptSubmit", **fields):
+            self.clock += 1
+            owner.observe(dict(session_id=session, turn_id="turn", hook_event_name=name,
+                               cwd="D:/Cody", emitted_ns=self.clock, **fields))
+
+        question = interactions.EventPayload(interactions.EventKind.QUESTION, "Cody",
+            "Choose view", "Which view?", (
+                interactions.Choice("events", "Events", "Show events.", interactions.Tone.POSITIVE),
+                interactions.Choice("list", "Chat list", "Show the list.", interactions.Tone.NEUTRAL)))
+        with patch.dict(SOURCE_LIMITS, chats=68):
+            observe("question-owner")
+            ticket = ledger.enqueue(device, question, "LAN", association_id=association)
+            ledger.associate_question(ticket["request_id"], "question-owner", "turn")
+            observe("question-owner", "Stop")
+            observe("tool-owner")
+            observe("tool-owner", "PreToolUse", tool_use_id="unfinished", tool_name="Read")
+            observe("tool-owner", "Stop")
+
+            for index in range(62):
+                session = f"finished-{index:02d}"
+                observe(session)
+                observe(session, "Stop")
+            self.assertEqual(len(owner.list_sessions()), 64)
+
+            observe("new-one")
+            observe("new-two")
+            sessions = owner.list_sessions()
+            retained = {session["session_id"] for session in sessions}
+            self.assertEqual(len(retained), 64)
+            self.assertTrue({"question-owner", "tool-owner", "new-one", "new-two"} <= retained)
+            self.assertFalse({"finished-00", "finished-01"} & retained)
+            self.assertEqual({session["session_id"] for session in sessions if session["followed"]}, {"new-two"})
+            status, _, total, rows = self._decode_page("chats", owner.compact_chat_page(
+                self.pc, self.recipient, "chats", self.zero, 0, self.zero))
+            self.assertEqual((status, total), (0, 3))
+            self.assertEqual([row[:2] for row in rows],
+                             [(self.identity("question-owner"), 1), (self.identity("new-two"), 0),
+                              (self.identity("new-one"), 0)])
+
+    # self: Two observed chats share one diagnostic slot. A paired recipient asks for the second chat.
+    def test_live_chat_and_anchored_events_survive_full_diagnostic_registry(self):
+        from ccp_codex_hooks import decode_hook
+        from ccp_state_registry import SOURCE_LIMITS, StateRegistry
+
+        limited = StateRegistry()
+        owner = activity.ActivityStore(state_registry=limited)
+        ledger = interactions.InteractionStore()
+        limited.attach_questions(ledger)
+        device, association = self.recipient
+        history = []
+
+        def observe(session, event="UserPromptSubmit", **fields):
+            self.clock += 1
+            payload = dict(session_id=session, turn_id="turn", hook_event_name=event,
+                           cwd="D:/Cody", emitted_ns=self.clock, **fields)
+            owner.observe(payload)
+            history.append(payload)
+
+        def live(view="chats", chat=None, anchor=None):
+            data = owner.compact_chat_page(self.pc, self.recipient, view, chat or self.zero,
+                                           0, anchor or self.zero)
+            return self._decode_page(view, data)
+
+        alpha, beta = [self.identity(name) for name in ("first", "second")]
+        with patch.dict(SOURCE_LIMITS, chats=1):
+            observe("first")
+            observe("second")
+            for tool, identity in (("Read", "r1"), ("Read", "r2"), ("Write", "w1")):
+                observe("second", "PreToolUse", tool_name=tool, tool_use_id=identity)
+                observe("second", "PostToolUse", tool_name=tool, tool_use_id=identity)
+            observe("first", "PreToolUse", tool_name="Bash", tool_use_id="a1")
+
+            observed_chats = ccp.state_tools.read_state(limited, self.pc, {"view": "chats", "limit": 8})
+            self.assertEqual([row["id"] for row in observed_chats["rows"]], [alpha])
+            self.assertEqual([row[0:2] for row in live()[3]], [(alpha, 0), (beta, 0)])
+
+            entries = live("events", beta)
+            self.assertEqual(entries[:3], (0, 0, 2))
+            repeated = entries[3][1]
+            self.assertEqual([row[2:4] for row in entries[3]], [(2, 1), (2, 2)])
+            self.assertEqual(live("events", beta, repeated[0])[3], [repeated])
+            self.assertNotIn(live("events", alpha)[3][0][0], [row[0] for row in entries[3]])
+
+            question = interactions.EventPayload(interactions.EventKind.QUESTION, "Cody",
+                "Choose view", "Which view?", (
+                    interactions.Choice("events", "Events", "Show events.", interactions.Tone.POSITIVE),
+                    interactions.Choice("list", "Chat list", "Show the list.", interactions.Tone.NEUTRAL)))
+            pending = ledger.enqueue(device, question, "LAN", association_id=association)
+            ledger.associate_question(pending["request_id"], "second", "turn")
+            self.assertEqual([row[0:2] for row in live()[3]], [(beta, 1), (alpha, 0)])
+            self.assertEqual(ledger.answer(device, pending["request_id"], "events", association), "received")
+            observe("second", "Stop")
+            self.assertEqual([row[0] for row in live()[3]], [alpha])
+
+        # The fully admitted reference graph is reconstructed only from the same accepted hook boundaries.
+        for payload in history:
+            self.registry.observe(decode_hook(payload, payload["emitted_ns"]))
+        self.assertEqual(self.page("events", beta), entries)
+        self.assertEqual(self.page("events", beta, anchor=repeated[0])[3], [repeated])
 
     # self: Confirmed heartbeat and its independently bound, read-only CHATCAP request.
     def test_wire_rejects_forged_cursor_endpoint_and_signed_invalid_offset(self):
@@ -2920,6 +3053,34 @@ class CompactChatPageTests(unittest.TestCase):
         fields.update(view="events", chat="a" * 16, offset="2", anchor="4" * 16)
         with self.assertRaises(ValueError):
             wire._accept_chat_page(dict(fields, proof=ccp.make_proof(key, "chat-cap-v1", *fields.values())), source)
+
+
+class CompactChatReceiverTests(unittest.TestCase):
+    # self: A native build of the firmware receiver consumes wire frames from the real PC encoder.
+    def test_live_directory_and_anchored_chat_feed(self):
+        import struct
+        from ccp_compact_chat import EVENT_ROW, pack_page
+
+        source = "123456789abcdef0"
+        directory_rows = []
+        for identity in range(1, 6):
+            title = f"Chat {identity}".encode("ascii")
+            directory_rows.append(struct.pack("!QBB", identity, identity == 1, 4)
+                                  + b"\x04Cody" + bytes([len(title)]) + title)
+        events = [EVENT_ROW.pack(identity, 0, 2, 2) + b"\x04Read" for identity in range(91, 95)]
+        directory = pack_page(source, 0, total=5, rows=directory_rows)
+        first = pack_page(source, 0, total=4, rows=events[:3])
+        last = pack_page(source, 0, first=3, total=4, rows=events[3:])
+        output = ROOT / "artifacts/checks/cody-ccp/compact-chat-receiver"
+        output.mkdir(parents=True, exist_ok=True)
+        net = "cody-device/components/LUNASHELL_platform/src/network"
+        executable = output / "compact-chat-receiver.exe"
+        includes = (net, "cody-device/components/CODY_domain/include", "cody-device/simulator/native/platform",
+                    "cody-device/simulator/native/audio_platform")
+        inputs = [f"{net}/LUNASHELL_codex_compact_chats.cpp", "scripts/tests/cody_native/compact_chat_receiver.cpp"]
+        command = compile_command(prepare_host_compiler(), includes, inputs, executable, cxx_standard=20)
+        run_stage(command, output, "compile")
+        run_stage([str(executable), directory, first, last], output, "contract")
 
 
 class ChatFlowTests(unittest.TestCase):
@@ -3100,6 +3261,23 @@ class NativeArchiveAdmissionTests(unittest.TestCase):
 
 
 class InteractionTests(unittest.TestCase):
+    # self: Independent paired recipients, a queued question and its exact native chat association.
+    # Raises AssertionError if expired, answered, unassociated or foreign tickets appear in the directory.
+    def test_compact_question_directory_is_scoped_and_only_until_user_answers(self):
+        association = "e" * 64
+        ticket = self.store.enqueue(self.device, self.payload, "LAN", association_id=association)
+        self.assertEqual(self.store.pending_chat_observations(self.device, association), {})
+        self.store.associate_question(ticket["request_id"], "visible-chat", "active-turn")
+        self.assertEqual(set(self.store.pending_chat_observations(self.device, association)), {"visible-chat"})
+        self.assertEqual(self.store.pending_chat_observations(self.device, "d" * 64), {})
+        self.assertEqual(self.store.pending_chat_observations("123456789abc", association), {})
+        self.store.answer(self.device, ticket["request_id"], "redis", association)
+        self.assertEqual(self.store.pending_chat_observations(self.device, association), {})
+        late = self.store.enqueue(self.device, self.payload, "LAN", association_id=association)
+        self.store.associate_question(late["request_id"], "late-chat", "turn")
+        self.now += 181
+        self.assertEqual(self.store.pending_chat_observations(self.device, association), {})
+
     # self: Three independently owned questions with one explicit authenticated navigation request.
     # Raises AssertionError if navigation changes capabilities, selects answers or extends parked deadlines.
     def test_question_queue_keeps_private_ownership_and_explicit_navigation(self) -> None:
@@ -4473,6 +4651,36 @@ class NativeUsageReaderTests(unittest.TestCase):
         self.assertEqual(stale_fields["modelage"], "400000")
         self.assertEqual(stale_fields["effort"], "high".encode().hex())
         catalog.projection.assert_not_called()
+
+
+class ProjectColorTests(unittest.TestCase):
+    # self: Temporary native project settings and two real-format session identities.
+    # Raises AssertionError for a cross-project color, stale mapping or guessed fallback.
+    def test_exact_membership_nested_roots_and_removed_appearance(self):
+        from ccp_project_color import NativeProjectColors, observed_colors
+
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            root = home / "Cody"
+            sub = root / "nested"
+            roots = {"cody": {"rootPaths": [str(root)]}, "nested": {"rootPaths": [str(sub)]}}
+            settings = {"local-projects": roots, "project-appearances": {
+                "cody": {"color": "yellow"}, "nested": {"color": "blue"}},
+                "thread-project-assignments": {"assigned": {"projectKind": "local", "projectId": "cody"}},
+                "projectless-thread-ids": ["none"]}
+            chats = {"alpha": str(root), "beta": str(root / "src"), "nested": str(sub),
+                     "assigned": str(sub), "other": str(home / "Cody-2"), "none": str(root)}
+            path = home / ".codex-global-state.json"
+            path.write_text(json.dumps(settings), encoding="utf-8")
+            reader = NativeProjectColors(home)
+            self.assertEqual(reader.read(chats), {"alpha": 8, "beta": 8, "nested": 2, "assigned": 8})
+            roots["ambiguous"] = {"rootPaths": [str(root)]}
+            self.assertEqual(observed_colors(settings, chats), {"nested": 2, "assigned": 8})
+            settings["project-appearances"].pop("cody")
+            self.assertEqual(observed_colors(settings, chats), {"nested": 2})
+            path.write_text("{broken", encoding="utf-8")
+            with patch("ccp_project_color.time.monotonic", return_value=time.monotonic() + 3):
+                self.assertEqual(reader.read(chats), {})
 
 
 class NativeChatTitleTests(unittest.TestCase):
