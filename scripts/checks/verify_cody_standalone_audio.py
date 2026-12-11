@@ -47,6 +47,14 @@ def wait_for(description, read, matches, timeout=5):
     raise AssertionError(description)
 
 
+def split_audio_page(image, *, speaker):
+    # Sample the tab fills away from their labels. The active tab is mint and the other is violet.
+    left = image.getpixel((103, 159))
+    right = image.getpixel((249, 159))
+    active, inactive = (left, right) if speaker else (right, left)
+    return active[1] >= 160 and active[1] > active[2] and inactive[2] >= 160 and inactive[2] > inactive[1]
+
+
 def main():
     directory = ROOT / "artifacts" / "simulator" / "standalone-audio" / uuid4().hex
     directory.mkdir(parents=True)
@@ -68,12 +76,15 @@ def main():
     settings({VOLUME: 100, GAIN: 30})
     scenario.device.boot()
     time.sleep(1.2)
+    tap(149, 150)  # Menu > Settings
+    time.sleep(0.7)
     tap(233, 330)  # Preferences > Audio
     time.sleep(0.7)
     tap(233, 270)  # Audio > Audio levels
 
     speaker = wait_for("Speaker page did not present the volume and keyboard-style keys",
-                       frame, lambda image: image.crop(READOUT).convert("L").getextrema()[1] > 150
+                       frame, lambda image: split_audio_page(image, speaker=True)
+                       and image.crop(READOUT).convert("L").getextrema()[1] > 150
                        and image.crop(KEYS).convert("L").getextrema()[1] > 200)
     speaker.save(directory / "speaker.png")
     initial_value = speaker.crop(READOUT).tobytes()
@@ -90,7 +101,8 @@ def main():
 
     tap(306, 159)
     microphone = wait_for("Microphone tab did not open a separate page",
-                          frame, lambda image: image.crop(READOUT).tobytes() != initial_value)
+                          frame, lambda image: split_audio_page(image, speaker=False)
+                          and image.crop(READOUT).tobytes() != initial_value)
     microphone.save(directory / "microphone.png")
     # The native simulator has no input codec. Its microphone controls must
     # remain inert while the stored physical-device default is unavailable.
@@ -100,7 +112,7 @@ def main():
         raise AssertionError("Unavailable microphone page changed an audio preference")
     tap(153, 159)
     wait_for("Speaker tab did not restore its confirmed readout", frame,
-             lambda image: image.crop(READOUT).tobytes() == initial_value)
+             lambda image: split_audio_page(image, speaker=True) and image.crop(READOUT).tobytes() == initial_value)
 
     preview = Image.new("RGB", (speaker.width + microphone.width, speaker.height))
     preview.paste(speaker, (0, 0))
