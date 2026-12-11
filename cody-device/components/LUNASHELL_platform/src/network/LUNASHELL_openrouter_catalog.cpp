@@ -28,7 +28,8 @@ static_assert(!kOpenRouterCodexModels.empty() && kOpenRouterCodexModels.size() <
     "Configured catalog must fit a nonempty index");
 static_assert(sizeof(OpenRouterModelQuote) <= 208, "Catalog entry exceeds its memory budget");
 
-SemaphoreHandle_t s_mutex;
+StaticSemaphore_t s_mutex_storage;
+bool s_worker_started;
 OpenRouterModelQuote s_buffers[2][kOpenRouterCodexModels.size()];
 OpenRouterModelQuote *s_live = s_buffers[0];
 OpenRouterModelQuote *s_stage = s_buffers[1];
@@ -36,6 +37,13 @@ OpenRouterCatalogStatus s_status;
 char *s_body;
 // Only the catalog worker accesses this cursor between refresh cycles.
 size_t s_first_model;
+
+// No parameters: initializes the process-lifetime publication mutex once.
+SemaphoreHandle_t catalog_mutex()
+{
+    static const auto mutex = xSemaphoreCreateMutexStatic(&s_mutex_storage);
+    return mutex;
+}
 
 // object, name, value: Read an explicitly present nonnegative JSON price.
 // Exception: Missing, invalid and non-finite strings remain unavailable.
@@ -219,31 +227,32 @@ esp_err_t fetch_model(OpenRouterModelQuote &quote, bool &transport_reported)
     return error;
 }
 
-// deferred: True when canonical Wi-Fi or clock prerequisites prevent acquisition.
+// available: Latest canonical prerequisite result from the worker's scheduling decision.
+// stage: Source of the prerequisite result, updated if connectivity is lost during refresh.
+// deferred: Receives whether prerequisites prevented completion of the refresh.
 // Exception: Publishes actual prerequisite/model errors and never fabricates prices.
-esp_err_t refresh(bool &deferred)
+esp_err_t refresh(esp_err_t available, OpenRouterCatalogStage stage, bool &deferred)
 {
     const int64_t attempted = esp_timer_get_time();
-    OpenRouterCatalogStage stage;
-    esp_err_t error = prerequisites(stage);
-    deferred = error != ESP_OK;
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    const auto mutex = catalog_mutex();
+    deferred = available != ESP_OK;
+    if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
     s_status.last_attempt_monotonic_us = attempted;
     if (deferred) {
-        s_status.last_error = error; s_status.http_status = 0; s_status.stage = stage;
-        xSemaphoreGive(s_mutex); return error;
+        s_status.last_error = available;
+        s_status.http_status = 0;
+        s_status.stage = stage;
+        xSemaphoreGive(mutex);
+        return available;
     }
     for (size_t i = 0; i < kOpenRouterCodexModels.size(); ++i) s_stage[i] = s_live[i];
-    xSemaphoreGive(s_mutex);
+    xSemaphoreGive(mutex);
 
     esp_err_t aggregate = ESP_OK;
     OpenRouterCatalogStage failed_stage = OpenRouterCatalogStage::Response;
     bool changed = false;
     bool transport_reported = false;
     for (size_t offset = 0; offset < kOpenRouterCodexModels.size(); ++offset) {
-        OpenRouterCatalogStage prerequisite_stage;
-        const auto ready = prerequisites(prerequisite_stage);
-        if (ready != ESP_OK) { deferred = true; aggregate = ready; stage = prerequisite_stage; break; }
         const size_t i = (s_first_model + offset) % kOpenRouterCodexModels.size();
         auto &quote = s_stage[i];
         const int64_t now = esp_timer_get_time();
@@ -251,6 +260,14 @@ esp_err_t refresh(bool &deferred)
             quote.last_attempt_monotonic_us : quote.fetched_monotonic_us;
         if ((quote.last_error == ESP_OK || quote.last_error == ESP_ERR_NOT_FOUND) && successful_at > 0 &&
             now >= successful_at && now - successful_at < kRefreshUs) continue;
+        if (changed) {
+            const auto ready = prerequisites(stage);
+            if (ready != ESP_OK) {
+                deferred = true;
+                aggregate = ready;
+                break;
+            }
+        }
         const auto result = fetch_model(quote, transport_reported);
         changed = true;
         if (result != ESP_OK && result != ESP_ERR_NOT_FOUND && aggregate == ESP_OK) {
@@ -265,7 +282,7 @@ esp_err_t refresh(bool &deferred)
             break;
         }
     }
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
     if (changed) {
         auto *old = s_live; s_live = s_stage; s_stage = old;
         if (++s_status.generation == 0) ++s_status.generation;
@@ -286,7 +303,7 @@ esp_err_t refresh(bool &deferred)
     s_status.last_error = aggregate;
     s_status.stage = deferred ? stage : aggregate == ESP_OK ? OpenRouterCatalogStage::Ready : failed_stage;
     s_status.http_status = 0; // Individual HTTP results belong to their model.
-    xSemaphoreGive(s_mutex);
+    xSemaphoreGive(mutex);
     return aggregate;
 }
 
@@ -301,7 +318,7 @@ void worker(void *arg)
         const esp_err_t available = prerequisites(stage);
         if (available != ESP_OK || esp_timer_get_time() >= next_attempt_us) {
             bool deferred = false;
-            const esp_err_t error = refresh(deferred);
+            const esp_err_t error = refresh(available, stage, deferred);
             if (error != ESP_OK && !deferred) ESP_LOGW(kTag, "catalog refresh failed: %s", esp_err_to_name(error));
             next_attempt_us = deferred ? 0 : esp_timer_get_time() + (error == ESP_OK ? kRefreshUs : kRetryUs);
         }
@@ -312,33 +329,46 @@ void worker(void *arg)
 
 namespace LUNASHELL {
 // No parameters: publish configured identities and start the optional bounded worker.
-// Exception: Returns allocation/task errors while preserving the unavailable model list.
+// Exception: Returns lock/allocation/task errors while preserving the unavailable model list for retry.
 esp_err_t start_openrouter_catalog()
 {
-    if (s_mutex) return ESP_ERR_INVALID_STATE;
-    s_mutex = xSemaphoreCreateMutex();
-    if (!s_mutex) return ESP_ERR_NO_MEM;
-    for (size_t i = 0; i < kOpenRouterCodexModels.size(); ++i)
-        std::snprintf(s_live[i].id, sizeof(s_live[i].id), "%s", kOpenRouterCodexModels[i]);
-    s_status.valid = true;
-    s_status.count = static_cast<uint16_t>(kOpenRouterCodexModels.size());
-    s_status.generation = 1;
-    s_body = static_cast<char *>(heap_caps_malloc(kBodyLimit + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!s_body || xTaskCreate(worker, "openrouter", 6144, nullptr, 3, nullptr) != pdPASS) {
-        heap_caps_free(s_body); s_body = nullptr;
-        s_status.last_error = ESP_ERR_NO_MEM;
-        return ESP_ERR_NO_MEM;
+    const auto mutex = catalog_mutex();
+    if (!mutex) return ESP_ERR_NO_MEM;
+    if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (s_worker_started) {
+        xSemaphoreGive(mutex);
+        return ESP_ERR_INVALID_STATE;
     }
-    return ESP_OK;
+    if (!s_status.valid) {
+        for (size_t i = 0; i < kOpenRouterCodexModels.size(); ++i)
+            std::snprintf(s_live[i].id, sizeof(s_live[i].id), "%s", kOpenRouterCodexModels[i]);
+        s_status.valid = true;
+        s_status.count = static_cast<uint16_t>(kOpenRouterCodexModels.size());
+        s_status.generation = 1;
+    }
+    s_body = static_cast<char *>(heap_caps_malloc(kBodyLimit + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    s_worker_started = s_body && xTaskCreate(worker, "openrouter", 6144, nullptr, 3, nullptr) == pdPASS;
+    if (!s_worker_started) {
+        heap_caps_free(s_body);
+        s_body = nullptr;
+    }
+    const auto error = s_worker_started ? ESP_OK : ESP_ERR_NO_MEM;
+    s_status.last_error = s_worker_started ? ESP_ERR_NOT_FINISHED : error;
+    xSemaphoreGive(mutex);
+    return error;
 }
 
 // status: Caller-owned bounded catalog metadata.
 // Exception: Returns owner initialization or lock failure.
 esp_err_t DeviceSnapshotService::readOpenRouterCatalogStatus(OpenRouterCatalogStatus &status) const
 {
-    if (!s_mutex) return ESP_ERR_INVALID_STATE;
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
-    status = s_status; xSemaphoreGive(s_mutex); return ESP_OK;
+    const auto mutex = catalog_mutex();
+    if (!mutex) return ESP_ERR_NO_MEM;
+    if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    const bool valid = s_status.valid;
+    if (valid) status = s_status;
+    xSemaphoreGive(mutex);
+    return valid ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 // generation, offset: Stable catalog version and first configured identity.
@@ -348,15 +378,17 @@ esp_err_t DeviceSnapshotService::readOpenRouterCatalogPage(uint32_t generation, 
     OpenRouterModelQuote *output, size_t capacity, size_t &written) const
 {
     written = 0;
-    if (!s_mutex) return ESP_ERR_INVALID_STATE;
     if ((!output && capacity) || capacity > kOpenRouterCatalogPageMax) return ESP_ERR_INVALID_ARG;
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    const auto mutex = catalog_mutex();
+    if (!mutex) return ESP_ERR_NO_MEM;
+    if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
     esp_err_t error = ESP_OK;
     if (!s_status.valid || (generation && generation != s_status.generation)) error = ESP_ERR_INVALID_STATE;
     else if (offset > s_status.count) error = ESP_ERR_INVALID_ARG;
     else while (written < capacity && offset + written < s_status.count) {
         output[written] = s_live[offset + written]; ++written;
     }
-    xSemaphoreGive(s_mutex); return error;
+    xSemaphoreGive(mutex);
+    return error;
 }
 } // namespace LUNASHELL

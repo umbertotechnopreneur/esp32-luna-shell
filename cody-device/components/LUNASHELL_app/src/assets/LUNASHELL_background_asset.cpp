@@ -23,6 +23,7 @@
 #include "esp_log.h"
 #include "esp_memory_utils.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 namespace {
@@ -144,10 +145,12 @@ const lv_image_dsc_t *BackgroundAsset::image() const
         : nullptr;
 }
 
+// argument: Process-lifetime background owner that started this PSRAM task.
+// Exception: Generation reports its own failure before the worker releases its stack and TCB.
 void BackgroundAsset::worker_entry(void *argument)
 {
     static_cast<BackgroundAsset *>(argument)->run_worker();
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
 }
 
 void BackgroundAsset::run_worker()
