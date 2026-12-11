@@ -208,6 +208,11 @@ function Clear-DeviceOutputLocks([string[]]$ProtectedPaths) {
         $null = $protected.Add((Resolve-ArtifactPath -RequestedPath $path))
     }
 
+    $openOptions = [IO.FileStreamOptions]::new()
+    $openOptions.Mode = [IO.FileMode]::Open
+    $openOptions.Access = [IO.FileAccess]::ReadWrite
+    $openOptions.Share = [IO.FileShare]::None
+    $openOptions.Options = [IO.FileOptions]::DeleteOnClose
     $removed = 0
     foreach ($entry in Get-ChildItem -LiteralPath $directory -File -Force -ErrorAction Stop) {
         if ($entry.Name -cnotmatch '\A[0-9A-F]{64}\.lock\z' -or $protected.Contains($entry.FullName) -or
@@ -219,8 +224,7 @@ function Clear-DeviceOutputLocks([string[]]$ProtectedPaths) {
         try {
             # Delete under the same exclusive lease used to detect an owner. On Unix .NET
             # unlinks before releasing the advisory lock; Windows uses delete-on-close.
-            $lease = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite,
-                [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+            $lease = [IO.File]::Open($path, $openOptions)
         } catch [IO.IOException], [UnauthorizedAccessException] {
             continue
         }
