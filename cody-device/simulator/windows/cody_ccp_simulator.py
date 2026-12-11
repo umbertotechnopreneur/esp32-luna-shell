@@ -39,7 +39,8 @@ from runtime_paths import simulator_artifacts_root
 from cody_native_ccp import NativeTransaction, checked as checked_transaction
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 import ccp_server as protocol  # noqa: E402
 import ccp_interactions as interactions  # noqa: E402
 import ccp_reset as reset  # noqa: E402

@@ -1,5 +1,5 @@
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\README.md`<br>
 > **Path relative to the repository root** `README.md`
 
 # ESP32 Luna Shell / Cody Companion
@@ -15,7 +15,6 @@ on the same local Wi-Fi network.
 ## Start here
 
 - [Use Cody](docs/cody/navigation.md) to find controls, read notifications and check usage.
-- [Connect Cody to Codex](cody-desktop/plugins/cody-codex-plugin/README.md#get-started) to set up the PC plugin and pair Cody.
 - [Try the simulator](cody-device/simulator/windows/README.md) to explore Cody's screens on your computer.
 - [Build or contribute](docs/README.md#develop-cody-or-luna-shell) to find the source and build guides.
 
@@ -65,7 +64,6 @@ Standby, wake and battery behavior are described in the
 ## Checkout layout
 
 - [cody-device/](cody-device/) contains the ESP32 firmware, hardware references, assets and host simulator.
-- [cody-desktop/](cody-desktop/) contains the Cody Codex plugin.
 - [docs/](docs/README.md) contains user guides, engineering references and the screen catalog.
 - [scripts/](scripts/README.md) contains the device console. Run `scripts/device.ps1` from the repository root.
 - `artifacts/` holds generated local output.
@@ -123,5 +121,5 @@ To learn what VibeWare means and why I started it, read the manifesto above.
 </p>
 
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\README.md`<br>
 > **Path relative to the repository root** `README.md`

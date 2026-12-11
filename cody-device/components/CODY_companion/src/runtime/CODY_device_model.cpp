@@ -99,7 +99,8 @@ void update_device_observations(DeviceDashboardData &data)
     if (data.hardware_error != ESP_OK) data.hardware = {};
     data.clock = data.hardware.clock;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    // The offline Home has no desktop source of account, voucher or presence data.
+    // Standalone has its own authenticated quota source and no desktop presence.
+    if (snapshots.readCodexWeeklyLimit(data.weekly) != ESP_OK) data.weekly = {};
     data.codex_presence_error = ESP_ERR_NOT_SUPPORTED;
     data.assistants_error = ESP_ERR_NOT_SUPPORTED;
     return;
@@ -482,7 +483,11 @@ DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiMode
     // Power owns the gesture when shake-to-standby is selected, preventing a
     // single physical shake from also navigating Home.
     update.shaken = observe_companion_shake(ui.shake, sample, now_us,
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        true);
+#else
         !LUNASHELL_power_manager_shake_wake_enabled());
+#endif
     if (update.shaken) ui.navigation.interact(now_us);
 #endif
     ui.navigation.update(now_us, kNavigationTimeoutUs);

@@ -260,9 +260,6 @@ try {
         }
         Assert-DeviceActionParameters 'capture' @{ Action = 'capture'; Port = $fixturePort; DurationSeconds = 1 } $contract
         Assert-DeviceActionParameters 'build' @{ ActivityClassifier = $true; ActivityCapture = $true } $contract
-        Assert-DeviceActionParameters 'codex-audio' @{ EnableAudioQueue = $true; InstallAudioDependencies = $true } $contract
-        Assert-ConsoleRejection { Assert-DeviceActionParameters 'flash' @{ EnableAudioQueue = $true } $contract } 'not valid'
-        Assert-ConsoleRejection { Assert-DeviceActionParameters 'codex-audio' @{ Port = $fixturePort } $contract } 'not valid'
         Assert-ConsoleRejection { Assert-DeviceActionParameters 'build' @{ ActivityCapture = $true } $contract } 'requires -ActivityClassifier'
         Assert-ConsoleRejection { Assert-DeviceActionParameters 'simulator' @{ Port = $fixturePort } $contract } 'not valid'
         Assert-ConsoleRejection { Assert-DeviceActionParameters 'help' @{ LogPath = 'artifacts/logs/help.log' } $contract } 'not valid'
@@ -416,7 +413,8 @@ try {
                 Assert-ConsoleCondition ($script:hostCalls[$index].PythonExecutable -eq 'host-python') 'Native simulator lost interpreter selection.'
             }
             Assert-ConsoleCondition ($script:hostCalls[0].Arguments.Count -eq 0) 'Theme synchronization received native scenario arguments.'
-            Assert-ConsoleCondition (($script:hostCalls[1].Arguments -join "`n") -ceq '--device-runtime') 'Native simulator prepared a legacy graphics driver.'
+            $expectedDriver = @('--device-runtime', '--standalone')
+            Assert-ConsoleCondition (($script:hostCalls[1].Arguments -join "`n") -ceq ($expectedDriver -join "`n")) 'Native simulator prepared the wrong graphics profile.'
             $scenario = if ($options.DeviceScenario) { $customScenario } else { $defaultScenario }
             $expected = @('--device-runtime', '--device-scenario', $scenario)
             Assert-ConsoleCondition (($script:hostCalls[2].Arguments -join "`n") -ceq ($expected -join "`n")) 'Native simulator altered the explicit scenario arguments.'

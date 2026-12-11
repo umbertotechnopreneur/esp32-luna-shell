@@ -20,11 +20,12 @@ struct TextEntry {
     TextEntryMode mode = TextEntryMode::Letters;
     uint8_t page = 0;
     bool uppercase = false;
+    bool hide_back = false;
 };
 
 struct TextEntryView {
-    std::array<CODY2D::TextLine, kTextEntryKeyCount> captions{};
-    std::array<CODY2D::Rect, kTextEntryKeyCount> key_bounds{};
+    uint16_t accent = 0;
+    std::array<CODY2D::CapsuleControl, kTextEntryKeyCount> keys{};
     CODY2D::TextLine title{};
     CODY2D::TextLine value{};
     char visible_text[kTextEntryCapacity + 1]{};
@@ -53,7 +54,7 @@ esp_err_t handle_text_entry_touch(TextEntryTouch &touch, TextEntry &entry, CODY2
 
 // The draft stays in the display task. Title and submit label must outlive the frame.
 esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, const char *submit_label,
-    TextEntryView &view, SceneContent &content);
+    TextEntryView &view, SceneContent &content, uint16_t accent = 0);
 void clear_text_entry_view(TextEntryView &view);
 
 } // namespace CODY

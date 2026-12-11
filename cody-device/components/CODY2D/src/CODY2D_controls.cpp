@@ -608,12 +608,14 @@ void draw_capsule_material_rows(const CapsuleControl &control, Surface strip,
         static_cast<uint16_t>(has_inner ? bounds.width - 4U : 0),
         static_cast<uint16_t>(has_inner ? bounds.height - 4U : 0)};
     const float inner_radius = std::max(0.f, radius - 2.f);
-    const uint16_t border = control.enabled ? control.border_color : fade_rgb565_to_black(control.border_color, 128);
     for (uint16_t row = top; row < bottom; ++row) {
         const uint32_t level = (row - bounds.y) * 255U / (bounds.height - 1U);
         uint16_t color = gradient_color(control.top_color, control.bottom_color, level);
+        uint16_t border = control.border_bottom_color != 0
+            ? gradient_color(control.border_color, control.border_bottom_color, level) : control.border_color;
         if (!control.enabled) {
             color = fade_rgb565_to_black(color, 128);
+            border = fade_rgb565_to_black(border, 128);
         }
         for (uint16_t column = left; column < right; ++column) {
             const uint8_t outer = rounded_coverage(bounds, radius, column, row);
@@ -666,6 +668,7 @@ esp_err_t draw_capsule_rows(const CapsuleControl &control, Surface strip,
     } else {
         auto lip = control;
         lip.top_color = lip.bottom_color = lip.border_color = control.lip_color;
+        lip.border_bottom_color = 0;
         draw_capsule_material_rows(lip, strip, first_row, first_column);
         auto face = control;
         face.bounds.height -= control.lip_height;

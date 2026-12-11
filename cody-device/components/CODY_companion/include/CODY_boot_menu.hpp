@@ -3,26 +3,142 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include "sdkconfig.h"
 
 #include "CODY_flat_menu.hpp"
 #include "CODY_boot_icons.hpp"
 #include "CODY_screen_content.hpp"
 #include "CODY_screen_resources.hpp"
+#include "CODY_typography.hpp"
 
 namespace CODY {
 
-enum class BootMenuAction : uint8_t { None, Settings, Events, Counters, About, Codex };
-inline constexpr size_t kBootMenuActionCount = static_cast<size_t>(BootMenuAction::Codex);
+enum class BootMenuAction : uint8_t { None, Settings, Events, Counters, About, Codex, Wifi };
+enum class BootMeterLabel : uint8_t { Counters, Mascot, Meter };
+inline constexpr size_t kBootMenuActionCount = static_cast<size_t>(BootMenuAction::Wifi);
+inline constexpr BootIcon kBootIcons[]{BootIcon::Settings, BootIcon::Events, BootIcon::Counters,
+    BootIcon::About, BootIcon::Codex, BootIcon::Wifi};
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+inline constexpr uint16_t kBootIconSize = 44;
+inline constexpr uint16_t kBootTileWidth = 143;
+inline constexpr uint16_t kBootTileHeight = 89;
+inline constexpr uint16_t kBootTileInset = 4;
+inline constexpr uint16_t kBootIconCenterY = 36;
+
+struct BootMenuTheme {
+    uint16_t accent = 0;
+    std::array<std::array<uint16_t, kBootTileWidth * kBootTileHeight>, kBootMenuActionCount> tiles{};
+};
+
+inline esp_err_t rasterize_boot_tile_icon(BootIcon icon, CODY2D::Rect bounds, uint16_t color, CODY2D::Surface tile)
+{
+    constexpr uint16_t samples_per_axis = 4;
+    constexpr uint16_t sample_count = samples_per_axis * samples_per_axis;
+    constexpr uint16_t sample_width = kBootIconSize * samples_per_axis;
+    constexpr CODY2D::Rect sample_bounds{0, 0, sample_width, sample_width};
+    std::array<uint16_t, sample_width * samples_per_axis> samples;
+    const CODY2D::Surface sample_rows{samples.data(), sample_width, samples_per_axis, sample_width,
+        static_cast<uint32_t>(samples.size()), CODY2D::Rgb565ByteOrder::Native};
+
+    // Rasterize one output row at a time. Shared stroke samples count once at joins.
+    for (uint16_t y = 0; y < kBootIconSize; ++y) {
+        samples.fill(0);
+        const auto error = draw_standalone_boot_icon(icon, sample_bounds, UINT16_MAX, sample_rows,
+            y * samples_per_axis, 0, samples_per_axis);
+        if (error != ESP_OK) return error;
+        auto *tile_row = tile.pixels + (bounds.y + y) * tile.stride + bounds.x;
+        for (uint16_t x = 0; x < kBootIconSize; ++x) {
+            const auto *first = samples.data() + x * samples_per_axis;
+            unsigned covered = 0;
+            for (uint16_t sy = 0; sy < samples_per_axis; ++sy) {
+                for (uint16_t sx = 0; sx < samples_per_axis; ++sx) {
+                    covered += first[sy * sample_width + sx] != 0;
+                }
+            }
+            if (covered != 0) {
+                const auto opacity = static_cast<uint8_t>((covered * 255U + sample_count / 2U) / sample_count);
+                tile_row[x] = CODY2D::blend_rgb565(color, tile_row[x], opacity);
+            }
+        }
+    }
+    return ESP_OK;
+}
+
+inline esp_err_t prepare_boot_theme(BootMenuTheme &theme, uint16_t accent)
+{
+    if (theme.accent == accent) return ESP_OK;
+    namespace Colors = UI::ElectricBlue;
+    constexpr uint16_t action_colors[] = {
+        Colors::rgb565(0x548dff), // Settings
+        Colors::rgb565(0xffbc62), // Notifications
+        Colors::rgb565(0xba91ff), // Mode
+        Colors::rgb565(0x5ed5e7), // About
+        Colors::rgb565(0xff80b2), // Pairing
+        Colors::rgb565(0x51dfa0), // Wi-Fi
+    };
+    static_assert(std::size(action_colors) == kBootMenuActionCount);
+    constexpr CODY2D::Rect icon_bounds{(kBootTileWidth - kBootIconSize + 1U) / 2U,
+        kBootIconCenterY - kBootTileInset - kBootIconSize / 2U, kBootIconSize, kBootIconSize};
+    for (size_t index = 0; index < theme.tiles.size(); ++index) {
+        const auto icon = kBootIcons[index];
+        const bool mode = icon == BootIcon::Counters;
+        const auto color = CODY2D::blend_rgb565(action_colors[index], accent, 220);
+        auto &tile = theme.tiles[index];
+        std::fill(tile.begin(), tile.end(), 0);
+        CODY2D::CapsuleControl face{{0, 0, kBootTileWidth, kBootTileHeight}};
+        face.top_color = face.bottom_color = Colors::tint(color, mode ? 59 : 32);
+        face.border_color = mode ? color : Colors::tint(color, 165);
+        face.border_bottom_color = Colors::tint(color, mode ? 180 : 110);
+        face.corner_radius = 10;
+        const CODY2D::Surface surface{tile.data(), kBootTileWidth, kBootTileHeight, kBootTileWidth,
+            static_cast<uint32_t>(tile.size()), CODY2D::Rgb565ByteOrder::Native};
+        auto error = CODY2D::draw_capsule_rows(face, surface, 0, 0);
+        if (error == ESP_OK) error = rasterize_boot_tile_icon(icon, icon_bounds, color, surface);
+        if (error != ESP_OK) return error;
+    }
+    theme.accent = accent;
+    return ESP_OK;
+}
+
+inline void blit_boot_tile(const uint16_t *source, CODY2D::Rect bounds, CODY2D::Surface strip,
+    uint16_t row, uint16_t column, bool enabled)
+{
+    const int left = std::max<int>(bounds.x, column);
+    const int right = std::min<int>(bounds.x + bounds.width, column + strip.width);
+    const int top = std::max<int>(bounds.y, row);
+    const int bottom = std::min<int>(bounds.y + bounds.height, row + strip.height);
+    for (int y = top; y < bottom; ++y) {
+        const auto *input = source + (y - bounds.y) * bounds.width;
+        auto *output = strip.pixels + (y - row) * strip.stride;
+        for (int x = left; x < right; ++x) {
+            const auto pixel = input[x - bounds.x];
+            if (pixel == 0) continue;
+            auto &destination = output[x - column];
+            const auto color = enabled ? pixel : CODY2D::blend_rgb565(pixel,
+                CODY2D::rgb565_stored_to_native(destination, strip.byte_order), 135);
+            destination = CODY2D::rgb565_native_to_stored(color, strip.byte_order);
+        }
+    }
+}
+#endif
 
 // Display-owned controls retain their text buffers until the frame retires.
 struct BootMenuView {
     std::array<CODY2D::CapsuleControl, kBootMenuActionCount> rows{};
+    CODY2D::TextLine native_title{};
     char labels[kBootMenuActionCount][20]{};
     uint32_t revision = 1;
     bool events_available = false;
     bool routes_available = false;
     bool settings_available = false;
+    bool wifi_available = false;
     bool prepared = false;
+    BootMeterLabel meter_label = BootMeterLabel::Counters;
+    uint16_t accent = 0;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    BootMenuTheme theme{};
+#endif
     bool animation_phase = false;
     int8_t artwork_x = 0;
     int8_t artwork_y = 0;
@@ -40,28 +156,43 @@ inline esp_err_t draw_boot_menu_rows(const void *state, CODY2D::Surface strip,
     const auto &view = *static_cast<const BootMenuView *>(state);
     const auto surface_error = CODY2D::validate_surface(strip);
     if (surface_error != ESP_OK) return surface_error;
+    const bool standalone = view.meter_label != BootMeterLabel::Counters;
+    if (standalone) {
+        const auto error = CODY2D::draw_text_rows(view.native_title, view.native_title.text.length,
+            strip, first_row, first_column);
+        if (error != ESP_OK) return error;
+    }
     // Quiet background stars move less than the foreground artwork; captions
     // and hit targets stay fixed. Coordinates remain within the menu content.
     constexpr CODY2D::Point stars[] = {{113, 120}, {351, 123}, {139, 184}, {325, 185},
         {100, 278}, {365, 281}, {132, 350}, {337, 348}, {231, 201}, {233, 297}};
     const auto star_color = CODY2D::rgb565_native_to_stored(0x2108, strip.byte_order);
-    for (const auto &star : stars) {
+    if (!standalone) for (const auto &star : stars) {
         const int x = star.x + view.artwork_x / 2;
         const int y = star.y + view.artwork_y / 2;
         if (x >= first_column && y >= first_row && x < first_column + strip.width && y < first_row + strip.height)
             strip.pixels[(y - first_row) * strip.stride + (x - first_column)] = star_color;
     }
-    return FlatMenu::draw_custom(view.rows.size(), true, [&](size_t index) {
-        constexpr BootIcon icons[] = {BootIcon::Settings, BootIcon::Events, BootIcon::Counters,
-            BootIcon::About, BootIcon::Codex};
+    const auto count = standalone ? kBootMenuActionCount : kBootMenuActionCount - 1U;
+    return FlatMenu::draw_custom(count, true, [&](size_t index) {
         const auto &row = view.rows[index];
-        constexpr int16_t icon_size = 64;
-        // Keep the artwork inside its touch target and clear of its caption.
-        const auto offset_y = std::clamp<int16_t>(view.artwork_y, -3, 3);
-        const int16_t drift = ((index + (view.animation_phase ? 1U : 0U)) % 2U == 0U) ? 1 : -1;
-        const CODY2D::Rect bounds{static_cast<uint16_t>(row.icon_center.x - icon_size / 2 + view.artwork_x + drift),
-            static_cast<uint16_t>(row.icon_center.y - icon_size / 2 + offset_y), icon_size, icon_size};
-        auto error = draw_boot_icon_rows(icons[index], bounds, row.enabled, strip, first_row, first_column);
+        esp_err_t error = ESP_OK;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (standalone) {
+            const CODY2D::Rect tile{static_cast<uint16_t>(row.bounds.x + kBootTileInset),
+                static_cast<uint16_t>(row.bounds.y + kBootTileInset),
+                kBootTileWidth, kBootTileHeight};
+            blit_boot_tile(view.theme.tiles[index].data(), tile, strip, first_row, first_column, row.enabled);
+        } else
+#endif
+        {
+            constexpr uint16_t icon_size = 64;
+            const auto offset_y = std::clamp<int16_t>(view.artwork_y, -3, 3);
+            const int16_t drift = view.artwork_x + (((index + (view.animation_phase ? 1U : 0U)) % 2U == 0U) ? 1 : -1);
+            const CODY2D::Rect bounds{static_cast<uint16_t>(row.icon_center.x - icon_size / 2 + drift),
+                static_cast<uint16_t>(row.icon_center.y - icon_size / 2 + offset_y), icon_size, icon_size};
+            error = draw_boot_icon_rows(kBootIcons[index], bounds, row.enabled, strip, first_row, first_column);
+        }
         if (error == ESP_OK && row.caption.valid)
             error = CODY2D::draw_text_rows(row.caption, row.caption.text.length, strip, first_row, first_column);
         return error;
@@ -74,39 +205,54 @@ inline esp_err_t draw_boot_menu_rows(const void *state, CODY2D::Surface strip,
 // routes_available: The existing route owner admits a section change.
 // settings_available: The settings owner admits its route.
 // content: Receives the borrowed menu scene contract.
+// meter_label: Selects the Companion counter entry or displays the current Standalone mode.
+// wifi_available: The Standalone Wi-Fi flow can open safely from the menu.
 // Exception: Returns the original caption or title preparation failure.
 inline esp_err_t prepare_boot_menu(BootMenuView &view, const CODY2D::MonoFont &font,
-    bool events_available, bool routes_available, bool settings_available, SceneContent &content)
+    bool events_available, bool routes_available, bool settings_available, SceneContent &content,
+    BootMeterLabel meter_label = BootMeterLabel::Counters, bool wifi_available = false, uint16_t accent = 0)
 {
     if (!view.prepared || view.events_available != events_available || view.routes_available != routes_available ||
-        view.settings_available != settings_available) {
-        constexpr const char *labels[] = {"Settings", ScreenText::kNotifications, "Counters", "About", ScreenText::kCodex};
+        view.settings_available != settings_available || view.meter_label != meter_label ||
+        view.wifi_available != wifi_available || view.accent != accent) {
+        const bool standalone = meter_label != BootMeterLabel::Counters;
+        if (standalone) {
+            const auto error = UI::prepare_text(Typography::system(), "Menu", {78, 70, 310, 32},
+                UI::ElectricBlue::ink, view.native_title, 4);
+            if (error != ESP_OK) return error;
+        }
+        const char *counter_label = meter_label == BootMeterLabel::Mascot ? "Mode: Mascot" :
+            meter_label == BootMeterLabel::Meter ? "Mode: Meter" : "Counters";
+        const char *codex_label = standalone ? "Pairing" : ScreenText::kCodex;
+        const char *labels[] = {"Settings", ScreenText::kNotifications, counter_label, "About", codex_label, "Wi-Fi"};
         constexpr CODY2D::ActionIcon icons[] = {CODY2D::ActionIcon::Gear,
             CODY2D::ActionIcon::PlanAccount, CODY2D::ActionIcon::Statistics, CODY2D::ActionIcon::PlanPro,
-            CODY2D::ActionIcon::Link};
+            CODY2D::ActionIcon::Link, CODY2D::ActionIcon::Wifi};
         namespace Layout = ScreenLayout::BootMenu;
-        constexpr CODY2D::Rect bounds[] = {Layout::kSettings, Layout::kNotifications,
-            Layout::kCounters, Layout::kAbout, Layout::kCodex};
+        const CODY2D::Rect bounds[] = {standalone ? Layout::kStandaloneSettings : Layout::kSettings,
+            Layout::kNotifications, Layout::kCounters, Layout::kAbout, Layout::kCodex, Layout::kWifi};
         const bool enabled[] = {settings_available, routes_available && events_available, routes_available,
-            routes_available, routes_available};
+            routes_available, routes_available, standalone && wifi_available};
         for (size_t i = 0; i < view.rows.size(); ++i) {
             auto &row = view.rows[i];
             row = {};
             row.bounds = bounds[i];
             row.enabled = enabled[i];
-            // Artwork and label use a shared rectangular touch area; there is no drawn capsule.
+            // The visible face is inset from this shared rectangular touch area.
             row.corner_radius = 1;
             row.icon = icons[i];
             row.icon_color = Theme::accent_cyan;
             row.icon_center = {static_cast<int16_t>(bounds[i].x + bounds[i].width / 2U),
-                static_cast<int16_t>(bounds[i].y + 35U)};
-            const auto error = FlatMenuRow::prepare_label(font, labels[i],
-                {bounds[i].x, static_cast<uint16_t>(bounds[i].y + 71U), bounds[i].width, 26},
-                enabled[i] ? Theme::text_primary : Theme::text_muted,
+                static_cast<int16_t>(bounds[i].y + (standalone ? 36U : 35U))};
+            const auto &caption_font = standalone ? Typography::secondary() : font;
+            const auto error = FlatMenuRow::prepare_label(caption_font, labels[i],
+                {bounds[i].x, static_cast<uint16_t>(bounds[i].y + (standalone ? 64U : 71U)), bounds[i].width, 26},
+                standalone ? (enabled[i] ? UI::ElectricBlue::ink : UI::ElectricBlue::muted) :
+                    (enabled[i] ? Theme::text_primary : Theme::text_muted),
                 view.labels[i], sizeof(view.labels[i]), row.caption);
             if (error != ESP_OK) return error;
             uint32_t width = 0;
-            const auto measured = CODY2D::measure_text_width(font, row.caption.text, width);
+            const auto measured = CODY2D::measure_text_width(caption_font, row.caption.text, width);
             if (measured != ESP_OK) return measured;
             const auto x = static_cast<uint16_t>(bounds[i].x + (bounds[i].width - width) / 2U);
             row.caption.origin.x = static_cast<int16_t>(x);
@@ -115,12 +261,16 @@ inline esp_err_t prepare_boot_menu(BootMenuView &view, const CODY2D::MonoFont &f
         view.events_available = events_available;
         view.routes_available = routes_available;
         view.settings_available = settings_available;
+        view.wifi_available = wifi_available;
+        view.meter_label = meter_label;
+        view.accent = accent;
         view.prepared = true;
         if (++view.revision == 0) ++view.revision;
     }
     ScreenHeader header{};
     header.title = {"Menu", 4};
     header.title_bounds = {73, 71, 320, 32};
+    header.title_visible = meter_label == BootMeterLabel::Counters;
     return ScreenContent::attach(content, {73, 70, 393, 400}, &view, view.revision, draw_boot_menu_rows, header);
 }
 

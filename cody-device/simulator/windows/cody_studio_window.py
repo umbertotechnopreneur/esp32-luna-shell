@@ -1750,6 +1750,8 @@ class StudioWindow:
         header_height = 60 if unavailable else 30
         usable_height = max(1, height - header_height)
         factor = min(width / frame.width, usable_height / frame.height)
+        if self.mode.get() == 'current':
+            factor = max(1, int(factor))
         size = max(1, round(frame.width * factor)), max(1, round(frame.height * factor))
         return ImageTk.PhotoImage(frame.resize(size, Image.Resampling.NEAREST)), width, height, header_height
 
@@ -1762,6 +1764,7 @@ class StudioWindow:
             frame = self.live_image
             width, height = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
             factor = min(width / frame.width, max(1, height - 30) / frame.height)
+            factor = max(1, int(factor))
             size = max(1, round(frame.width * factor)), max(1, round(frame.height * factor))
             self.frame_photo = ImageTk.PhotoImage(frame.resize(size, Image.Resampling.NEAREST))
             for mode, control in self.mode_controls:

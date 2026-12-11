@@ -10,6 +10,40 @@
 
 namespace CODY::UI {
 
+namespace ElectricBlue {
+constexpr uint16_t rgb565(uint32_t rgb)
+{
+    return static_cast<uint16_t>(((rgb >> 8U) & 0xf800U) | ((rgb >> 5U) & 0x07e0U) | ((rgb >> 3U) & 0x001fU));
+}
+
+inline constexpr uint16_t canvas = 0x0863;
+inline constexpr uint16_t surface = 0x10e6;
+inline constexpr uint16_t selected = 0x112c;
+inline constexpr uint16_t border = 0x4353;
+inline constexpr uint16_t icon = rgb565(0x3b81ff);
+inline constexpr uint16_t action = 0x1b1b;
+inline constexpr uint16_t ink = 0xf7bf;
+inline constexpr uint16_t muted = 0x8cb6;
+
+// Shared stable IDs with the Themes settings page. The Classic UI uses cobalt.
+inline uint16_t accent(uint8_t theme)
+{
+    constexpr uint16_t colors[] = {icon, rgb565(0xb088ff), rgb565(0x42d6ef), rgb565(0x53cb78),
+        rgb565(0xff8a62), rgb565(0xf577b8), rgb565(0x83a8d2), rgb565(0xf4be53)};
+    return theme < sizeof(colors) / sizeof(colors[0]) ? colors[theme] : icon;
+}
+
+inline uint16_t action_fill(uint16_t accent_color)
+{
+    return accent_color == icon ? action : CODY2D::blend_rgb565(accent_color, canvas, 138);
+}
+
+inline uint16_t tint(uint16_t accent_color, uint8_t opacity)
+{
+    return CODY2D::blend_rgb565(accent_color, canvas, opacity);
+}
+}
+
 // RGB565 roles mirror the matching device entries in assets/cody/palette/theme.json.
 namespace Palette {
 inline constexpr uint16_t text = Theme::text_default;
@@ -131,6 +165,19 @@ inline void style_raised_button(CODY2D::CapsuleControl &control, ButtonTone tone
     }
     control.caption.color = raised_button_ink(tone);
     control.icon_color = raised_button_ink(tone);
+}
+
+inline void style_themed_button(CODY2D::CapsuleControl &control, ButtonTone tone, uint16_t accent)
+{
+    style_raised_button(control, tone);
+    if (!accent || tone == ButtonTone::Destructive) return;
+    const bool primary = tone == ButtonTone::Primary || tone == ButtonTone::Positive;
+    control.top_color = primary ? ElectricBlue::action_fill(accent) : ElectricBlue::tint(accent, 49);
+    control.bottom_color = ElectricBlue::tint(accent, primary ? 118 : 31);
+    control.border_color = primary ? accent : ElectricBlue::tint(accent, 140);
+    control.border_bottom_color = ElectricBlue::tint(accent, primary ? 142 : 80);
+    control.lip_color = ElectricBlue::tint(accent, 19);
+    control.caption.color = control.icon_color = ElectricBlue::ink;
 }
 
 // Use the keyboard submit geometry and center the caption above the key's lip.

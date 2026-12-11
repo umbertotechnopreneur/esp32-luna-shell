@@ -101,6 +101,11 @@ bool onboarding_muse_greeting_active();
 
 // No parameters. First-run, personalization and the temporary HTTP setup own BOOT and Home until they exit.
 bool onboarding_muse_setup_active();
+uint16_t standalone_ui_accent();
+esp_err_t close_wifi_password_keyboard(SceneFrame &scene, bool &closed);
+namespace UI { struct WingPalette; }
+// bounds: QR viewport. strip, row and column identify a native display tile.
+esp_err_t draw_codex_pairing_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column);
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 struct MuseAppearance;
@@ -111,7 +116,11 @@ void onboarding_muse_frame_presented(const SceneFrame &scene);
 bool onboarding_muse_appearance_preview(MuseAppearance &appearance);
 #endif
 
-enum class OnboardingArtwork : uint8_t { None = 0, Sofia = 2 };
+enum class OnboardingArtwork : uint8_t {
+    None = 0, Sofia = 2, OobeControls, OobePersonalize, OobeWifi, OobeCodex
+};
+// No parameters. True only while the illustrated Standalone first-run tutorial owns the visible scene.
+bool onboarding_standalone_tutorial_active();
 // No parameters: current guide background, independent of sensor state.
 OnboardingArtwork onboarding_artwork();
 
@@ -349,6 +358,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
 // opacity: Arrow visibility against the scene background.
 // background: Native RGB565 color of the currently rendered scene.
 esp_err_t draw_onboarding_navigation(CODY2D::Surface strip, uint16_t first_row,
-                                    uint16_t first_column, uint8_t opacity = 255, uint16_t background = 0);
+                                    uint16_t first_column, uint8_t opacity = 255, uint16_t background = 0,
+                                    const UI::WingPalette *wings = nullptr);
 
 } // namespace CODY

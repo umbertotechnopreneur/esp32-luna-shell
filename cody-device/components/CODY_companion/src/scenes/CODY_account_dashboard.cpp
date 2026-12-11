@@ -1036,7 +1036,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     for (uint8_t index = 0; index < presentation.bar_count; ++index) {
         draw_bar(presentation.bars[index], strip, first_row, first_column);
     }
-    if (!presentation.context_page && presentation.page == Page::Credits) {
+    if (!presentation.context_page && (presentation.page == Page::Credits || presentation.page == Page::MeterCredits)) {
         error = draw_credit_tiles(presentation, strip, first_row, first_column);
     }
     if (error == ESP_OK && presentation.plan_mask_valid) {
@@ -1135,6 +1135,13 @@ bool context_dashboard_has_data(const LUNASHELL::CodexTechnicalObservation &obse
          inputs.compaction != LUNASHELL::CodexCompactionState::Stale);
 }
 
+// account: Latest authenticated account snapshot. A missing, stale or unlimited balance has no numeric meter.
+bool meter_credits_available(const LUNASHELL::CodexAccountSnapshot &account)
+{
+    return source_state(account) == SourceState::Current &&
+        account.credits_kind == LUNASHELL::CodexCreditKind::Finite && account.credit_milliunits > 0;
+}
+
 // page: Explicit account page independent of device navigation.
 // live_account: Aged account-level App Server observation with independent optional fields.
 // live_weekly: Aged weekly allowance, separate from the other observations.
@@ -1152,7 +1159,7 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     const CODY2D::MonoFont &body_font, AccountDashboardPresentation &presentation, SceneContent &content,
     const LUNASHELL::CodexSavedSnapshot *saved, const VoucherList &vouchers)
 {
-    if (page > Page::Account) { return result("page identity", ESP_ERR_INVALID_ARG); }
+    if (page > Page::MeterCredits) { return result("page identity", ESP_ERR_INVALID_ARG); }
     const auto &account = saved != nullptr ? saved->account : live_account;
     const auto &weekly = saved != nullptr ? saved->weekly : live_weekly;
     const int64_t saved_account_at = saved != nullptr ? saved->account_observed_utc : 0;
@@ -1229,7 +1236,8 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     case Page::QuotaWindows: headline = "Codex limits"; break;
     case Page::Today: headline = saved != nullptr ? "Saved day" : "Today"; headline_color = kCyan; break;
     case Page::LastSevenDays: headline = saved != nullptr ? "Saved 7 days" : "Last 7 days"; break;
-    case Page::Credits: headline = "Credits"; headline_color = kCyan; break;
+    case Page::Credits:
+    case Page::MeterCredits: headline = "Credits"; headline_color = kCyan; break;
     case Page::Account: headline = "Codex account"; headline_color = kWhite; break;
     }
     esp_err_t error = add_caption(presentation, title_font, headline, kHeadline, headline_color);
@@ -1242,6 +1250,22 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     case Page::Today: error = prepare_today(presentation, account); break;
     case Page::LastSevenDays: error = prepare_history(presentation, account); break;
     case Page::Credits: error = prepare_credits(presentation, account, clock); break;
+    case Page::MeterCredits: {
+        if (!meter_credits_available(account)) {
+            error = add_value(presentation, "Credit data unavailable", 212, kMuted);
+            break;
+        }
+        char balance[32]{};
+        format_grouped_count(account.credit_milliunits / 1000U, balance);
+        const auto fraction = static_cast<unsigned>(account.credit_milliunits % 1000U);
+        if (fraction != 0) {
+            const auto length = std::strlen(balance);
+            std::snprintf(balance + length, sizeof(balance) - length, ".%03u", fraction);
+        }
+        error = add_system_detail(presentation, "Remaining credits", 174, kWhite);
+        if (error == ESP_OK) error = add_credit_tiles(presentation, balance, 212);
+        break;
+    }
     case Page::Account: error = prepare_account(presentation, account); break;
     }
     if (error != ESP_OK) { return result("prepare page", error); }

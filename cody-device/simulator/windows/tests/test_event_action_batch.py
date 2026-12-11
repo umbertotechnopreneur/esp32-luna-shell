@@ -29,7 +29,9 @@ from PIL import Image
 WINDOWS_DIR = Path(__file__).resolve().parents[1]
 ROOT = WINDOWS_DIR.parents[2]
 sys.path.insert(0, str(WINDOWS_DIR))
-sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "cody-device/simulator/windows"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 
 from ccp_interactions import Choice, EventKind, EventPayload, Tone  # noqa: E402
 from cody_ccp_simulator import SimulatorSnapshot  # noqa: E402

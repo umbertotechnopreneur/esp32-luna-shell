@@ -36,7 +36,9 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cody-device/simulator/windows"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 from scripts.common.cody_native_checks import compile_command, run_stage
 from scripts.common.cody_host_compiler import prepare_host_compiler
 from scripts.checks.verify_power_policy import function_text
@@ -469,7 +471,7 @@ class CcpContractTests(unittest.TestCase):
     # self: Source-only plugin catalog fixture.
     # Raises AssertionError if packaging versions, local paths or MCP entrypoints diverge.
     def test_local_plugin_entrypoints_agree(self) -> None:
-        plugin_root = ROOT / "cody-desktop/plugins/cody-codex-plugin"
+        plugin_root = external_peer_root()
         marketplace = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"))
         entry = marketplace["plugins"][0]
         self.assertEqual((ROOT / entry["source"]["path"]).resolve(), plugin_root.resolve())
@@ -2241,7 +2243,7 @@ class ResetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ccp.call_tool(service, name, {"device_id": self.device})
             service.state.public_status.assert_not_called()
-        skill = (ROOT / "cody-desktop/plugins/cody-codex-plugin/skills/cody-codex/SKILL.md").read_text(encoding="utf-8")
+        skill = (external_peer_root() / "skills/cody-codex/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("current user", skill)
         self.assertIn("ccp_reset_device", skill)
         self.assertIn("ccp_factory_reset_device", skill)

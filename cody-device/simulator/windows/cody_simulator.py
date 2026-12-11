@@ -64,7 +64,6 @@ from cody_personality import (  # noqa: E402
 from cody_petting import PettingRecognizer, PettingZone, load_petting_config  # noqa: E402
 from cody_happiness import initial_state, advance_happiness, apply_event, PersonalityEvent, sadness  # noqa: E402
 from cody_scene import ScenePainter  # noqa: E402
-from cody_ccp_panel import CcpPanel  # noqa: E402
 from cody_fake_audio import FakeAudioDriver  # noqa: E402
 from cody_preview_layout import (  # noqa: E402
     SIZE, VIEW_PADDING, PreviewLayout, enlarge_framebuffer, logical_touch, physical_point,
@@ -924,6 +923,7 @@ class CodyWindow:
             ccp_tab = InspectorTab(self.tabs, self.ui_colors["panel"], self.root._cody_ui_pixel_scale)
             self.tabs.add(ccp_tab, text="CCP")
             self.inspector_tabs.append(ccp_tab)
+            from cody_ccp_panel import CcpPanel
             self.ccp_panel = CcpPanel(self, ccp_tab.content)
             if args.activity_preview:
                 self.ccp_panel.start_cli_preview(args.at_ms)

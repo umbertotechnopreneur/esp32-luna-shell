@@ -1,5 +1,5 @@
 > **File name** `navigation.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\navigation.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\navigation.md`<br>
 > **Path relative to the repository root** `docs/cody/navigation.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -46,7 +46,7 @@ punctuation, spaces and a delete key. **Back** discards the password draft.
 
 1. Connect Cody and your PC to the same local network and open Codex.
 2. On Cody, open **Settings → Connections → Codex**.
-3. Use the on-screen code to [pair with the Codex plugin](../../cody-desktop/plugins/cody-codex-plugin/README.md#pair-or-retain-cody).
+3. Use the on-screen code to pair with the Codex plugin.
    Wait for pairing confirmation before leaving the screen.
 
 During first-time setup, **Connect Codex** starts pairing and **Not now** finishes the tour without pairing.
@@ -162,5 +162,5 @@ For build-specific details, see [notifications](notifications.md), [voice input]
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `navigation.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\navigation.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\navigation.md`<br>
 > **Path relative to the repository root** `docs/cody/navigation.md`

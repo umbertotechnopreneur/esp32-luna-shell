@@ -67,8 +67,6 @@ idf_component_register(
         "src/scenes/CODY_wifi_list_presenter.cpp"
         "src/runtime/CODY_codex_audio.cpp"
         "src/runtime/CODY_notifications.cpp"
-        "src/runtime/CODY_whatsapp_audio.cpp"
-        "src/runtime/CODY_whatsapp_service.cpp"
         "../../assets/cody/audio/codex-actions/generated/codex_audio_assets.cpp"
         "src/scenes/CODY_account_dashboard.cpp"
         "src/scenes/CODY_token_history.cpp"
@@ -98,11 +96,20 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNA_SHELL_CODY_STANDALONE)
         "src/model/CODY_happiness.cpp"
         "src/runtime/CODY_standalone_profile.cpp"
         "src/runtime/CODY_openai_credential.cpp"
+        "src/runtime/CODY_codex_pairing.cpp"
         "src/runtime/CODY_openai_setup_page.cpp"
         "src/runtime/CODY_openai_setup_portal.cpp"
         "src/runtime/CODY_recorded_voice.cpp"
         "src/runtime/CODY_recorded_voice_client.cpp"
         "src/scenes/CODY_openai_setup_view.cpp")
+    foreach(slide IN ITEMS controls personalize wifi codex)
+        target_add_binary_data(${COMPONENT_LIB}
+            "${PROJECT_DIR}/assets/cody/onboarding/generated/oobe-${slide}.rgb565" BINARY
+            RENAME_TO "cody_oobe_${slide}")
+    endforeach()
+    target_add_binary_data(${COMPONENT_LIB}
+        "${PROJECT_DIR}/assets/cody/audio/onboarding/generated/oobe-lounge.pcm16le" BINARY
+        RENAME_TO "cody_oobe_lounge")
     idf_component_optional_requires(PRIVATE esp_http_server esp_netif esp_hw_support
         lwip mbedtls nvs_flash esp_http_client tcp_transport esp-tls espressif__cjson)
     foreach(asset IN ITEMS index.html login.html feedback.html setup.css setup.js muse.png)
@@ -129,15 +136,6 @@ endif()
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNASHELL_CODY_RELAY_PROBE)
     idf_component_optional_requires(PRIVATE esp_http_client mbedtls tcp_transport esp-tls)
     target_sources(${COMPONENT_LIB} PRIVATE "src/runtime/CODY_relay_probe.cpp")
-endif()
-
-if(NOT CMAKE_BUILD_EARLY_EXPANSION AND "$ENV{LUNASHELL_WHATSAPP_EXPERIMENT}" STREQUAL "1")
-    if(NOT CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION OR NOT CONFIG_LUNASHELL_BUILD_ENABLE_WIFI OR
-       NOT CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM OR NOT CONFIG_SPIRAM)
-        message(FATAL_ERROR "WhatsApp experiment requires Cody, Wi-Fi and PSRAM task stacks")
-    endif()
-    idf_component_optional_requires(PRIVATE whatsapp)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE CODY_WHATSAPP_EXPERIMENT=1)
 endif()
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)

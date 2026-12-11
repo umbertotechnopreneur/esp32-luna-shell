@@ -1,0 +1,411 @@
+#include "CODY_codex_pairing.hpp"
+
+#include "CODY_openai_credential.hpp"
+#include "LUNASHELL_device_snapshot.hpp"
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "mbedtls/base64.h"
+#include "mbedtls/platform_util.h"
+#include "nvs.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <initializer_list>
+#include <mutex>
+#include <new>
+
+namespace CODY {
+namespace {
+// Personal prototype using the device-code contract in openai/codex login.
+constexpr char kClient[] = "app_EMoamEEZ73f0CkXaXp7hrann";
+constexpr char kRequestUrl[] = "https://auth.openai.com/api/accounts/deviceauth/usercode";
+constexpr char kPollUrl[] = "https://auth.openai.com/api/accounts/deviceauth/token";
+constexpr char kTokenUrl[] = "https://auth.openai.com/oauth/token";
+constexpr char kUsageUrl[] = "https://chatgpt.com/backend-api/wham/usage";
+constexpr int64_t kPairingDurationUs = 900'000'000;
+constexpr int64_t kUsageIntervalUs = 45'000'000;
+
+std::mutex s_lock;
+TaskHandle_t s_task = nullptr;
+CodexPairingView s_view{};
+std::atomic<uint32_t> s_round{0};
+std::atomic<bool> s_requested{false};
+
+// node: A parsed response. Values may contain temporary authorization credentials.
+void wipe_json_values(cJSON *node)
+{
+    for (; node != nullptr; node = node->next) {
+        if (node->valuestring != nullptr) {
+            mbedtls_platform_zeroize(node->valuestring, std::strlen(node->valuestring));
+        }
+        wipe_json_values(node->child);
+    }
+}
+
+struct DeleteJson {
+    void operator()(cJSON *value) const
+    {
+        wipe_json_values(value);
+        cJSON_Delete(value);
+    }
+};
+using Json = std::unique_ptr<cJSON, DeleteJson>;
+
+struct Workspace {
+    char response[24576]{};
+    size_t received = 0;
+    bool overflow = false;
+    char request[8192]{};
+    char authorization[8192]{};
+    char refresh[kCodexRefreshCapacity]{};
+    char account[100]{};
+    char device_id[256]{};
+    char code[20]{};
+    ~Workspace() { mbedtls_platform_zeroize(this, sizeof(*this)); }
+};
+
+// phase: Latest public pairing state.
+// error: Original protocol or local error; no HTTP body is rendered or logged.
+// code: Only the short user code displayed by the pairing screen.
+void publish(CodexPairingPhase phase, esp_err_t error = ESP_OK, const char *code = "")
+{
+    std::lock_guard lock(s_lock);
+    s_view = {};
+    s_view.phase = phase;
+    s_view.error = error;
+    std::snprintf(s_view.code, sizeof(s_view.code), "%s", code);
+}
+
+// event: Bounded response chunk owned by esp_http_client for this callback.
+esp_err_t receive(esp_http_client_event_t *event)
+{
+    if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len == 0) return ESP_OK;
+    auto &work = *static_cast<Workspace *>(event->user_data);
+    const auto size = static_cast<size_t>(event->data_len);
+    if (work.overflow || size >= sizeof(work.response) - work.received) {
+        work.overflow = true;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    std::memcpy(work.response + work.received, event->data, size);
+    work.received += size;
+    work.response[work.received] = '\0';
+    return ESP_OK;
+}
+
+// work: Holds request/response data and the private credentials for usage calls.
+// url: Fixed HTTPS endpoint. Redirects are disabled so credentials cannot leave it.
+// body_type: POST content type, or null for the authenticated usage GET.
+// status: Receives HTTP status after a complete transport operation.
+esp_err_t request(Workspace &work, const char *url, const char *body_type, int &status)
+{
+    mbedtls_platform_zeroize(work.response, sizeof(work.response));
+    work.received = 0;
+    work.overflow = false;
+    status = 0;
+    esp_http_client_config_t config{};
+    config.url = url;
+    config.timeout_ms = 8000;
+    config.disable_auto_redirect = true;
+    config.crt_bundle_attach = esp_crt_bundle_attach;
+    config.event_handler = receive;
+    config.user_data = &work;
+    const auto client = esp_http_client_init(&config);
+    if (client == nullptr) return ESP_ERR_NO_MEM;
+    auto error = ESP_OK;
+    if (body_type != nullptr) {
+        error = esp_http_client_set_method(client, HTTP_METHOD_POST);
+        if (error == ESP_OK) error = esp_http_client_set_header(client, "Content-Type", body_type);
+        if (error == ESP_OK) error = esp_http_client_set_post_field(client, work.request, std::strlen(work.request));
+    } else {
+        error = esp_http_client_set_header(client, "Authorization", work.authorization);
+        if (error == ESP_OK && work.account[0] != '\0') {
+            error = esp_http_client_set_header(client, "ChatGPT-Account-Id", work.account);
+        }
+    }
+    if (error == ESP_OK) error = esp_http_client_perform(client);
+    if (error == ESP_OK && work.overflow) error = ESP_ERR_INVALID_SIZE;
+    if (error == ESP_OK) status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    mbedtls_platform_zeroize(work.request, sizeof(work.request));
+    return error;
+}
+
+// body: Complete NUL-terminated document returned by the fixed HTTPS endpoint.
+Json parse(const char *body)
+{
+    return Json(cJSON_ParseWithOpts(body, nullptr, true));
+}
+
+// object: Expected JSON object from the current request.
+// key: Name of a string field whose lifetime is bounded by the JSON document.
+const char *text(const cJSON *object, const char *key)
+{
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(object, key));
+}
+
+// value: A provider-generated field inserted into JSON, URL form or HTTPS header.
+// capacity: Destination capacity including the NUL terminator.
+bool safe_identifier(const char *value, size_t capacity)
+{
+    if (value == nullptr || value[0] == '\0' || std::strlen(value) >= capacity) return false;
+    return std::strspn(value, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._~-") == std::strlen(value);
+}
+
+// token: Trusted HTTPS response token. The payload is decoded solely for optional routing metadata.
+// work: Owns the account ID. Claims do not authorize operations on their own.
+void set_account(Workspace &work, const char *token)
+{
+    work.account[0] = '\0';
+    if (token == nullptr) return;
+    const char *first = std::strchr(token, '.');
+    if (first == nullptr) return;
+    const char *last = std::strchr(++first, '.');
+    if (last == nullptr) return;
+    const size_t length = last - first;
+    if (length == 0 || length + 4 >= sizeof(work.request)) return;
+    for (size_t i = 0; i < length; ++i) {
+        work.request[i] = first[i] == '-' ? '+' : first[i] == '_' ? '/' : first[i];
+    }
+    const size_t padded = (length + 3U) & ~3U;
+    std::memset(work.request + length, '=', padded - length);
+    size_t decoded = 0;
+    // The TLS response can be discarded after the JSON tree owns all its strings.
+    if (mbedtls_base64_decode(reinterpret_cast<unsigned char *>(work.response), sizeof(work.response) - 1,
+        &decoded, reinterpret_cast<unsigned char *>(work.request), padded) == 0) {
+        work.response[decoded] = '\0';
+        const auto jwt = parse(work.response);
+        const auto *claims = cJSON_GetObjectItemCaseSensitive(jwt.get(), "https://api.openai.com/auth");
+        const auto *account = text(claims, "chatgpt_account_id");
+        if (safe_identifier(account, sizeof(work.account))) std::strcpy(work.account, account);
+    }
+    mbedtls_platform_zeroize(work.request, sizeof(work.request));
+    mbedtls_platform_zeroize(work.response, sizeof(work.response));
+}
+
+// work: Current refresh credential and buffers for authorization-code or refresh exchange.
+// rotating: True for renewal, which may return the same refresh token or omit a replacement.
+// round: Pending pairing generation, or zero when renewing the linked account.
+esp_err_t exchange(Workspace &work, bool rotating, uint32_t round = 0)
+{
+    int status = 0;
+    const auto error = request(work, kTokenUrl, "application/x-www-form-urlencoded", status);
+    if (error != ESP_OK) return error;
+    if (status == 400 || status == 401) return ESP_ERR_NOT_ALLOWED;
+    if (status != 200) return ESP_ERR_INVALID_RESPONSE;
+    const auto reply = parse(work.response);
+    const auto *access = text(reply.get(), "access_token");
+    const auto *refresh = text(reply.get(), "refresh_token");
+    if (!safe_identifier(access, sizeof(work.authorization) - 7) ||
+        (refresh != nullptr && !safe_identifier(refresh, sizeof(work.refresh))) ||
+        (refresh == nullptr && (!rotating || work.refresh[0] == '\0'))) return ESP_ERR_INVALID_RESPONSE;
+    if (round != 0 && s_round.load() != round) return ESP_ERR_INVALID_STATE;
+    if (refresh != nullptr && std::strcmp(work.refresh, refresh) != 0) {
+        char candidate[kCodexRefreshCapacity]{};
+        std::strcpy(candidate, refresh);
+        const auto store_error = store_codex_refresh(candidate);
+        if (store_error == ESP_OK) std::memcpy(work.refresh, candidate, sizeof(work.refresh));
+        mbedtls_platform_zeroize(candidate, sizeof(candidate));
+        if (store_error != ESP_OK) return store_error;
+    }
+    std::snprintf(work.authorization, sizeof(work.authorization), "Bearer %s", access);
+    set_account(work, text(reply.get(), "id_token") != nullptr ? text(reply.get(), "id_token") : access);
+    return ESP_OK;
+}
+
+// work: Private worker buffers for the pending phone login.
+// round: Current generation; cancellation invalidates the pending exchange.
+esp_err_t authorize(Workspace &work, uint32_t round)
+{
+    std::snprintf(work.request, sizeof(work.request), "{\"client_id\":\"%s\"}", kClient);
+    int status = 0;
+    auto error = request(work, kRequestUrl, "application/json", status);
+    if (error != ESP_OK) return error;
+    if (status != 200) return ESP_ERR_NOT_ALLOWED;
+
+    uint32_t interval = 5;
+    {
+        const auto reply = parse(work.response);
+        const auto *device = text(reply.get(), "device_auth_id");
+        const auto *code = text(reply.get(), "user_code");
+        if (code == nullptr) code = text(reply.get(), "usercode");
+        if (!safe_identifier(device, sizeof(work.device_id)) || !safe_identifier(code, sizeof(work.code))) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        std::strcpy(work.device_id, device);
+        std::strcpy(work.code, code);
+        const auto *poll_interval = text(reply.get(), "interval");
+        if (poll_interval != nullptr && std::strlen(poll_interval) <= 2) {
+            unsigned parsed = 0;
+            if (std::sscanf(poll_interval, "%u", &parsed) == 1 && parsed >= 1 && parsed <= 60) interval = parsed;
+        }
+    }
+    if (s_round.load() != round) return ESP_ERR_INVALID_STATE;
+    publish(CodexPairingPhase::AwaitingPhone, ESP_OK, work.code);
+    const auto deadline = esp_timer_get_time() + kPairingDurationUs;
+    while (esp_timer_get_time() < deadline && s_round.load() == round) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval * 1000U));
+        if (s_round.load() != round) break;
+        std::snprintf(work.request, sizeof(work.request), "{\"device_auth_id\":\"%s\",\"user_code\":\"%s\"}",
+            work.device_id, work.code);
+        error = request(work, kPollUrl, "application/json", status);
+        if (error != ESP_OK || status == 403 || status == 404) continue;
+        if (status != 200) return ESP_ERR_INVALID_RESPONSE;
+        const auto reply = parse(work.response);
+        const auto *code = text(reply.get(), "authorization_code");
+        const auto *verifier = text(reply.get(), "code_verifier");
+        if (!safe_identifier(code, 2048) || !safe_identifier(verifier, 512)) return ESP_ERR_INVALID_RESPONSE;
+        if (s_round.load() != round) return ESP_ERR_INVALID_STATE;
+        std::snprintf(work.request, sizeof(work.request),
+            "grant_type=authorization_code&client_id=%s&redirect_uri=https%%3A%%2F%%2Fauth.openai.com%%2Fdeviceauth%%2Fcallback"
+            "&code=%s&code_verifier=%s", kClient, code, verifier);
+        return exchange(work, false, round);
+    }
+    return s_round.load() == round ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
+}
+
+// object: Account usage object.
+// key: Requested metric. Non-finite and non-numeric values are unavailable.
+double number(const cJSON *object, const char *key)
+{
+    const auto *field = cJSON_GetObjectItemCaseSensitive(object, key);
+    return cJSON_IsNumber(field) && std::isfinite(field->valuedouble) ? field->valuedouble : -1;
+}
+
+// projection: Sample received through the device's own authenticated HTTPS session.
+// now: Monotonic receipt time, never retained across device restarts.
+void measured(LUNASHELL::ComponentSnapshot &projection, int64_t now)
+{
+    projection.health = LUNASHELL::DeviceHealth::Ready;
+    projection.data_valid = true;
+    projection.last_error = ESP_OK;
+    projection.last_attempt_at_us = now;
+    projection.last_success_at_us = now;
+}
+
+// work: Active ChatGPT session; the request reads quota and credits only.
+esp_err_t fetch_usage(Workspace &work)
+{
+    int status = 0;
+    const auto error = request(work, kUsageUrl, nullptr, status);
+    if (error != ESP_OK) return error;
+    if (status == 401) return ESP_ERR_NOT_ALLOWED;
+    if (status != 200) return ESP_ERR_INVALID_RESPONSE;
+    const auto body = parse(work.response);
+    if (!cJSON_IsObject(body.get())) return ESP_ERR_INVALID_RESPONSE;
+    LUNASHELL::CodexWeeklyLimitSnapshot weekly{};
+    LUNASHELL::CodexAccountSnapshot account{};
+    const auto *limits = cJSON_GetObjectItemCaseSensitive(body.get(), "rate_limit");
+    const auto now = esp_timer_get_time();
+    for (const char *key : {"primary_window", "secondary_window"}) {
+        const auto *window = cJSON_GetObjectItemCaseSensitive(limits, key);
+        const double reset = number(window, "reset_at");
+        const double used = number(window, "used_percent");
+        if (number(window, "limit_window_seconds") != 604800 || reset <= 0 ||
+            reset > 4102444799.0 || std::floor(reset) != reset || used < 0 || used > 100) continue;
+        measured(weekly, now);
+        weekly.reset_unix_seconds = static_cast<int64_t>(reset);
+        weekly.remaining_basis_points = static_cast<uint16_t>(std::lround((100.0 - used) * 100.0));
+        break;
+    }
+    const auto *credits = cJSON_GetObjectItemCaseSensitive(body.get(), "credits");
+    double balance = number(credits, "balance");
+    if (const auto *value = text(credits, "balance")) {
+        char *end = nullptr;
+        balance = std::strtod(value, &end);
+        if (end == value || *end != '\0') balance = -1;
+    }
+    if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(credits, "unlimited")) &&
+        std::isfinite(balance) && balance >= 0 && balance < 1e12) {
+        measured(account, now);
+        account.credits_kind = LUNASHELL::CodexCreditKind::Finite;
+        account.credit_milliunits = static_cast<uint64_t>(std::llround(balance * 1000.0));
+    }
+    return LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter(weekly, account);
+}
+
+// unused: No caller-owned payload crosses into this persistent worker.
+void worker(void *)
+{
+    auto work = std::unique_ptr<Workspace>(new (std::nothrow) Workspace{});
+    if (!work) {
+        publish(CodexPairingPhase::Error, ESP_ERR_NO_MEM);
+        for (;;) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+    const auto load_error = read_codex_refresh(work->refresh);
+    if (load_error != ESP_OK && load_error != ESP_ERR_NVS_NOT_FOUND) publish(CodexPairingPhase::Error, load_error);
+    int64_t next_read = 0;
+    for (;;) {
+        if (s_requested.exchange(false)) {
+            const auto round = s_round.load();
+            const auto error = authorize(*work, round);
+            if (s_round.load() == round) publish(error == ESP_OK ? CodexPairingPhase::Linked : CodexPairingPhase::Error, error);
+            next_read = 0;
+        }
+        if (work->refresh[0] != '\0' && esp_timer_get_time() >= next_read) {
+            auto error = work->authorization[0] == '\0' ? ESP_ERR_NOT_ALLOWED : fetch_usage(*work);
+            if (error == ESP_ERR_NOT_ALLOWED) {
+                std::snprintf(work->request, sizeof(work->request),
+                    "grant_type=refresh_token&client_id=%s&refresh_token=%s", kClient, work->refresh);
+                error = exchange(*work, true);
+                if (error == ESP_OK) error = fetch_usage(*work);
+            }
+            if (error == ESP_OK) publish(CodexPairingPhase::Linked);
+            if (error == ESP_ERR_NOT_ALLOWED) {
+                mbedtls_platform_zeroize(work->refresh, sizeof(work->refresh));
+                mbedtls_platform_zeroize(work->authorization, sizeof(work->authorization));
+                (void)LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
+                publish(CodexPairingPhase::Error, error);
+            }
+            next_read = esp_timer_get_time() + kUsageIntervalUs;
+        }
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+    }
+}
+} // namespace
+
+esp_err_t start_codex_meter()
+{
+    std::lock_guard lock(s_lock);
+    if (s_task != nullptr) return ESP_OK;
+    return xTaskCreate(worker, "CODY_codex_meter", 12288, nullptr, 2, &s_task) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+esp_err_t start_codex_pairing()
+{
+    const auto error = start_codex_meter();
+    if (error != ESP_OK) return error;
+    const auto phase = read_codex_pairing().phase;
+    if (s_requested.load() || phase == CodexPairingPhase::AwaitingPhone ||
+        phase == CodexPairingPhase::Requesting) return ESP_ERR_INVALID_STATE;
+    publish(CodexPairingPhase::Requesting);
+    s_round.fetch_add(1);
+    s_requested.store(true);
+    xTaskNotifyGive(s_task);
+    return ESP_OK;
+}
+
+void cancel_codex_pairing()
+{
+    const auto phase = read_codex_pairing().phase;
+    if (phase != CodexPairingPhase::Requesting && phase != CodexPairingPhase::AwaitingPhone) return;
+    s_round.fetch_add(1);
+    s_requested.store(false);
+    publish(CodexPairingPhase::Idle);
+    if (s_task != nullptr) xTaskNotifyGive(s_task);
+}
+
+CodexPairingView read_codex_pairing()
+{
+    std::lock_guard lock(s_lock);
+    return s_view;
+}
+
+} // namespace CODY

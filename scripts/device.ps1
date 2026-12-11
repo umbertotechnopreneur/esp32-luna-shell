@@ -25,7 +25,7 @@ Use 'help' or 'list' to discover the CLI. Runtime output belongs in artifacts/.
 param(
     [Parameter(Position = 0)]
     [ValidateSet('menu','help','list','simulator','simulator-preview','simulator-luna','boot-screens',
-        'check','generate','banner','package-simulator','clean-artifacts','codex-audio','preflight','relay',
+        'check','generate','banner','package-simulator','clean-artifacts','preflight','relay',
         'build','clean','fullclean','flash','inspect-flash','reset','monitor','capture','sd-log','endurance-read','erase',
         'reconfigure','set-target','update-lock','size','combo','ports','discovery','port-status','recover')]
     [string]$Action = 'menu',
@@ -74,13 +74,7 @@ param(
     [string]$StudioCase,
     [string]$StudioScenario,
     [switch]$StudioCapture,
-    [switch]$LiveCodex,
-    [ValidateSet('Plugin','Session','Combined')][string]$LiveCodexSource,
-    [string]$LiveCodexThread,
     [string]$PythonExecutable,
-    [string]$CodexExecutable,
-    [switch]$EnableAudioQueue,
-    [switch]$InstallAudioDependencies,
     [string]$Check = 'cody-alpha',
     [string]$Generator = 'cody-rig',
     [string[]]$ToolArguments = @()

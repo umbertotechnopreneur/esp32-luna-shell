@@ -69,7 +69,7 @@ constexpr Rect box(int x, int y, int width, int height)
 Rect key_bounds(const TextEntry &entry, uint8_t key)
 {
     switch (key) {
-    case Back:    return {49, 326, 72, 42};
+    case Back:    return entry.hide_back ? Rect{} : Rect{49, 326, 72, 42};
     case Case:    return {127, 326, 70, 42};
     case Numbers: return {200, 326, 62, 42};
     case Symbols: return {265, 326, 64, 42};
@@ -251,7 +251,7 @@ esp_err_t prepare_value(const TextEntry &entry, TextEntryView &view)
     std::memcpy(view.visible_text, entry.text + start, visible);
     return CODY2D::prepare_text_line(font, {view.visible_text, visible},
         {kFieldTextX, static_cast<int16_t>(kField.y + (kField.height - font.height) / 2)},
-        Theme::keyboard_ink, view.value);
+        view.accent ? UI::ElectricBlue::ink : Theme::keyboard_ink, view.value);
 }
 
 // bounds: Logical rectangle to examine.
@@ -286,7 +286,7 @@ esp_err_t clipped_rect(Rect area, uint16_t ink, CODY2D::Surface strip, uint16_t 
 // row: Logical y origin of the tile.
 // column: Logical x origin of the tile.
 // Exception: Preserves the first native drawing error.
-esp_err_t draw_delete(CODY2D::Surface strip, uint16_t row, uint16_t column)
+esp_err_t draw_delete(CODY2D::Surface strip, uint16_t row, uint16_t column, uint16_t ink)
 {
     constexpr int left = 361, top = 335, width = 29, height = 19;
     for (int y = std::max<int>(top, row); y < std::min<int>(top + height, row + strip.height); ++y) {
@@ -294,19 +294,36 @@ esp_err_t draw_delete(CODY2D::Surface strip, uint16_t row, uint16_t column)
         const int inset = dy;
         const bool edge = dy >= 8;
         auto error = clipped_rect(box(left + inset, y, edge ? width - inset : 3, 1),
-            Theme::keyboard_ink, strip, row, column);
+            ink, strip, row, column);
         if (error != ESP_OK) return error;
         if (edge) continue;
-        error = clipped_rect(box(left + width - 2, y, 2, 1), Theme::keyboard_ink, strip, row, column);
+        error = clipped_rect(box(left + width - 2, y, 2, 1), ink, strip, row, column);
         if (error != ESP_OK) return error;
         if (dy <= 4) {
-            error = clipped_rect(box(left + 17 - dy, y, 2, 1), Theme::keyboard_ink, strip, row, column);
+            error = clipped_rect(box(left + 17 - dy, y, 2, 1), ink, strip, row, column);
             if (error == ESP_OK) error = clipped_rect(box(left + 17 + dy, y, 2, 1),
-                Theme::keyboard_ink, strip, row, column);
+                ink, strip, row, column);
             if (error != ESP_OK) return error;
         }
     }
     return ESP_OK;
+}
+
+void style_key(CODY2D::CapsuleControl &control, uint8_t key, bool active, uint16_t accent)
+{
+    control.corner_radius = radius(key);
+    UI::style_raised_button(control, active ? UI::ButtonTone::Primary : key_tone(key));
+    if (accent) {
+        namespace Blue = UI::ElectricBlue;
+        control.top_color = key == Submit ? Blue::action_fill(accent) :
+            Blue::tint(accent, active || key == Delete ? 72 : 35);
+        control.bottom_color = key == Submit ? Blue::tint(accent, 110) :
+            Blue::tint(accent, active || key == Delete ? 46 : 20);
+        control.border_color = active || key == Submit ? accent : Blue::tint(accent, 155);
+        control.border_bottom_color = Blue::tint(accent, 77);
+        control.lip_color = Blue::tint(accent, 14);
+        control.caption.color = Blue::ink;
+    } else if (active) control.border_color = control.lip_color;
 }
 
 // view: Prepared page geometry and captions, valid until frame retirement.
@@ -318,20 +335,15 @@ esp_err_t draw_delete(CODY2D::Surface strip, uint16_t row, uint16_t column)
 esp_err_t draw_key(const TextEntryView &view, uint8_t key, CODY2D::Surface strip,
     uint16_t row, uint16_t column)
 {
-    auto bounds = view.key_bounds[key];
-    if (bounds.width == 0 || !intersects(bounds, strip, row, column)) return ESP_OK;
+    const auto &control = view.keys[key];
+    if (control.bounds.width == 0 || !intersects(control.bounds, strip, row, column)) return ESP_OK;
     if (key == Back) {
-        return UI::draw_navigation_button(keyboard_back_button(bounds), strip, row, column, 255,
-            Theme::surface_canvas);
+        return UI::draw_navigation_button(keyboard_back_button(control.bounds), strip, row, column, 255,
+            view.accent ? UI::ElectricBlue::canvas : Theme::surface_canvas, view.accent);
     }
-    const bool active = key == view.active_mode_key;
-    CODY2D::CapsuleControl control{bounds};
-    control.corner_radius = radius(key);
-    control.caption = view.captions[key];
-    UI::style_raised_button(control, active ? UI::ButtonTone::Primary : key_tone(key));
-    if (active) control.border_color = control.lip_color;
     auto error = CODY2D::draw_capsule_rows(control, strip, row, column);
-    if (error == ESP_OK && key == Delete) error = draw_delete(strip, row, column);
+    if (error == ESP_OK && key == Delete) error = draw_delete(strip, row, column,
+        view.accent ? UI::ElectricBlue::ink : Theme::keyboard_ink);
     return error;
 }
 
@@ -347,12 +359,13 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t row, uint
     auto error = CODY2D::draw_text_rows(view->title, view->title.text.length, strip, row, column);
     if (error == ESP_OK && intersects(kField, strip, row, column)) {
         CODY2D::CapsuleControl field{kField};
-        field.top_color = field.bottom_color = Theme::keyboard_field;
-        field.border_color = Theme::keyboard_field_border;
+        field.top_color = field.bottom_color = view->accent ? UI::ElectricBlue::surface : Theme::keyboard_field;
+        field.border_color = view->accent ? view->accent : Theme::keyboard_field_border;
         field.corner_radius = 13;
         field.caption = view->value;
         error = CODY2D::draw_capsule_rows(field, strip, row, column);
-        if (error == ESP_OK) error = clipped_rect({view->caret_x, 106, 2, 27}, Theme::keyboard_ink, strip, row, column);
+        if (error == ESP_OK) error = clipped_rect({view->caret_x, 106, 2, 27},
+            view->accent ? UI::ElectricBlue::ink : Theme::keyboard_ink, strip, row, column);
     }
     for (uint8_t key = 0; error == ESP_OK && key < kTextEntryKeyCount; ++key)
         error = draw_key(*view, key, strip, row, column);
@@ -453,7 +466,7 @@ void clear_text_entry_view(TextEntryView &view)
 // content: Receives the native draw callback and circle-safe bands.
 // Exception: Rejects malformed text and propagates the original font or layout error.
 esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, const char *submit_label,
-    TextEntryView &view, SceneContent &content)
+    TextEntryView &view, SceneContent &content, uint16_t accent)
 {
     content = {};
     if (title == nullptr || submit_label == nullptr || entry.limit == 0 || entry.limit > kTextEntryCapacity ||
@@ -462,19 +475,25 @@ esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, con
         if (entry.text[i] < ' ' || entry.text[i] > '~') return ESP_ERR_INVALID_ARG;
     const auto revision = view.revision + 1;
     clear_text_entry_view(view);
+    view.accent = accent;
     if (entry.mode == TextEntryMode::Numbers) view.active_mode_key = Numbers;
     else if (entry.mode == TextEntryMode::Symbols) view.active_mode_key = Symbols;
     else if (entry.uppercase) view.active_mode_key = Case;
-    auto error = centered_line(Typography::system(), span(title), {82, 60, 302, 32}, Theme::text_default, view.title);
+    auto error = centered_line(Typography::system(), span(title), {82, 60, 302, 32},
+        accent ? UI::ElectricBlue::ink : Theme::text_default, view.title);
     if (error == ESP_OK) error = prepare_value(entry, view);
     for (uint8_t key = 0; error == ESP_OK && key < kTextEntryKeyCount; ++key) {
         auto bounds = key_bounds(entry, key);
-        view.key_bounds[key] = bounds;
-        if (bounds.width == 0 || key == Back || key == Delete) continue;
-        bounds.height -= UI::kRaisedButtonLipHeight;
-        const auto label = key_label(entry, key, submit_label);
-        const auto &font = key == Page ? Typography::secondary() : Typography::system();
-        error = centered_line(font, label, bounds, Theme::keyboard_ink, view.captions[key]);
+        auto &control = view.keys[key];
+        control.bounds = bounds;
+        if (bounds.width == 0 || key == Back) continue;
+        if (key != Delete) {
+            bounds.height -= UI::kRaisedButtonLipHeight;
+            const auto label = key_label(entry, key, submit_label);
+            const auto &font = key == Page ? Typography::secondary() : Typography::system();
+            error = centered_line(font, label, bounds, Theme::keyboard_ink, control.caption);
+        }
+        style_key(control, key, key == view.active_mode_key, accent);
     }
     if (error != ESP_OK) { clear_text_entry_view(view); return error; }
     view.revision = revision;

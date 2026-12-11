@@ -23,8 +23,8 @@ SECTOR_SIZE = 0x1000
 TABLE_SIZE = SECTOR_SIZE
 OTA_OFFSET = 0x10000
 OTA_SIZE = 0x2000
-STORE_OFFSET = 0x12000
-STORE_SIZE = 0xE000
+RETIRED_OFFSET = 0x12000
+RETIRED_SIZE = 0xE000
 ERASED_WORD = 0xFFFFFFFF
 OTA_VALID = 2
 OTA_INVALID = 3
@@ -127,24 +127,15 @@ def parse_table(parser, data: bytes):
 # expected: Checked source-build partition entries and original records.
 # Raises ValueError if any existing partition would move, change or disappear.
 def validate_layout(actual, expected) -> None:
-    store = expected.get("wa_store")
-    if store is None:
-        reject("Source build does not declare the WhatsApp store")
-    item = store[0]
-    if (item.type, item.subtype, item.offset, item.size) != (1, 2, STORE_OFFSET, STORE_SIZE):
-        reject("Source build declares an unexpected WhatsApp store")
-    if struct.unpack_from("<I", store[1], 28)[0] != 0:
-        reject("Source build declares unsupported WhatsApp partition flags")
-    for name, (_, raw) in actual.items():
-        if name not in expected or expected[name][1] != raw:
-            reject("An existing partition differs from the source build")
-    extra = set(expected) - set(actual)
-    if extra not in (set(), {"wa_store"}):
-        reject("Source build adds unexpected partitions")
-    overlap = [name for name, (entry, _) in actual.items() if name != "wa_store" and
-               entry.offset < STORE_OFFSET + STORE_SIZE and entry.offset + entry.size > STORE_OFFSET]
-    if overlap:
-        reject("WhatsApp range overlaps an installed partition")
+    legacy = actual.get("wa_store")
+    if legacy is not None:
+        item, raw = legacy
+        if (item.type, item.subtype, item.offset, item.size) != (1, 2, RETIRED_OFFSET, RETIRED_SIZE) or \
+                struct.unpack_from("<I", raw, 28)[0] != 0:
+            reject("The retired data partition differs from its original layout")
+        actual = {name: row for name, row in actual.items() if name != "wa_store"}
+    if set(actual) != set(expected) or any(expected[name][1] != raw for name, (_, raw) in actual.items()):
+        reject("An existing partition differs from the source build")
     ota = actual.get("otadata")
     if ota is None or (ota[0].type, ota[0].subtype, ota[0].offset, ota[0].size) != (1, 0, OTA_OFFSET, OTA_SIZE):
         reject("Installed OTA metadata partition has an unexpected layout")
@@ -213,19 +204,10 @@ def inspect(port: str, baud: int, parser, expected, expected_mac: bytes) -> None
         esptool.attach_flash(stub)
         installed = parse_table(parser, esptool.read_flash(stub, TABLE_OFFSET, TABLE_SIZE, no_progress=True))
         validate_layout(installed, expected)
-        print("Partition layout matches the source build, allowing only the declared WhatsApp gap.")
-        print("WhatsApp partition already declared:", "yes" if "wa_store" in installed else "no")
+        print("Active partition records match the source build.")
         slot = selected_ota(esptool.read_flash(stub, OTA_OFFSET, OTA_SIZE, no_progress=True))
         print(f"Valid OTA metadata selects ota_{slot}.")
         print("The actual running slot and bootloader fallback remain unverified.")
-        gap = esptool.read_flash(stub, STORE_OFFSET, STORE_SIZE, no_progress=True)
-        if len(gap) != STORE_SIZE:
-            reject("WhatsApp gap read was incomplete")
-        blank = all(value == 0xFF for value in gap)
-        del gap
-        print("WhatsApp range entirely erased:", "yes" if blank else "no")
-        if not blank:
-            reject("WhatsApp range contains existing data; preserve it and stop")
         print("No flash write or reboot was requested; the device may remain in download mode.")
         print("Recheck physical state in the same session before any later flash operation.")
 

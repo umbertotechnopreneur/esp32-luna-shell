@@ -1,5 +1,5 @@
 > **File name** `studio.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\studio.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\cody-device\simulator\windows\studio.md`<br>
 > **Path relative to the repository root** `cody-device/simulator/windows/studio.md`
 
 [Desktop simulators](README.md) / Controlled Studio
@@ -62,60 +62,6 @@ S19 requires the compiled wake-word profile. QR pages first receive a central
 tap to reveal controls and retire that intermediate frame, before the guide
 arrow or About swipe. The destination frame and route receipt retire together;
 other declared paths remain source analysis.
-
-## Live Codex on Windows
-
-The live picker shows account limits, the weekly reset and today's tokens,
-alongside the selected chat's Context, command, active tools and Cody now.
-Open the **Combined** view from the Codex chat you want to inspect.
-
-```powershell
-./scripts/device.ps1 simulator -LiveCodex -LiveCodexSource Combined -StudioCase W03
-```
-
-| Source | What you see |
-| --- | --- |
-| **Combined** | Plugin connection, Context and activity from your selected chat, and current account limits and daily tokens. Studio asks the signed-in Codex account for missing account figures at most once a minute. |
-| **Plugin** | What the running plugin reports. Choose **C07** for the command, **C05** for active tools or **C08** for Cody now. |
-| **Session** | Measurements from the selected chat's local journal. Use `-LiveCodexThread $threadId` with Session or Combined to choose a chat explicitly. |
-
-For Plugin mode, [review the CCP hooks](../../../cody-desktop/plugins/cody-codex-plugin/README.md#install-and-review-hooks)
-in Codex and send a message in the chat you want Cody to follow. Review any
-hook Codex marks **modified** in its `/hooks` menu.
-
-Context needs a fresh measurement and a known context limit. After compaction,
-Combined waits for a new measurement from the matching chat and turn. Chat
-activity and Context expire after 120 seconds. Limits expire after 90 seconds
-or at reset, whichever comes first. Today's tokens expire after 90 seconds
-or at midnight UTC. A reported zero stays visible while current.
-
-The window and capture manifest show the source and age of account figures.
-Recognized shell actions can show their command and public arguments. Dynamic
-or multi-command scripts show the tool name. Desktop image previews are
-available in the labeled `cody-codex-replay` fixture.
-
-Press **F12** to save the visible frame. To save all seven live picker pages
-from one observation, use `-StudioCase All -StudioCapture`. The PNGs and
-their freshness manifest go under `artifacts/simulator/studio/live-codex/`.
-The capture succeeds when at least one selected page has current data.
-
-### Check Credits and pinned Context
-
-Run the live Counter check from a Codex chat with the plugin connected.
-
-```powershell
-./scripts/device.ps1 check -Check cody-connection-navigation -ToolArguments '--live-counters'
-```
-
-This check uses the native controls to browse Weekly limit reset, Context and
-Model. It opens Credits from **Codex → Statistics** when Codex reports a balance
-or vouchers. The simulator disconnects and reconnects its own feed while Context
-stays pinned. The plugin stays running. The evidence folder includes frames
-before, during and after the interruption, plus a receipt identifying the
-plugin link and the selected chat's journal as separate sources.
-
-For a repeatable countdown and quota expiry without a live account, use
-`./scripts/device.ps1 check -Check cody-quota-expiry`.
 
 ## Animation and audio
 
@@ -210,7 +156,7 @@ Run `./scripts/device.ps1 check -Check cody-connection-navigation -ToolArguments
 to exercise the same notice with the real native audio owner inside and outside
 quiet hours. The test sink measures PCM without playing sound through the PC.
 
-S05 opens the saved-network reconnect screen while Cody looks for the PC. H04 opens the actual blank standby surface. Select `atlas-v1:35B` to see Home restored after a software wake. H09 uses the experimental WhatsApp setup presenter and a local demonstration QR. V04 and `ui-v1:voice-failed` show the two final dictation outcomes, confirmed by the PC or rejected by the PC. H03 shows the active globe above its local calendar and time.
+S05 opens the saved-network reconnect screen while Cody looks for the PC. H04 opens the actual blank standby surface. Select `atlas-v1:35B` to see Home restored after a software wake. V04 and `ui-v1:voice-failed` show the two final dictation outcomes, confirmed by the PC or rejected by the PC. H03 shows the active globe above its local calendar and time.
 
 Open **BOOT menu** (H02) to inspect Settings, Notifications, Counters, About and Codex. In Settings,
 **Third party** (P22) shows component notices from the compiled profile.
@@ -383,5 +329,5 @@ Generated artifacts are retained. Cleanup remains manual and requires an
 explicit request.
 
 > **File name** `studio.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\studio.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\cody-device\simulator\windows\studio.md`<br>
 > **Path relative to the repository root** `cody-device/simulator/windows/studio.md`

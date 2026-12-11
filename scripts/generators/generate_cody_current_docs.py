@@ -44,7 +44,7 @@ CURRENT_SCOPE = (
     "Current repository source is the reference. Firmware execution, physical behavior and the private cloud service require their own verification. "
     "After VibeWare, Home can show Counter mode or the interactive Cody character. Cloud firmware integration is deferred."
 )
-SOURCE_NOTE = "Sources: docs/cody/navigation.md, layout.md, runtime.md; cody-desktop/plugins/cody-codex-plugin/README.md and protocol/CCP1.md."
+SOURCE_NOTE = "Sources: docs/cody/navigation.md, layout.md, runtime.md; docs/cody/protocol/CCP1.md."
 
 
 # text: Literal prose; markup is escaped before layout.

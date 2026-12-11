@@ -122,7 +122,7 @@ their exact filenames in 01 while retaining the ownership boundaries below.
 | --- | --- | --- |
 | 00 | docs/cody/navigation.md, layout.md, atlas sources, current scene presenters | Screen/source catalog, ID mapping, ownership and evidence inventory |
 | 01 | New provider-neutral schema/domain types; existing device model and snapshot interfaces | Entity/state tables, ownership, bounds and transition examples |
-| 02 | cody-desktop/plugins/cody-codex-plugin/protocol/CCP1.md; existing authenticated CCP owners | Logical JSON schema, wire specification, examples and recovery rules |
+| 02 | docs/cody/protocol/CCP1.md; existing authenticated CCP owners | Logical JSON schema, wire specification, examples and recovery rules |
 | 03 | Plugin mcp/ccp_activity.py, hook ingestion and hooks/hooks.json | Codex mapping table and complete broker registry |
 | 04 | Existing semantic ticket/reply owners; proposed durable ledger | Question/answer transaction design, schema and failure outcomes |
 | 05 | Canonical DeviceSnapshotService integration; proposed device domain/persistence owners | Bounded store, coherent queries and recovery implementation |

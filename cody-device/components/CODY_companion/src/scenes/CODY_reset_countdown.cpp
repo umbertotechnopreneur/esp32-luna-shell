@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "CODY_reset_countdown.hpp"
 #include "CODY_title_style.hpp"
 #include "CODY_theme_generated.hpp"
@@ -21,7 +22,9 @@ constexpr uint64_t kDaySeconds = 86400;
 constexpr uint64_t kMaxSeconds = (kMaxYear - kMinYear + 1U) * 366U * kDaySeconds;
 constexpr uint16_t kWhite = UI::Palette::text;
 constexpr uint16_t kMuted = UI::Palette::muted;
+#if !CONFIG_LUNA_SHELL_CODY_STANDALONE
 constexpr uint16_t kAccent = UI::Palette::cyan;
+#endif
 constexpr uint16_t kError = Theme::dashboard_attention;
 constexpr uint16_t kTileTop = Theme::firmware_reset_countdown_tiletop;
 constexpr uint16_t kTileBottom = Theme::firmware_reset_countdown_tilebottom;
@@ -415,6 +418,9 @@ esp_err_t prepare_metadata(ResetCountdownPresentation &presentation, const Reset
         static_cast<unsigned>(fields.hour), static_cast<unsigned>(fields.minute), timezone);
     if (date < 0 || static_cast<size_t>(date) >= sizeof(line)) { return ESP_ERR_INVALID_SIZE; }
     esp_err_t error = add_caption(presentation, Typography::secondary(), line, {73, 314, 320, 26}, kMuted);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return error;
+#else
     if (error != ESP_OK) { return error; }
     if (view.status == ResetCountdownStatus::Elapsed) { return ESP_OK; }
 
@@ -431,6 +437,7 @@ esp_err_t prepare_metadata(ResetCountdownPresentation &presentation, const Reset
     else percent = std::snprintf(line, sizeof(line), "%u.%02u%% %s", whole, fraction, label);
     if (percent < 0 || static_cast<size_t>(percent) >= sizeof(line)) { return ESP_ERR_INVALID_SIZE; }
     return add_caption(presentation, font, line, {73, 346, 320, 26}, view.saved ? kMuted : kAccent);
+#endif
 }
 
 // left: Current prepared screen source and projection.

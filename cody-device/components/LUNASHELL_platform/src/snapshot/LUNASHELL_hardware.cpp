@@ -196,6 +196,10 @@ LUNASHELL::WifiScanSnapshot &s_wifi_scan = *new (s_wifi_scan_storage) LUNASHELL:
 // never enlarge full hardware copies or enter generic diagnostics.
 LUNASHELL::CodexWeeklyLimitSnapshot s_codex_weekly_limit{};
 LUNASHELL::CodexAccountSnapshot s_codex_account{};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+LUNASHELL::CodexWeeklyLimitSnapshot s_direct_weekly_limit{};
+LUNASHELL::CodexAccountSnapshot s_direct_codex_account{};
+#endif
 LUNASHELL::CodexVoucherSnapshot s_codex_vouchers{};
 LUNASHELL::CodexTokenIntervalsSnapshot s_codex_token_intervals{};
 uint64_t s_codex_token_series = 0;
@@ -2940,9 +2944,11 @@ namespace {
 // stored: Canonical account projection, read only while the snapshot mutex is held.
 // output: Receives the bounded, independently aged observation.
 // operation: Diagnostic description for snapshot lock errors.
+// direct: Standalone meter reads have an HTTPS observation lease independent of CCP.
 // Exception: Returns the original lock/release error before replacing output.
 template <typename Observation>
-esp_err_t read_codex_account_sample(const Observation &stored, Observation &output, const char *operation)
+esp_err_t read_codex_account_sample(const Observation &stored, Observation &output, const char *operation,
+    bool direct = false)
 {
     const esp_err_t error = take_snapshot_mutex(kSnapshotMutexTimeoutTicks, operation);
     if (error != ESP_OK) {
@@ -2955,7 +2961,18 @@ esp_err_t read_codex_account_sample(const Observation &stored, Observation &outp
     if (release_error != ESP_OK) {
         return release_error;
     }
-    age_codex_account_sample(current, current.source_age_at_receive_ms, link_ready, now_us);
+    if (direct) {
+        constexpr uint64_t kDirectMeterLeaseUs = 90'000'000;
+        if (current.data_valid && (current.last_success_at_us <= 0 || now_us < current.last_success_at_us ||
+            static_cast<uint64_t>(now_us - current.last_success_at_us) >= kDirectMeterLeaseUs)) {
+            current.data_valid = false;
+            current.data_stale = true;
+            current.health = DeviceHealth::Degraded;
+            current.last_error = ESP_ERR_TIMEOUT;
+        }
+    } else {
+        age_codex_account_sample(current, current.source_age_at_receive_ms, link_ready, now_us);
+    }
     output = current;
     return ESP_OK;
 }
@@ -3084,7 +3101,11 @@ esp_err_t DeviceSnapshotService::reportCodexLink(const CodexLinkSnapshot &codex_
 // Exception: Returns the original canonical mutex error.
 esp_err_t DeviceSnapshotService::readCodexWeeklyLimit(CodexWeeklyLimitSnapshot &limit) const
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return read_codex_account_sample(s_direct_weekly_limit, limit, "Direct Codex weekly allowance read", true);
+#else
     return read_codex_account_sample(s_codex_weekly_limit, limit, "Codex weekly allowance read");
+#endif
 }
 
 // limit: Synchronously borrowed observation from the authenticated CCP worker.
@@ -3096,11 +3117,33 @@ esp_err_t DeviceSnapshotService::reportCodexWeeklyLimit(const CodexWeeklyLimitSn
     }, SnapshotPublicationPolicy::Optional);
 }
 
+// limit: Weekly allowance projected from the authenticated Standalone usage response.
+// account: Credit balance from the same response.
+// Exception: Returns the original publication error.
+esp_err_t DeviceSnapshotService::reportDirectCodexMeter(
+    const CodexWeeklyLimitSnapshot &limit, const CodexAccountSnapshot &account)
+{
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return ::update_snapshot([&](DeviceSnapshot &) {
+        s_direct_weekly_limit = limit;
+        s_direct_codex_account = account;
+    }, SnapshotPublicationPolicy::Optional);
+#else
+    (void)limit;
+    (void)account;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
 // account: Receives the bounded account projection after both lock operations succeed.
 // Exception: Returns the original canonical mutex error.
 esp_err_t DeviceSnapshotService::readCodexAccount(CodexAccountSnapshot &account) const
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return read_codex_account_sample(s_direct_codex_account, account, "Direct Codex account read", true);
+#else
     return read_codex_account_sample(s_codex_account, account, "Codex account read");
+#endif
 }
 
 // vouchers: Receives the complete bounded projection after both lock operations succeed.

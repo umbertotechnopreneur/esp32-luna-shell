@@ -41,7 +41,7 @@ enum class Route : uint8_t {
     PrPending21 = 64, ChecksRunning22 = 65, ChecksFailed23 = 66, CheckFailures24 = 67,
     DecisionNotice26 = 68, DecisionChoices27 = 69, DecisionConfirm27 = 70,
     DecisionWaiting = 71, ReplySent31 = 72, CodexNotice = 73, ApprovalOnPc = 74, EventUnavailable = 75,
-    DecisionQueue = 76, WhatsAppSetup = 77, MuseGreeting = 78, MuseSetup = 79, OpenAISetup = 80
+    DecisionQueue = 76, MuseGreeting = 78, MuseSetup = 79, OpenAISetup = 80
 };
 enum class EventStage : uint8_t { Notice = 0, Choices = 1, Confirm = 2, Waiting = 3, Failures = 4, Questions = 5 };
 enum class EventRetry : uint8_t { None = 0, Reply = 2, Dismiss = 3 };

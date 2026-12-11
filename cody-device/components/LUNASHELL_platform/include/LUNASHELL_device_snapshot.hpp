@@ -1491,6 +1491,10 @@ public:
     // limit: Authenticated owner projection, including unavailable source results.
     // Exception: Returns the original canonical publication error.
     esp_err_t reportCodexWeeklyLimit(const CodexWeeklyLimitSnapshot &limit);
+    // limit: Weekly limit from the authenticated Standalone HTTPS response.
+    // account: Same-response account data, including unavailable credit balances.
+    // Exception: Returns the original publication error.
+    esp_err_t reportDirectCodexMeter(const CodexWeeklyLimitSnapshot &limit, const CodexAccountSnapshot &account);
     // account: Current authenticated App Server projection, with missing fields explicit.
     // Exception: Returns the original canonical lock or release error.
     esp_err_t readCodexAccount(CodexAccountSnapshot &account) const;

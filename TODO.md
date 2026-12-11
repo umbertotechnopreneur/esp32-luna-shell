@@ -166,26 +166,6 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - Native regression fixture changes are source-only until separately authorized
   execution. Build, simulator and physical acceptance remain pending.
 
-## Direct WhatsApp notifications
-
-- The opt-in [experimental protocol owner](cody-device/experimental/whatsapp/README.md)
-  is connected in source to the Connections QR page, live message banner and an
-  original two-note cue. It attempts to resume a registered session after Wi-Fi
-  and valid time are available. The four partition tables reserve a previously
-  unallocated 56 KiB gap without moving existing partitions. Build integration,
-  memory headroom, QR scanning, message delivery, reconnect, cue sound, NVS
-  capacity, key protection and recovery after interrupted writes or power loss
-  remain unverified. The upstream project recommends a much larger NVS store.
-- The generic device service retains the latest 32 local notification records in RAM,
-  with exact IDs, read state, coherent paging and an overflow counter. Reading
-  history does not replay the cue or touch credentials. WhatsApp publishes the
-  semantic `Message` type and its source label; the shared type selects the icon.
-  History lasts for the current boot. Notifications and its shared detail now
-  project local and remote sources with independent identities; offline
-  access, paging, exact-ID read confirmation and sound have static source
-  review only and have not been tested on a device. The current list puts local
-  history before the broker's ordering; read local records remain in that section.
-
 ## First-run tour
 
 - Build and physically verify the revised Welcome, connection choices, offline
@@ -223,8 +203,8 @@ Work is tracked on `feat/cody-vNext`. Keep the status below aligned with the [ph
 | Phase | State and remaining work |
 | --- | --- |
 | CODY-NEXT-00 | [Screen inventory](docs/cody/screen-catalog.md) accepted at G01/G02. Route and hardware acceptance remain in 09/11. |
-| CODY-NEXT-01 | Domain contract reviewed at G01/G02; see the [domain types](cody-device/components/CODY_domain/include/CODY_domain_types.hpp) and [state protocol](cody-desktop/plugins/cody-codex-plugin/protocol/CODY_STATE_V1.md). Compile headers and verify memory layout and runtime behavior. |
-| CODY-NEXT-02 | [Protocol, schema and examples](cody-desktop/plugins/cody-codex-plugin/protocol/CODY_STATE_V1.md) reviewed at G01/G02. Execute the schema, compile helpers and verify the live protocol. |
+| CODY-NEXT-01 | Domain contract reviewed at G01/G02; see the [domain types](cody-device/components/CODY_domain/include/CODY_domain_types.hpp) and [state protocol](docs/cody/protocol/CODY_STATE_V1.md). Compile headers and verify memory layout and runtime behavior. |
+| CODY-NEXT-02 | [Protocol, schema and examples](docs/cody/protocol/CODY_STATE_V1.md) reviewed at G01/G02. Execute the schema, compile helpers and verify the live protocol. |
 | CODY-NEXT-14 | Portable store, firmware/host composition, Muse frame boundary and Waveshare descriptor wired. Review current-target capacity, OS boundaries and scenario integration before G01. |
 | CODY-NEXT-03 | Broker restores stable records and history under a new epoch and serves bounded state-v1 pages. Complete question correlation and executed acceptance. |
 | CODY-NEXT-04 | Broker preserves exact question, answer and confirmation evidence. Signed CCP1 owns delivery. Complete native turn correlation, state-v1 question publication and restart/race acceptance. |

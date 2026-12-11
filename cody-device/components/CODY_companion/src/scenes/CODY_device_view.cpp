@@ -6,6 +6,7 @@
 #include "CODY_ui_components.hpp"
 #include "CODY_home_dashboard.hpp"
 #include "CODY_voice_waveform.hpp"
+#include "CODY_onboarding.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -23,6 +24,7 @@ namespace {
 
 constexpr char kTag[] = "CODY_device_view";
 constexpr DamageRect kMessageBounds{73, 84, 393, 382};
+constexpr CODY2D::Rect kPairingQrBounds{73, 73, 320, 320};
 constexpr CODY2D::Rect kHeading{73, 88, 320, 58};
 constexpr CODY2D::Rect kStatus{73, 155, 320, 40};
 constexpr CODY2D::Rect kDetail{73, 202, 320, 28};
@@ -109,6 +111,10 @@ esp_err_t draw_message_rows(const void *state, CODY2D::Surface strip, uint16_t f
     }
     const auto &plain = *static_cast<const PlainView *>(state);
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (plain.layout == DeviceMessageLayout::CodexPairingQr)
+        return draw_codex_pairing_qr(kPairingQrBounds, strip, first_row, first_column);
+#endif
     for (const auto &line : plain.captions) {
         if (line.valid) {
             const auto error = CODY2D::draw_text_rows(line, line.text.length, strip, first_row, first_column);
@@ -132,7 +138,8 @@ esp_err_t draw_message_rows(const void *state, CODY2D::Surface strip, uint16_t f
 // frame: Receives the borrowed message renderer and damage bounds.
 void attach_message(const PlainView &plain, DeviceFrameContent &frame)
 {
-    frame.content.bounds = kMessageBounds;
+    frame.content.bounds = plain.layout == DeviceMessageLayout::CodexPairingQr ?
+        DamageRect{kPairingQrBounds.x, kPairingQrBounds.y, 393, 393} : kMessageBounds;
     frame.content.revision = plain.revision;
     frame.content.state = &plain;
     frame.content.draw_rows = draw_message_rows;
@@ -537,19 +544,23 @@ esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
     const bool voice_layout = layout == DeviceMessageLayout::Voice || layout == DeviceMessageLayout::VoiceCountdown;
     const bool voice_failure = layout == DeviceMessageLayout::VoiceFailure;
     const bool voice_result = voice_failure || layout == DeviceMessageLayout::VoiceDelivered;
+    const bool pairing_status = layout == DeviceMessageLayout::CodexPairingStatus;
     esp_err_t error = ESP_OK;
     const auto *heading_text = plain.text[0].data();
     if (heading_text[0] != '\0') {
         error = prepare_styled_title({heading_text, static_cast<uint16_t>(std::strlen(heading_text))},
+            pairing_status ? CODY2D::Rect{73, 84, 320, 43} :
             voice_layout || voice_result ? kVoiceHeading : kHeading, plain.title, 3, true);
     }
     if (error == ESP_OK) {
         error = prepare_line(plain.text[1].data(), SceneData::body_font,
+            pairing_status ? CODY2D::Rect{73, 322, 320, 28} :
             voice_result ? kVoiceResultStatus : voice_layout ? kVoiceStatus : kStatus,
             voice_failure ? kAttention : voice_result ? kOnline : kAccent, plain.captions[0]);
     }
     if (error == ESP_OK) {
         error = prepare_line(plain.text[2].data(), SceneData::body_font,
+            pairing_status ? CODY2D::Rect{73, 354, 320, 26} :
             voice_result ? kVoiceResultDetail : voice_layout ? kVoiceDetail : kDetail,
             kMuted, plain.captions[1]);
     }

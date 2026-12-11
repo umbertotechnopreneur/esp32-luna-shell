@@ -22,7 +22,8 @@ class AnimationTransport:
         def worker() -> None:
             with self._lock:
                 try:
-                    plugin = Path(__file__).resolve().parents[3] / "cody-desktop" / "plugins" / "cody-codex-plugin" / "mcp"
+                    from cody_external_peer import external_peer_root
+                    plugin = external_peer_root() / "mcp"
                     if str(plugin) not in sys.path:
                         sys.path.insert(0, str(plugin))
                     import ccp_runtime

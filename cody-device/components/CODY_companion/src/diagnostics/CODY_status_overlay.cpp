@@ -43,9 +43,11 @@ constexpr bool kShowPcStatus = false;
 constexpr bool kShowPcStatus = true;
 #endif
 // Center the active group below the arcs. The damage bounds cover both layouts.
-constexpr uint16_t kBatteryLeft = kShowPcStatus ? 171 : 196;
+constexpr uint16_t kBatteryLeft = 171;
 constexpr uint16_t kBatteryTop = 40;
-constexpr uint16_t kWifiLeft = kShowPcStatus ? 221 : 246;
+constexpr uint16_t kBatteryLabelLeft = 205;
+constexpr uint16_t kBatteryLabelTop = 42;
+constexpr uint16_t kWifiLeft = kShowPcStatus ? 221 : 264;
 constexpr uint16_t kWifiTop = 39;
 constexpr uint16_t kCodexLeft = 267;
 constexpr uint16_t kCodexTop = 38;
@@ -400,6 +402,9 @@ esp_err_t prepare_status_overlay(const LUNASHELL::HardwareStatus &observation,
         } else if (battery.level_percent_valid && battery.level_percent >= 0 && battery.level_percent <= 100) {
             next.battery_percent_valid = true;
             next.battery_percent = static_cast<uint8_t>(battery.level_percent);
+            if constexpr (!kShowPcStatus)
+                std::snprintf(next.battery_label.data(), next.battery_label.size(), "%u%%",
+                    static_cast<unsigned>(next.battery_percent));
             next.battery_tone = battery.level_percent <= 15 ? StatusTone::Fault :
                 battery.level_percent <= 50 ? StatusTone::Warning : StatusTone::Ready;
         } else {
@@ -480,6 +485,11 @@ esp_err_t draw_opaque_status_rows(const StatusOverlay &overlay,
                         CODY2D::rgb565_native_to_stored(overlay.codex_connected ? kReady : kMuted, strip.byte_order));
     }
     draw_wifi(overlay.wifi_bars, overlay.wifi_tone == StatusTone::Missing, strip, first_row, first_column, wifi_color);
+    if constexpr (!kShowPcStatus) {
+        if (overlay.battery_percent_valid)
+            return draw_text(overlay.battery_label.data(), kBatteryLabelLeft, kBatteryLabelTop, 2,
+                strip, first_row, first_column, battery_color);
+    }
     return ESP_OK;
 }
 

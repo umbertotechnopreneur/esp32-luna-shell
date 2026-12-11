@@ -34,12 +34,11 @@ function Get-DeviceActionParameters {
         help = @(); list = @(); 'clean-artifacts' = @('BuildDir')
         preflight = @('IdfPath','ToolsPath','PythonExe')
         relay = @('RelayRoot','RelayOperation','RelayConfig','RelayRevision','BuildMode','Jobs','WaitSeconds')
-        simulator = @('DeviceRuntime','DeviceScenario','StudioCase','StudioScenario','StudioCapture','LiveCodex','LiveCodexSource','LiveCodexThread','PythonExecutable')
+        simulator = @('DeviceRuntime','DeviceScenario','StudioCase','StudioScenario','StudioCapture','PythonExecutable')
         'simulator-preview' = @('Screen','Rotation','AtMs','SafeGuide','OutputPath','Ccp','PythonExecutable')
         'boot-screens' = @('Rotation','AtMs','SafeGuide','PythonExecutable')
         'simulator-luna' = @('PythonExecutable','ToolArguments')
         'package-simulator' = @()
-        'codex-audio' = @('CodexExecutable','EnableAudioQueue','InstallAudioDependencies','PythonExecutable')
         check = @('Check','PythonExecutable','ToolArguments')
         generate = @('Generator','PythonExecutable','ToolArguments')
         banner = @('ToolArguments')
@@ -93,17 +92,7 @@ function Assert-DeviceActionParameters($RequestedAction, $BoundParameters, $Cont
     }
     $studioRequested = $BoundParameters.ContainsKey('StudioCase') -or
         $BoundParameters.ContainsKey('StudioScenario') -or $BoundParameters.StudioCapture
-    if ($BoundParameters.LiveCodex) {
-        if ($BoundParameters.DeviceRuntime -or $BoundParameters.DeviceScenario -or $BoundParameters.StudioScenario) {
-            throw 'Live Codex reads the selected PC source and cannot use a device or controlled Studio scenario.'
-        }
-        if ($BoundParameters.LiveCodexThread -and $BoundParameters.LiveCodexSource -notin @('Session','Combined')) {
-            throw '-LiveCodexThread requires -LiveCodexSource Session or Combined.'
-        }
-    } elseif ($BoundParameters.LiveCodexSource -or $BoundParameters.LiveCodexThread) {
-        throw '-LiveCodexSource and -LiveCodexThread require -LiveCodex.'
-    }
-    if ($studioRequested -and -not $BoundParameters.LiveCodex) {
+    if ($studioRequested) {
         foreach ($liveOption in @('DeviceRuntime','DeviceScenario')) {
             if ($BoundParameters.ContainsKey($liveOption)) {
                 throw "-$liveOption cannot be combined with controlled Studio scenarios."
@@ -134,8 +123,14 @@ function Get-DeviceTools([ValidateSet('checks','generators')][string]$Group) {
           'cody_studio_inspection_checks', 'cody_studio_maintenance_checks',
           'cody_studio_statistics_checks', 'cody_studio_voice_checks')
     } else { @('minify_json_tree', 'package_cody_boot') }
+    $externalPeerTools = @('verify_cody_ccp','verify_cody_ccp_simulator','verify_cody_runtime',
+        'verify_cody_character_studio','verify_cody_voice_gateway','verify_cody_voice_input',
+        'verify_cody_voice_provider','verify_cody_studio_conversation','verify_cody_studio_plugin',
+        'verify_cody_audio_setup','verify_cody_audio_queue','verify_cody_hook_discovery',
+        'verify_cody_codex_replay','generate_cody_navigation_review')
     Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "scripts/$Group") -File |
         Where-Object { $_.Extension -in @('.py','.ps1') -and
+            ($env:CODY_CCP_PLUGIN_ROOT -or $_.BaseName -cnotin $externalPeerTools) -and
             ($_.BaseName -cmatch $prefix -or $_.BaseName -cin $explicitTools) } |
         ForEach-Object {
             $name = $_.BaseName -replace '^(verify_|generate_|generate-)', '' -replace '_','-'
@@ -240,16 +235,6 @@ function Invoke-DeviceCommand([string]$RequestedAction, [hashtable]$Options, [sc
                 -StoredLog $storedLog -Destination $Options.OutputPath -ResponseTimeoutSeconds $responseTimeout
         }
         'simulator' {
-            if ($Options.LiveCodex) {
-                $arguments = @()
-                if ($Options.LiveCodexSource) { $arguments += @('--source',$Options.LiveCodexSource.ToLowerInvariant()) }
-                if ($Options.LiveCodexThread) { $arguments += @('--thread',$Options.LiveCodexThread) }
-                if ($Options.StudioCase) { $arguments += @('--page',$Options.StudioCase) }
-                if ($Options.StudioCapture) { $arguments += '--capture' }
-                if (-not $Options.StudioCapture -and $BeforeInteractiveLaunch) { & $BeforeInteractiveLaunch }
-                Invoke-HostTool (Join-Path $ProjectRoot 'cody-device/simulator/windows/cody_studio_plugin_live.py') $arguments $Options.PythonExecutable
-                break
-            }
             if ($Options.ContainsKey('StudioCase') -or $Options.ContainsKey('StudioScenario') -or $Options.StudioCapture) {
                 # Build separately so a stale runtime cannot silently become current.
                 $arguments = @()
@@ -265,10 +250,16 @@ function Invoke-DeviceCommand([string]$RequestedAction, [hashtable]$Options, [sc
                 Join-Path $ProjectRoot 'cody-device/simulator/windows/scenarios/cody-native-first-boot.json'
             }
             $graphicsTool = Find-DeviceTool 'generators' 'cody-simulator-graphics'
-            Invoke-HostTool $graphicsTool.Path @('--device-runtime') $Options.PythonExecutable
-            if ($BeforeInteractiveLaunch) { & $BeforeInteractiveLaunch }
-            Invoke-HostTool (Join-Path $ProjectRoot 'cody-device/simulator/windows/cody_simulator.py') `
-                @('--device-runtime','--device-scenario',$scenario) $Options.PythonExecutable
+            $previousSimulatorProfile = $env:CODY_SIMULATOR_PROFILE
+            try {
+                $env:CODY_SIMULATOR_PROFILE = 'standalone'
+                Invoke-HostTool $graphicsTool.Path @('--device-runtime','--standalone') $Options.PythonExecutable
+                if ($BeforeInteractiveLaunch) { & $BeforeInteractiveLaunch }
+                Invoke-HostTool (Join-Path $ProjectRoot 'cody-device/simulator/windows/cody_simulator.py') `
+                    @('--device-runtime','--device-scenario',$scenario) $Options.PythonExecutable
+            } finally {
+                $env:CODY_SIMULATOR_PROFILE = $previousSimulatorProfile
+            }
         }
         { $_ -in @('simulator-preview','boot-screens') } {
             # Both the Muse avatar and VibeWare use the current native graphics driver.
@@ -299,13 +290,6 @@ function Invoke-DeviceCommand([string]$RequestedAction, [hashtable]$Options, [sc
         }
         'simulator-luna' { Invoke-HostTool (Join-Path $ProjectRoot 'cody-device/simulator/windows/lunashell_simulator.py') $Options.ToolArguments $Options.PythonExecutable }
         'package-simulator' { Invoke-HostTool (Join-Path $ProjectRoot 'scripts/commands/package-simulator.ps1') @() '' }
-        'codex-audio' {
-            $audioOptions = @{}
-            foreach ($key in (Get-DeviceActionParameters)['codex-audio']) {
-                if ($Options.ContainsKey($key)) { $audioOptions[$key] = $Options[$key] }
-            }
-            & (Join-Path $ProjectRoot 'scripts/commands/codex-audio.ps1') @audioOptions
-        }
         'check' {
             $name = if ($Options.Check) { $Options.Check } else { 'cody-alpha' }
             $tool = Find-DeviceTool 'checks' $name

@@ -13,6 +13,7 @@ namespace CODY {
 namespace {
 constexpr char kStorageKey[] = "voice_key_v1";
 constexpr char kWrappingKey[] = "voice_wrap_key";
+constexpr char kCodexRefreshKey[] = "codex_refresh";
 
 struct CredentialRecord {
     uint8_t nonce[12]{};
@@ -101,6 +102,53 @@ esp_err_t read_openai_credential(char (&key)[kOpenAICredentialCapacity])
     psa_destroy_key(id);
     if (status == PSA_SUCCESS && clear_size == sizeof(key) && valid_openai_credential(key)) return ESP_OK;
     mbedtls_platform_zeroize(key, sizeof(key));
+    return ESP_ERR_INVALID_RESPONSE;
+}
+
+// token: Bounded refresh token. Stored separately from the voice project key.
+// Exception: Preserves storage and key errors; invalid tokens are rejected before writing.
+esp_err_t store_codex_refresh(const char (&token)[kCodexRefreshCapacity])
+{
+    if (token[0] == '\0' || std::memchr(token, '\0', sizeof(token)) == nullptr) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_key_lock);
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    auto error = import_wrapping_key(PSA_KEY_USAGE_ENCRYPT, true, id);
+    if (error != ESP_OK) return error;
+
+    uint8_t record[12 + kCodexRefreshCapacity + 16]{};
+    size_t count = 0;
+    auto status = psa_generate_random(record, 12);
+    if (status == PSA_SUCCESS) {
+        status = psa_aead_encrypt(id, PSA_ALG_GCM, record, 12,
+            reinterpret_cast<const uint8_t *>(kCodexRefreshKey), sizeof(kCodexRefreshKey),
+            reinterpret_cast<const uint8_t *>(token), sizeof(token), record + 12, sizeof(record) - 12, &count);
+    }
+    psa_destroy_key(id);
+    if (status != PSA_SUCCESS || count != sizeof(record) - 12) return ESP_FAIL;
+    return LUNASHELL::UserSettingsService::instance().setBlob(kCodexRefreshKey, record, sizeof(record));
+}
+
+// token: Caller-owned destination. Cleared on any failure.
+// Exception: Preserves original read errors and rejects unauthenticated or incomplete storage.
+esp_err_t read_codex_refresh(char (&token)[kCodexRefreshCapacity])
+{
+    std::lock_guard<std::mutex> lock(s_key_lock);
+    mbedtls_platform_zeroize(token, sizeof(token));
+    uint8_t record[12 + kCodexRefreshCapacity + 16]{};
+    auto error = LUNASHELL::UserSettingsService::instance().getBlobExact(kCodexRefreshKey, record, sizeof(record));
+    if (error != ESP_OK) return error;
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    error = import_wrapping_key(PSA_KEY_USAGE_DECRYPT, false, id);
+    if (error != ESP_OK) return error;
+
+    size_t count = 0;
+    const auto status = psa_aead_decrypt(id, PSA_ALG_GCM, record, 12,
+        reinterpret_cast<const uint8_t *>(kCodexRefreshKey), sizeof(kCodexRefreshKey),
+        record + 12, sizeof(record) - 12, reinterpret_cast<uint8_t *>(token), sizeof(token), &count);
+    psa_destroy_key(id);
+    if (status == PSA_SUCCESS && count == sizeof(token) && token[0] != '\0' &&
+        std::memchr(token, '\0', sizeof(token)) != nullptr) return ESP_OK;
+    mbedtls_platform_zeroize(token, sizeof(token));
     return ESP_ERR_INVALID_RESPONSE;
 }
 } // namespace CODY

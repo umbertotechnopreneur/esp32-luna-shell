@@ -22,7 +22,8 @@ from types import SimpleNamespace
 from cody_native_runtime import ROOT
 from cody_native_snapshot import checked
 
-sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 from ccp_server import EventPeer
 from ccp_voice_input import HEADER, MAX_PCM, VoiceInputServer
 from ccp_voice_playback import VoicePlayback

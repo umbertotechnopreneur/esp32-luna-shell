@@ -1,5 +1,5 @@
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\scripts\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\scripts\README.md`<br>
 > **Path relative to the repository root** `scripts/README.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -167,7 +167,7 @@ the failed result before offering another operation.
 
 Use `simulator` to interact with the native firmware UI. Press F12 to capture a live frame. Use `simulator -StudioCase P04 -StudioCapture` for a controlled native capture of Display settings. [Native runtime preparation and controls](../cody-device/simulator/windows/README.md#use-the-simulator)
 
-The separate `simulator-preview -Ccp` command opens the legacy desktop inspector with its CCP panel and loopback CCP1 endpoint
+With an external Companion plugin selected through `CODY_CCP_PLUGIN_ROOT`, `simulator-preview -Ccp` opens the legacy CCP panel and loopback CCP1 endpoint
 at `127.0.0.1:42117`. Discovery includes it only through explicit
 `include_simulator:true`; the default targets physical devices. Host network,
 pairing and activity remain labelled `SIMULATED` and do not reproduce every
@@ -175,8 +175,7 @@ native onboarding gesture. Protected state survives transient cleanup in
 `artifacts/cody-simulator-state/` on Windows and
 `artifacts/cody-simulator-state-linux/` on Linux.
 
-See the [simulator guide](../cody-device/simulator/windows/README.md) for controls and limits
-and the [CCP guide](../cody-desktop/plugins/cody-codex-plugin/README.md) for installation/trust.
+See the [simulator guide](../cody-device/simulator/windows/README.md) for preview controls and the [CCP specification](../docs/cody/protocol/CCP1.md) for Companion protocol details.
 
 ## Optional speech assets
 
@@ -348,5 +347,5 @@ and `artifacts/reports/size.<format>`.
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\scripts\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\scripts\README.md`<br>
 > **Path relative to the repository root** `scripts/README.md`

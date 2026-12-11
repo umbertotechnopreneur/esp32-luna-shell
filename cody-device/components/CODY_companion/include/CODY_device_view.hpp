@@ -16,7 +16,9 @@
 
 namespace CODY {
 
-enum class DeviceMessageLayout : uint8_t { Compact, Dashboard, Voice, VoiceCountdown, VoiceDelivered, VoiceFailure };
+enum class DeviceMessageLayout : uint8_t {
+    Compact, Dashboard, Voice, VoiceCountdown, VoiceDelivered, VoiceFailure, CodexPairingQr, CodexPairingStatus
+};
 
 // The display owner retains prepared text and controls until its frame retires.
 struct PlainView {

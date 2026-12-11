@@ -4,7 +4,7 @@
 
 The C++17 headers define typed identities, field evidence, relationships,
 capacity budgets and preliminary revision decisions. The [Cody overview](../../../docs/cody/runtime.md#the-road-ahead)
-introduces the domain. The [state protocol](../../../cody-desktop/plugins/cody-codex-plugin/protocol/CODY_STATE_V1.md)
+introduces the domain. The [state protocol](../../../docs/cody/protocol/CODY_STATE_V1.md)
 defines the wire format and security boundary.
 
 | Layer | Current owner and boundary |

@@ -4,6 +4,7 @@ The native device runtime owns every display pixel. This window only transports
 completed frames and input; it never constructs a device screen in Python.
 """
 
+import os
 import time
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from cody_native_capture import capture_completed_frame
 from cody_native_display import NativeDisplayError
 from cody_native_snapshot_editor import SnapshotEditor
 from cody_native_runtime import ROOT
+from cody_preview_layout import SIZE, enlarge_framebuffer
+from cody_ui_dpi import configure_tk_scaling, prepare_display
 
 
 # No parameters: create an isolated controlled session inside the running product.
@@ -31,14 +34,18 @@ def open_controlled_studio():
 # studio_scenario: Optional versioned controlled scenario prepared by the shared runner.
 # Exception: Preserves native rendering/input failures; no alternate renderer is used.
 def run_native_window(device, studio_scenario=None):
+    prepare_display()
     if studio_scenario is not None:
         from cody_studio_window import StudioWindow
         root = tk.Tk()
+        configure_tk_scaling(root)
         StudioWindow(root, device, studio_scenario)
         root.mainloop()
         return
     root = tk.Tk()
+    configure_tk_scaling(root)
     root.title("Cody Studio — SIMULATED")
+    root.minsize(SIZE, SIZE)
     menu = tk.Menu(root)
     simulator_menu = tk.Menu(menu, tearoff=False)
     simulator_menu.add_command(label="Open controlled P04 Studio…", command=open_controlled_studio)
@@ -61,12 +68,13 @@ def run_native_window(device, studio_scenario=None):
             voice_enabled.set(voice_fixture is not None)
             messagebox.showerror("Simulated voice", str(error), parent=root)
 
-    simulator_menu.add_checkbutton(label="Simulated microphone and offline echo", variable=voice_enabled,
-                                   command=toggle_voice)
+    if os.environ.get("CODY_CCP_PLUGIN_ROOT"):
+        simulator_menu.add_checkbutton(label="Simulated Companion microphone and offline echo", variable=voice_enabled,
+                                       command=toggle_voice)
     menu.add_cascade(label="Simulator", menu=simulator_menu)
     display_menu = tk.Menu(menu, tearoff=False)
     display_mode = tk.StringVar(value="fit")
-    display_menu.add_radiobutton(label="Keep proportions", variable=display_mode, value="fit")
+    display_menu.add_radiobutton(label="Pixel-perfect (integer zoom)", variable=display_mode, value="fit")
     display_menu.add_radiobutton(label="Fill window (stretch)", variable=display_mode, value="stretch")
     menu.add_cascade(label="Display", menu=display_menu)
     root.configure(menu=menu)
@@ -124,10 +132,12 @@ def run_native_window(device, studio_scenario=None):
             if display_mode.get() == "stretch":
                 width, height = viewport_width, viewport_height
             else:
-                width = height = min(viewport_width, viewport_height)
+                width = height = SIZE * max(1, min(viewport_width, viewport_height) // SIZE)
             layout = ((viewport_width - width) // 2, (viewport_height - height) // 2, width, height)
             if revision != state["revision"] or layout != state["layout"]:
-                state["photo"] = ImageTk.PhotoImage(frame.resize((width, height), Image.Resampling.NEAREST))
+                pixels = (enlarge_framebuffer(frame, width // SIZE) if display_mode.get() == "fit"
+                          else frame.resize((width, height), Image.Resampling.NEAREST))
+                state["photo"] = ImageTk.PhotoImage(pixels)
                 if state["item"] is None:
                     state["item"] = canvas.create_image(layout[0], layout[1], anchor="nw", image=state["photo"])
                 else:

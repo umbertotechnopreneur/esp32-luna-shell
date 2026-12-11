@@ -1,5 +1,5 @@
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\README.md`<br>
 > **Path relative to the repository root** `docs/cody/README.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -15,7 +15,6 @@ Cody is a little companion for your desk and your work with Codex. It brings a p
 ## Use Cody
 
 - [Set up Cody, open the menu or answer a question](navigation.md)
-- [Link Cody to Codex](../../cody-desktop/plugins/cody-codex-plugin/README.md#get-started)
 - [Try Cody in the simulator](../../cody-device/simulator/windows/README.md)
 - [Meet Cody and learn its reactions](behavior.md)
 - [Recognize expressions and symbols](personality-icons.md)
@@ -39,5 +38,5 @@ Made with curiosity, personality and a love of technology. Discover the [VibeWar
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\README.md`<br>
 > **Path relative to the repository root** `docs/cody/README.md`

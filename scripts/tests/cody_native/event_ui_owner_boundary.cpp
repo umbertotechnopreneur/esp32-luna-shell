@@ -18,7 +18,6 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "CODY_whatsapp_service.hpp"
 #include "CODY_settings.hpp"
 #include "CODY_settings_service.hpp"
 #include "CODY_codex_audio.hpp"
@@ -78,25 +77,6 @@ namespace CODY {
 // theme_id: No character theme is selected here.
 // Aborts on access outside the event presenter's boundary.
 void apply_muse_character_theme(PixelAvatarFrame &, uint8_t)
-{
-    unexpected_owner(__func__);
-}
-
-// result: No WhatsApp account observation belongs to the event fixture.
-// Aborts if a layout attempts to access the real service.
-esp_err_t read_whatsapp(WhatsAppObservation &)
-{
-    unexpected_owner(__func__);
-}
-
-// No parameters. Aborts if the event presenter attempts to start a WhatsApp session.
-esp_err_t start_whatsapp()
-{
-    unexpected_owner(__func__);
-}
-
-// No parameters. Aborts if the event presenter attempts to stop a WhatsApp session.
-esp_err_t stop_whatsapp()
 {
     unexpected_owner(__func__);
 }

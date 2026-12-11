@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from cody_studio_runner import ROOT, verify_current_build
 
-sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 from ccp_activity import ACTIVITY_LEASE_SECONDS
 from ccp_studio_telemetry import LIVE_ACTIVITY_FIELDS, empty_observation
 from cody_studio_account_source import ACCOUNT_GROUPS, NativeAccountSource, current_group
@@ -211,7 +212,7 @@ def select_source(name, thread):
         return PluginTelemetry()
     from ccp_studio_session import SessionTelemetry
     if not thread:
-        raise ValueError("Select the Codex thread with -LiveCodexThread or launch from that Codex chat")
+        raise ValueError("Select the Codex thread with --thread or launch from that Codex chat")
     session = SessionTelemetry(thread)
     return CombinedTelemetry(PluginTelemetry(), session, NativeAccountSource()) if name == "combined" else session
 
@@ -386,7 +387,7 @@ def window(reader, name, page, build):
     return 0
 
 
-# No parameters. Public options are forwarded by scripts/device.ps1 simulator -LiveCodex.
+# No parameters. This Companion inspection uses an explicitly supplied external CCP peer.
 # Returns nonzero on capture without a live source, or propagates setup and native build errors.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

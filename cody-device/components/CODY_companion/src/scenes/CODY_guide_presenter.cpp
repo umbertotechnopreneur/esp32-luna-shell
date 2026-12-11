@@ -42,6 +42,28 @@ esp_err_t prepare_guide_presentation(OptionsPage page, bool first_run,
     const auto centered = [&](const char *text, uint16_t top, const CODY2D::MonoFont &font, uint16_t color) {
         return append_line(presentation, text, font, {left, top, width, font.height}, color);
     };
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (first_run) {
+        const bool buttons = page == OptionsPage::GuideButtons;
+        const bool personalize = page == OptionsPage::GuideTouch;
+        const bool wifi = page == OptionsPage::GuideOffline;
+        presentation.position = buttons ? 1 : personalize ? 2 : wifi ? 3 : 4;
+        presentation.title_color = UI::ElectricBlue::ink;
+        presentation.footer = presentation.position == 4 ? GuideFooter::Continue : GuideFooter::Skip;
+        const char *first = buttons ? "BOOT opens the menu" : personalize ? "Choose a name and a color" :
+            wifi ? "Choose a network" : "Scan the QR with your phone";
+        const char *second = buttons ? "Choose Mascot or Meter" : personalize ? nullptr :
+            wifi ? "You can do it later" : "Approve sign-in on your phone";
+        auto error = centered(first, 307, Typography::secondary(), UI::ElectricBlue::ink);
+        if (error == ESP_OK && second && save_error == ESP_OK)
+            error = centered(second, 331, Typography::secondary(), UI::ElectricBlue::ink);
+        if (error == ESP_OK && buttons && save_error == ESP_OK)
+            error = centered("Swipe or tap to continue", 352, Typography::secondary(), UI::ElectricBlue::ink);
+        if (error == ESP_OK && save_error != ESP_OK)
+            error = centered("Save failed. Try again", 331, Typography::secondary(), UI::ElectricBlue::ink);
+        return error;
+    }
+#endif
     if (page == OptionsPage::GuideProject) {
         presentation.project_qr = qr_available && save_error == ESP_OK;
         return presentation.project_qr ? ESP_OK : centered(save_error != ESP_OK ? "Save failed. Swipe again" :
@@ -54,14 +76,23 @@ esp_err_t prepare_guide_presentation(OptionsPage page, bool first_run,
         "Hold BOOT 2s for settings",
 #endif
         "Tap PWR to sleep or wake", "Hold PWR 3s to turn off"};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    constexpr const char *touch[]{"Open Mode in the BOOT menu", "Choose Mascot or Meter", "Tap Meter for reset or credits"};
+#else
     constexpr const char *touch[]{"Swipe to change pages", "Swipe from the top for Home", "Tap a row to open it"};
+#endif
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
     constexpr const char *sofia[]{"Say Sophia to wake Cody", "Turn voice wake on or off", "under Wake & idle"};
 #else
     constexpr const char *sofia[]{"Voice wake is unavailable", "Use the PWR button", "to wake Cody"};
 #endif
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    constexpr const char *offline[]{"Open Wi-Fi from the BOOT menu", "Pairing shows a QR code", "Approve Codex on your phone"};
+    constexpr const char *thanks[]{"Pair Codex when ready"};
+#else
     constexpr const char *offline[]{"You can use Cody offline", "To go online later, open", "Settings > Connections"};
     constexpr const char *thanks[]{"Open Notifications via BOOT"};
+#endif
     const auto *lines = page == OptionsPage::GuideButtons ? buttons :
         page == OptionsPage::GuideTouch ? touch : page == OptionsPage::GuideSofia ? sofia :
         page == OptionsPage::GuideThanks ? thanks : offline;

@@ -3421,9 +3421,15 @@ void power_task(void *argument)
             s_shake_observed_power_state = s_state;
         }
         bool shake_transition = false;
+        // While Cody Standalone is awake its display owns shake-to-Home.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        const bool power_owns_shake = s_state == LUNASHELL::DeviceOperatingState::Standby;
+#else
+        const bool power_owns_shake = s_state == LUNASHELL::DeviceOperatingState::Active ||
+            s_state == LUNASHELL::DeviceOperatingState::Standby;
+#endif
         if (shake_enabled && s_motion_monitor_started &&
-            (s_state == LUNASHELL::DeviceOperatingState::Active ||
-             s_state == LUNASHELL::DeviceOperatingState::Standby) &&
+            power_owns_shake &&
             power_shake_detected(snapshot.imu, shake_now) &&
             admit_shake_transition(shake_policy.revision)) {
             const bool enter = s_state == LUNASHELL::DeviceOperatingState::Active;

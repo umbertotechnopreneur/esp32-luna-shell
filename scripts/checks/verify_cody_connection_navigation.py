@@ -264,7 +264,7 @@ def exercise(directory, mode):
                   else "host-output" if test_voice or event_audio else "silent")
     device = NativeDevice({"reason": "SIMULATED-NAV"},
                           directory / "session.nvs", 80, True, 1,
-                          simulated_wifi_scenario="empty" if standalone else "secured",
+                          simulated_wifi_scenario="secured",
                           simulated_pairing=None if standalone else "ready",
                           simulated_codex=None if standalone else "pairing",
                           audio_mode=audio_mode)
@@ -439,11 +439,50 @@ def exercise(directory, mode):
                     time.sleep(0.1)
                 raise AssertionError(f"Muse did not enter the {step} step")
 
-            birth = lines.find("Muse introduction completed")
-            if birth < 0 or lines.find("Standalone first meeting: Touch Muse") < birth:
-                raise AssertionError("The local invitation must follow the retired birth animation")
             device.touch(False, 0, 0)
-            time.sleep(0.7)
+            wait_route("make-it-yours")
+            time.sleep(1.4)
+            cue = PlaybackProbe()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                error = playback(ctypes.byref(cue), ctypes.sizeof(cue))
+                if not error and cue.data_valid and not cue.last_error and cue.cue_id == 0x4f4f4245:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("The illustrated tutorial did not play the lounge cue")
+            def tutorial_art(pixels):
+                return tuple(pixels[y * 466 + x] for y in range(142, 301, 8) for x in range(110, 356, 8))
+
+            advance_slide = (None, lambda: tap((233, 58)),
+                             lambda: swipe((340, 220), (113, 220)), lambda: tap((233, 220)))
+            artwork = []
+            for index, page in enumerate(("controls", "personalize", "wifi", "codex")):
+                if advance_slide[index]:
+                    advance_slide[index]()
+                    time.sleep(1.45)
+                pixels = capture_standalone(f"oobe-{index + 1}-{page}")
+                art = tutorial_art(pixels)
+                page_marks = [pixels[372 * 466 + x] for x in (192, 219, 246, 273)]
+                if (page_marks.count(page_marks[index]) != 1 or page_marks[index] != max(page_marks) or
+                        art in artwork or len(set(art)) < 32):
+                    raise AssertionError(f"The {page} tutorial artwork was not presented")
+                artwork.append(art)
+                for left in (21, 408):
+                    side = [pixels[y * 466 + x] for y in range(216, 251) for x in range(left, left + 35)]
+                    if sum((pixel >> 11) >= 23 and (pixel >> 5) & 63 >= 48 and pixel & 31 >= 23
+                           for pixel in side) > 8:
+                        raise AssertionError(f"The {page} tutorial displayed a lateral arrow")
+                if index == 2:
+                    swipe((113, 220), (340, 220))
+                    time.sleep(1.25)
+                    if tutorial_art(completed_rgb565_frame(device.api)[0]) != artwork[1]:
+                        raise AssertionError("Swiping right did not return to the previous tutorial slide")
+                    advance_slide[2]()
+                    time.sleep(1.25)
+                    if tutorial_art(completed_rgb565_frame(device.api)[0]) != artwork[2]:
+                        raise AssertionError("Swiping left did not restore the next tutorial slide")
+            navigate((233, 220), "greeting")
             assert_inert((233, 420))
             first_log = log.read_text(encoding="utf-8", errors="replace")
             if "Muse setup step: name" in first_log or "Atlas route entered: companion-idle" in first_log:
@@ -483,13 +522,84 @@ def exercise(directory, mode):
             raise AssertionError("The mascot viewport on the retired offline Home frame is blank")
         offset = log.stat().st_size
         device.boot()
+        time.sleep(1.35)
+        classic_menu = capture_standalone("standalone-main-menu" if mode == "--standalone-boot" else
+                                          "standalone-menu-after-restart")
+        if mode == "--standalone-boot":
+            faces = {classic_menu[y * 466 + x] for x in (96, 261) for y in (156, 253, 350)}
+            if len(faces) != 6:
+                raise AssertionError("The six main menu tiles did not have distinct colors")
+
+            def status_band(pixels):
+                return tuple(pixels[y * 466 + x] for y in range(38, 61) for x in range(171, 295))
+
+            device.refresh_simulated_sensors()
+            time.sleep(0.65)
+            hidden = status_band(completed_rgb565_frame(device.api)[0])
+            tap((233, 88))
+            time.sleep(0.15)
+            fading_in = status_band(completed_rgb565_frame(device.api)[0])
+            time.sleep(0.5)
+            visible = capture_standalone("standalone-menu-status")
+            full = status_band(visible)
+            if fading_in == hidden or fading_in == full or full == hidden:
+                raise AssertionError("A tap did not fade in the battery and Wi-Fi indicators")
+            if all(visible[y * 466 + x] == hidden[(y - 38) * 124 + x - 171]
+                   for y in range(42, 56) for x in range(205, 252)):
+                raise AssertionError("The visible battery indicator was missing its percentage")
+            time.sleep(2.03)
+            fading_out = status_band(completed_rgb565_frame(device.api)[0])
+            if fading_out == full or fading_out == hidden:
+                raise AssertionError("The indicators did not fade out near the end of three seconds")
+            time.sleep(0.64)
+            if status_band(completed_rgb565_frame(device.api)[0]) != hidden:
+                raise AssertionError("The indicators remained visible after three seconds")
+            motion = device.api.cody_host_simulated_imu_sample
+            motion.argtypes, motion.restype = [ctypes.c_int64, ctypes.c_float], ctypes.c_int
+            if motion(device.monotonic_us(), 48):
+                raise AssertionError("Could not publish the simulated marked motion")
+            time.sleep(0.63)
+            if status_band(completed_rgb565_frame(device.api)[0]) == hidden:
+                raise AssertionError("A marked motion did not reveal the indicators")
+        tap((150, 152))
         wait_route("make-it-yours", offset)
         time.sleep(1.2)
         capture_standalone("standalone-settings")
         if mode == "--standalone-boot":
-            tap((233, 269))
-            time.sleep(1.2)
-            capture_standalone("standalone-web-setup-offline")
+            tap((233, 154))  # Personalization
+            time.sleep(1.1)
+            tap((233, 216))  # Themes
+            time.sleep(1.1)
+            classic = capture_standalone("standalone-themes-classic")
+            if any(classic[170 * 466 + inner] == classic[170 * 466 + shadow]
+                   for inner, shadow in ((67, 66), (398, 399))):
+                raise AssertionError("A side navigation control lacked its vertical divider")
+            tap((233, 216))  # Lavender
+            time.sleep(1.25)
+            lavender = capture_standalone("standalone-themes-lavender")
+            if classic[186 * 466 + 27] == lavender[186 * 466 + 27]:
+                raise AssertionError("The lateral wing kept its old color after a theme change")
+            device.boot()
+            time.sleep(1.15)
+            themed_menu = capture_standalone("standalone-menu-lavender")
+            if all(themed_menu[108 * 466 + x] == classic_menu[108 * 466 + x]
+                   for x in range(92, 208)):
+                raise AssertionError("The Settings tile border did not change tint with the theme")
+            navigate((316, 150), "pair-invitation")
+            tap((233, 359))
+            time.sleep(1.4)
+            tap((233, 170))
+            time.sleep(0.55)
+            tap((233, 346))
+            time.sleep(0.8)
+            keyboard = capture_standalone("standalone-wifi-keyboard")
+            if keyboard[112 * 466 + 80] == keyboard[112 * 466 + 75]:
+                raise AssertionError("The password field did not expose its focus border")
+            device.boot()
+            time.sleep(0.95)
+            networks = capture_standalone("standalone-wifi-boot-back")
+            if keyboard[110 * 466 + 100] == networks[110 * 466 + 100]:
+                raise AssertionError("BOOT did not close the Standalone password keyboard")
         print(f"Standalone {mode} reached Home and local Settings with Wi-Fi disconnected", flush=True)
         return
 

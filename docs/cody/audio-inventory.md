@@ -1,12 +1,12 @@
 > **File name** `audio-inventory.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\audio-inventory.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\audio-inventory.md`<br>
 > **Path relative to the repository root** `docs/cody/audio-inventory.md`
 
 # Cody sound inventory and playback review
 
 **Inventory on 3 December 2026 and subsequent implementation review · Cody Companion, ESP32-S3 1.75-inch target**
 
-**The ordinary Muse firmware now has 34 sound IDs with an event that can request them, up from 28.** The recording-enabled variant reaches 40, or 41 with the WhatsApp experiment. Battery, local Wi-Fi, the authenticated PC link and recording now have distinct feedback. The mixer keeps four simultaneous voices and can fade an ordinary effect when an important notice or speech needs its place. [Current mixer behavior](../../cody-device/components/LUNASHELL_platform/src/audio/README.md) · [Current event mappings](../../cody-device/components/CODY_companion/src/runtime/CODY_device_effects.cpp)
+**The ordinary Muse firmware now has 34 sound IDs with an event that can request them, up from 28.** The recording-enabled variant reaches 40. Battery, local Wi-Fi, the authenticated PC link and recording now have distinct feedback. The mixer keeps four simultaneous voices and can fade an ordinary effect when an important notice or speech needs its place. [Current mixer behavior](../../cody-device/components/LUNASHELL_platform/src/audio/README.md) · [Current event mappings](../../cody-device/components/CODY_companion/src/runtime/CODY_device_effects.cpp)
 
 **Cody's character voice is ready for a listening decision.** Four local excerpts have been edited into a comparison reel. They have no automatic Home trigger. TTS-enabled builds can already speak text locally. The proposed first use for the selected voice is an occasional wordless reaction when Muse visibly acknowledges a pet or changes expression. [Listen to the four character candidates](../../artifacts/audio/cody-murmur-audition/00-cody-murmur-comparison.wav)
 
@@ -22,7 +22,6 @@ The baseline follows the working copy of `main` at `03c4b3cc` on 3 December. The
 | Entries in the compiled application sound bank | 19 | **34** | Nine added battery/network cues and six added recording cues. |
 | Sound IDs with an ordinary device trigger | 28 | **34** | Originally 17 application IDs, seven pet/onboarding and four local. Now 23 application IDs, the same seven pet/onboarding and four local. The local IDs are touch, Wi-Fi key, preference confirmation and wake. The key uses a shorter slice of the touch buffer. |
 | Sound IDs with recording enabled | 29 | **40** | Previously, sending used `Running`. The six lifecycle cues now each have a dedicated trigger. |
-| Sound IDs with recording and the WhatsApp experiment | 30 | **41** | The experiment contributes one incoming-message chime. |
 | Clips available for manual Studio audition | 26 | **41** | Studio lists all 34 application clips plus seven pet/onboarding clips. This includes clips with no active automatic Muse producer. |
 | Purchased master recordings behind ordinary device cues | 11 | **11** | The original Codex/pet recipes use 12 distinct masters in total. The twelfth serves `Editing`. The first-boot melody is original synthesis. |
 
@@ -64,7 +63,7 @@ That table accounts for all **17** ordinary IDs in the original Codex bank. The 
 | 10 authored gentle excerpts | Eye-close, soft rustle, page nudge, cloth settle, pencil thought, doodle, water drift, tiny bubble, idle murmur and small stretch. The recipes specify 200–720 ms edits. All ten sources exist. The “idle murmur” recipe uses a machine hum. [Gentle SFX recipes](../../cody-device/assets/cody/audio/gentle-sfx/source-selection.json) |
 | 3 vocal audition recipes | Chatter, gurble and murmur, with exact trims and pitch/tempo settings. The previously selected murmur is an edited muffled human voice. The current boot sequence uses the pet/onboarding bank. [Boot greeting recipes](../../cody-device/assets/cody/audio/boot-hello/source-selection.json) |
 
-The repository also contains the general Luna boot render and its Sony *Soft Chime* master, verified byte-for-byte against the archive. Leg Edition has three original motion WAVs and synthesizes matching cues on demand. The desktop plugin's incoming voice WAVs are user recordings. These assets belong to other playback paths and contribute no IDs to the ordinary Cody totals. [General boot assets](../../cody-device/assets/sfx/) · [Leg Edition motion cues](../../cody-device/assets/leg-edition/sfx/README.md) · [Desktop recording receiver](../../cody-desktop/plugins/cody-codex-plugin/mcp/ccp_voice_input.py)
+The repository also contains the general Luna boot render and its Sony *Soft Chime* master, verified byte-for-byte against the archive. Leg Edition has three original motion WAVs and synthesizes matching cues on demand. The desktop plugin's incoming voice WAVs are user recordings. These assets belong to other playback paths and contribute no IDs to the ordinary Cody totals. [General boot assets](../../cody-device/assets/sfx/) · [Leg Edition motion cues](../../cody-device/assets/leg-edition/sfx/README.md)
 
 ## Inside the purchased Sfx folder
 
@@ -189,5 +188,5 @@ The native mixer and event-producer contracts passed on Windows. Studio rendered
 The native Studio/simulator can render mixer PCM and expose block, peak and nonzero-frame observations for repeatable overlap and cancellation checks. The inventory quantities above come from filesystem enumeration, hashes, sample comparisons, FFprobe metadata and static source tracing. The remaining acoustic decisions require listening to the physical speaker and microphone at the owner's usual volume. [Native audio backend](../../cody-device/simulator/native/CODY_host_audio_runtime.cpp) · [Studio audio probe](../../cody-device/simulator/windows/cody_studio_audio.py)
 
 > **File name** `audio-inventory.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\audio-inventory.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\audio-inventory.md`<br>
 > **Path relative to the repository root** `docs/cody/audio-inventory.md`

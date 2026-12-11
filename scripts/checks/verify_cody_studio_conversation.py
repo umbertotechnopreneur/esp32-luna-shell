@@ -13,6 +13,9 @@ import sys
 import tempfile
 import time
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cody-device/simulator/windows"))
+from cody_external_peer import external_peer_root
+
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
@@ -25,7 +28,7 @@ if provider_args[:1] in (["--installed-openai"], ["--source-openai"]):
     if installed and not provider_args:
         raise SystemExit("--installed-openai requires the installed plugin directory")
     provider_plugin = (Path(provider_args.pop(0)).resolve(strict=True) if installed else
-                       ROOT / "cody-desktop/plugins/cody-codex-plugin")
+                       external_peer_root())
     if len(provider_args) > 1 or (provider_args and provider_args[0] not in ("ask", "live")):
         raise SystemExit("Choose ask or live, or omit the mode to check both")
     check_mode = provider_args[0] if provider_args else None

@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT))
 from scripts.common.cody_native_checks import compile_command, resolve_compiler, run_stage
 from scripts.checks.verify_power_policy import function_text
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cody-device/simulator/windows"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
 import ccp_voice_input as audio

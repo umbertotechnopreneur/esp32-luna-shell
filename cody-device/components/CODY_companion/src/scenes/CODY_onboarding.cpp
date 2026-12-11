@@ -72,7 +72,6 @@
 #include "CODY_theme_generated.hpp"
 #include "CODY_widget_state.hpp"
 #include "CODY_codex_audio.hpp"
-#include "CODY_whatsapp_service.hpp"
 #include "CODY_notifications.hpp"
 #include "LUNASHELL_build_mode.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
@@ -134,7 +133,7 @@ constexpr CODY2D::Rect kAndroidButton{83, 154, 145, 42};
 constexpr CODY2D::Rect kAppleButton{238, 154, 145, 42};
 // Largest centered square below the title whose corners remain inside the round panel.
 constexpr CODY2D::Rect kLargeQrBounds{89, 128, 288, 288};
-constexpr uint16_t kQrModulesMax = 77; // Version 15; WhatsApp payloads include three public-key fields.
+constexpr uint16_t kQrModulesMax = 77; // Version 15.
 constexpr uint16_t kQrBytes = (kQrModulesMax * kQrModulesMax + 7U) / 8U;
 constexpr uint16_t kQrQuietModules = 4;
 constexpr CODY2D::Rect kInstallQrBounds{137, 140, 192, 192};
@@ -160,7 +159,6 @@ constexpr CODY2D::Rect kSetupCodexBounds = kDeviceFirstSetup
     ? CODY2D::Rect{78, 170, 140, 158} : CODY2D::Rect{93, 230, 280, 56};
 constexpr CODY2D::Rect kSetupWifiBounds = kDeviceFirstSetup
     ? CODY2D::Rect{248, 170, 140, 158} : CODY2D::Rect{93, 298, 280, 56};
-constexpr CODY2D::Rect kWhatsAppConnectionBounds{93, 330, 280, 40};
 constexpr uint16_t kConnectionIconSize = 54;
 constexpr int16_t kConnectionIconY = 219;
 constexpr uint16_t kConnectionsHintTop = 136;
@@ -357,7 +355,6 @@ enum class OnboardingAction : uint8_t {
     DismissEvent = 67,
     RetryEvent = 68,
     SkipTour = 69,
-    WhatsAppSetup = 70,
     ReplayTutorial = 71,
     BackToSettings = 72,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
@@ -432,6 +429,7 @@ struct PreferenceControl {
     char label_text[48]{};
     uint32_t requested_value = 0;
     bool theme_swatch = false;
+    std::array<uint16_t, 4> theme_colors{};
     PreferencePresentation presented{};
 };
 struct EventChoiceControl {
@@ -467,7 +465,6 @@ struct ContentView {
     CODY2D::CapsuleControl options{};
     OnboardingAction options_id = OnboardingAction::None;
     uint16_t options_visible_characters = 0;
-    CODY2D::CapsuleControl whatsapp{};
     PreferenceControl preferences[kPreferencesPerPage]{};
     uint8_t preference_count = 0;
     uint8_t menu_page = 0;
@@ -477,6 +474,7 @@ struct ContentView {
     bool chat_waiting = false;
     QrModules qr{};
     CODY2D::Rect qr_bounds{};
+    bool wifi_pairing_progress = false;
     CODY2D::Rect header_icon_bounds{};
     uint16_t header_icon_color = 0;
     CODY2D::ActionIcon header_icon = CODY2D::ActionIcon::None;
@@ -502,9 +500,6 @@ ContentView &s_view = *new (s_view_storage) ContentView{};
 ContentView s_view;
 #endif
 // Only the display owner reads this transient QR copy; it is wiped after use.
-WhatsAppObservation s_whatsapp_observation{};
-uint32_t s_whatsapp_revision = UINT32_MAX;
-bool s_whatsapp_exit_pending = false;
 #ifdef ESP_PLATFORM
 // The display worker keeps the static menu pose off its call stack.
 alignas(PixelAvatarFrame) EXT_RAM_BSS_ATTR uint8_t s_wifi_mascot_storage[sizeof(PixelAvatarFrame)]{};
@@ -917,7 +912,7 @@ bool s_muse_editing = false;
 const char *s_muse_hint = nullptr;
 uint32_t s_muse_revision = 0;
 uint32_t s_muse_retired_revision = 0;
-enum class MuseControl : uint8_t { None, Next, Back, Voice, Wifi, Skip, FirstPreset };
+enum class MuseControl : uint8_t { None, Next, Back, Wifi, Skip, FirstPreset };
 MuseControl s_muse_contact = MuseControl::None;
 constexpr MuseAppearance kMusePresets[] = {
     {0, 100, false}, {30, 74, false}, {65, 90, false}, {97, 72, false},
@@ -934,7 +929,6 @@ constexpr CODY2D::Rect muse_preset_bounds(size_t index)
         static_cast<uint16_t>(251 + (index / 4) * 43), 52, 36};
 }
 constexpr CODY2D::Rect kMuseNext{151, 389, 164, 46};
-constexpr CODY2D::Rect kMuseVoice{102, 256, 262, 48};
 constexpr CODY2D::Rect kMuseWifi{102, 313, 262, 48};
 constexpr CODY2D::Rect kMuseSkip{123, 368, 220, 49};
 
@@ -1945,6 +1939,15 @@ bool on_quick_guide()
 OnboardingArtwork onboarding_artwork_for_page()
 {
     if (!on_quick_guide()) return OnboardingArtwork::None;
+    if (onboarding_standalone_tutorial_active()) {
+        switch (s_options_page) {
+        case OptionsPage::GuideButtons: return OnboardingArtwork::OobeControls;
+        case OptionsPage::GuideTouch: return OnboardingArtwork::OobePersonalize;
+        case OptionsPage::GuideOffline: return OnboardingArtwork::OobeWifi;
+        case OptionsPage::GuideThanks: return OnboardingArtwork::OobeCodex;
+        default: return OnboardingArtwork::None;
+        }
+    }
     if (s_options_page == OptionsPage::GuideSofia) return OnboardingArtwork::Sofia;
     return OnboardingArtwork::None;
 }
@@ -2093,9 +2096,6 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         break;
     case OnboardingAction::Connections:
         label = "Connections";
-        break;
-    case OnboardingAction::WhatsAppSetup:
-        label = "WhatsApp";
         break;
     case OnboardingAction::Done:
         label = "OK";
@@ -2578,7 +2578,7 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
             s_view.action, s_view.action_second_line);
         const bool standalone = s_route != Route::MakeItYours10 || on_quick_guide() || action == OnboardingAction::OpenAbout;
         if (error == ESP_OK && s_view.action.caption.valid && !card && standalone && !is_codex_event_route(s_route))
-            UI::style_raised_button(s_view.action, onboarding_button_tone(action));
+            UI::style_themed_button(s_view.action, onboarding_button_tone(action), standalone_ui_accent());
         return error;
     }
     s_view.action = {bounds, {}, Theme::controls_secondary_top, Theme::controls_secondary_bottom, enabled};
@@ -3008,31 +3008,29 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
                 strip, first_row, first_column);
         }
     }
-    if (error == ESP_OK && view.actions_visible && view.whatsapp.caption.valid) {
-        error = CODY2D::draw_text_rows(view.whatsapp.caption, view.whatsapp.caption.text.length,
-            strip, first_row, first_column);
-    }
     if (error == ESP_OK) {
         error = FlatMenu::draw_custom(view.preference_count, view.actions_visible, [&](size_t index) {
             const auto &preference = view.preferences[index];
             auto row_error = draw_preference_row(preference, strip, first_row, first_column);
-            if (row_error == ESP_OK && preference.theme_swatch && preference.requested_value < kMuseCharacterThemes.size()) {
-                const auto &theme = kMuseCharacterThemes[preference.requested_value];
-                const uint32_t colors[] = {theme.fur_rgb, theme.face_rgb, theme.outline_rgb, theme.accent_rgb};
-                for (size_t swatch = 0; row_error == ESP_OK && swatch < std::size(colors); ++swatch) {
-                    const int px = preference.control.bounds.x + FlatMenuRow::kTextInset + static_cast<int>(swatch) * 18;
+            if (row_error == ESP_OK && preference.theme_swatch) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+                constexpr int swatch_inset = FlatMenuRow::kTextInset - 16;
+                constexpr int swatch_size = 16, swatch_step = 24;
+#else
+                constexpr int swatch_inset = FlatMenuRow::kTextInset;
+                constexpr int swatch_size = 12, swatch_step = 18;
+#endif
+                for (size_t swatch = 0; row_error == ESP_OK && swatch < preference.theme_colors.size(); ++swatch) {
+                    const int px = preference.control.bounds.x + swatch_inset + static_cast<int>(swatch) * swatch_step;
                     const int py = preference.control.bounds.y + 34;
                     const int left = std::max<int>(px, first_column);
-                    const int right = std::min<int>(px + 12, first_column + strip.width);
+                    const int right = std::min<int>(px + swatch_size, first_column + strip.width);
                     const int top = std::max<int>(py, first_row);
-                    const int bottom = std::min<int>(py + 12, first_row + strip.height);
+                    const int bottom = std::min<int>(py + swatch_size, first_row + strip.height);
                     if (left >= right || top >= bottom) continue;
-                    const uint32_t rgb = colors[swatch];
-                    const uint16_t color = static_cast<uint16_t>(((rgb >> 19U) & 31U) << 11U |
-                        ((rgb >> 10U) & 63U) << 5U | ((rgb >> 3U) & 31U));
                     row_error = CODY2D::fill_rect(strip, {static_cast<uint16_t>(left - first_column),
                         static_cast<uint16_t>(top - first_row), static_cast<uint16_t>(right - left),
-                        static_cast<uint16_t>(bottom - top)}, color);
+                        static_cast<uint16_t>(bottom - top)}, preference.theme_colors[swatch]);
                 }
             }
             return row_error;
@@ -3121,8 +3119,7 @@ static esp_err_t paint_muse_mark(CODY2D::Surface strip, uint16_t row, uint16_t c
 static esp_err_t draw_muse_choices(const void *state, CODY2D::Surface strip, uint16_t row, uint16_t column)
 {
     const auto &view = *static_cast<const ContentView *>(state);
-    auto error = UI::draw_navigation_button(UI::lateral_navigation_button(NavigationDirection::Previous),
-        strip, row, column, 255, kPairingBackground);
+    esp_err_t error = ESP_OK;
     for (uint8_t i = 0; i < view.line_count && error == ESP_OK; ++i) {
         const auto &line = view.lines[i];
         error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
@@ -3157,8 +3154,8 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
     SceneContent content{};
     esp_err_t error = ESP_OK;
     if (s_muse_draft.step == MuseSetupStep::Name) {
-        error = prepare_text_entry_view(s_local_wifi.entry, s_muse_hint ? s_muse_hint : "Name your Muse",
-            "Next", s_local_wifi.keyboard, content);
+        error = prepare_text_entry_view(s_local_wifi.entry, s_muse_hint ? s_muse_hint : "Name your Cody",
+            "Next", s_local_wifi.keyboard, content, standalone_ui_accent());
     } else {
         // Disjoint bands fit the circle, including the left Back control and the lower action.
         static constexpr DamageRect bands[] = {{104, 55, 362, 88}, {10, 202, 456, 264},
@@ -3173,22 +3170,20 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
         s_muse_buttons.fill({});
         auto &heading = s_view.lines[s_view.line_count++];
         error = UI::prepare_text(Typography::system(), s_muse_hint ? s_muse_hint :
-            color ? "Muse color" : "Wake word: Sofi", {111, 57, 244, 28}, Theme::text_bright, heading, 32);
+            color ? "Cody's color" : "Connect to Wi-Fi", {111, 57, 244, 28}, Theme::text_bright, heading, 32);
         using Tone = UI::ButtonTone;
         const auto button = [&](size_t index, const char *label, CODY2D::Rect bounds, Tone tone) {
             if (error == ESP_OK) error = UI::prepare_keyboard_action(s_muse_buttons[index], Typography::system(),
                 label, bounds, tone, 24);
+            if (error == ESP_OK) UI::style_themed_button(s_muse_buttons[index], tone, standalone_ui_accent());
         };
         if (color) {
             button(0, s_muse_editing ? "Save" : "Next", kMuseNext, Tone::Positive);
             for (size_t i = 0; i < s_muse_swatches.size(); ++i)
                 s_muse_swatches[i] = muse_coat_swatch(kMusePresets[i]);
         } else {
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-            button(0, "Hear my name", kMuseVoice, Tone::Primary);
-#endif
-            button(1, "Set up Wi-Fi", kMuseWifi, Tone::Positive);
-            button(2, "Skip pairing", kMuseSkip, Tone::Secondary);
+            button(1, "Choose Wi-Fi", kMuseWifi, Tone::Positive);
+            button(2, "Skip Wi-Fi", kMuseSkip, Tone::Secondary);
         }
     }
     if (error != ESP_OK) return error;
@@ -3259,15 +3254,12 @@ esp_err_t attach_content(SceneFrame &scene)
             content.bounds.bottom = kOptionsFooterBounds.y;
         }
     }
-    if (s_route == Route::WhatsAppSetup) {
-        content.bounds = {83, 180, 383, 260};
-    } else if (s_route == Route::SetupMenu) {
+    if (s_route == Route::SetupMenu) {
         content.bounds = {kSetupCodexBounds.x, kSetupCodexBounds.y,
             static_cast<uint16_t>(kSetupWifiBounds.x + kSetupWifiBounds.width),
             static_cast<uint16_t>(kSetupWifiBounds.y + kSetupWifiBounds.height)};
         if (kDeviceFirstSetup) {
             content.bounds.top = kConnectionsHintTop;
-            content.bounds.bottom = kWhatsAppConnectionBounds.y + kWhatsAppConnectionBounds.height;
             content.bottom_action_visible = false;
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
             if (s_view.options_id == OnboardingAction::CheckRelay) {
@@ -3324,6 +3316,10 @@ esp_err_t attach_content(SceneFrame &scene)
     } else {
         content.control_bounds[0] = kBackDamage;
         content.control_bounds[1] = kNextDamage;
+    }
+    if (onboarding_standalone_tutorial_active()) {
+        content.control_bounds[0] = {};
+        content.control_bounds[1] = content.bottom_action_bounds;
     }
     if (on_maintenance_page() && maintenance_pending()) {
         content.control_bounds[0] = {};
@@ -3418,7 +3414,7 @@ esp_err_t attach_content(SceneFrame &scene)
             if (error != ESP_OK) return error;
         }
     }
-    if ((s_route == Route::Install06 || s_route == Route::Pairing07 || s_route == Route::WhatsAppSetup ||
+    if ((s_route == Route::Install06 || s_route == Route::Pairing07 ||
          (on_quick_guide() && s_options_page == OptionsPage::GuideProject)) && s_view.qr.side != 0) {
         content.bounds = {89, 128, 377, 416};
         content.leading_caption_bounds = {};
@@ -3646,6 +3642,17 @@ const char *options_title()
     if (s_preference_error != ESP_OK) return "Save failed";
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (s_options_page == OptionsPage::SynthVoice) return "Audio";
+    if (onboarding_standalone_tutorial_active()) {
+        switch (s_options_page) {
+        case OptionsPage::GuideButtons: return "Meet Cody";
+        case OptionsPage::GuideTouch: return "Personalize Cody";
+        case OptionsPage::GuideOffline: return "Connect to Wi-Fi";
+        case OptionsPage::GuideThanks: return "Link Codex";
+        default: break;
+        }
+    }
+    if (s_command_pending && s_command.work == Work::SavePreference &&
+        s_command.preference == PreferenceId::CharacterTheme) return "Applying theme...";
 #endif
     if (s_options_page == OptionsPage::QuietEdit) return s_quiet_draft.editing_start ? "Start time" : "End time";
     if (s_options_page == OptionsPage::RestartConfirm && s_restart_error != ESP_OK) return "Restart failed";
@@ -3668,11 +3675,15 @@ esp_err_t prepare_quick_guide_content(SceneFrame &scene)
         qr_available, s_guide_save_error, guide);
     if (error != ESP_OK) return error;
     s_view.menu_page = guide.position;
-    s_view.menu_page_count = kOnboardingTourPages;
+    if (onboarding_standalone_tutorial_active()) {
+        s_view.menu_page_count = 4;
+    } else {
+        s_view.menu_page_count = kOnboardingTourPages;
 #if !CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
-    --s_view.menu_page_count;
-    if (s_view.menu_page > 3) --s_view.menu_page;
+        --s_view.menu_page_count;
+        if (s_view.menu_page > 3) --s_view.menu_page;
 #endif
+    }
     s_view.button_illustration = guide.button_illustration;
     if (guide.title_color != 0) scene.title.color = guide.title_color;
     s_view.line_count = guide.line_count;
@@ -3688,6 +3699,7 @@ esp_err_t prepare_quick_guide_content(SceneFrame &scene)
             (s_first_run_guide ? OnboardingAction::Continue : OnboardingAction::BackToSettings) :
         guide.footer == GuideFooter::Done ? OnboardingAction::Done : OnboardingAction::None;
     auto action_error = prepare_action(footer, footer != OnboardingAction::None && !s_command_pending);
+    if (onboarding_standalone_tutorial_active()) return action_error;
     if (action_error != ESP_OK || s_options_page != OptionsPage::GuideThanks) return action_error;
     auto &replay = s_view.preferences[0];
     replay = {};
@@ -3950,7 +3962,8 @@ esp_err_t prepare_menu_row(const char *label, const MenuAppearance &appearance,
     CODY2D::CapsuleControl &control, CODY2D::TextLine &detail, char (&storage)[48])
 {
     detail = {};
-    FlatMenuRow::prepare_icon(control, appearance.icon, appearance.color);
+    const auto accent = standalone_ui_accent();
+    FlatMenuRow::prepare_icon(control, appearance.icon, accent ? accent : appearance.color);
     return FlatMenuRow::prepare_title(control, Typography::system(), label, storage, sizeof(storage), false);
 }
 
@@ -4089,8 +4102,9 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     if (on_options_menu()) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         constexpr OnboardingAction actions[] = {
-            OnboardingAction::PersonalizeMuse, OnboardingAction::NetworkSetup, OnboardingAction::WebSetup,
-            OnboardingAction::SynthOptions, OnboardingAction::ScheduleBirthIntro, OnboardingAction::OpenAbout
+            OnboardingAction::CodyOptions, OnboardingAction::NetworkSetup, OnboardingAction::WebSetup,
+            OnboardingAction::SynthOptions, OnboardingAction::ScheduleBirthIntro, OnboardingAction::QuickGuide,
+            OnboardingAction::OpenAbout
         };
         s_view.menu_page = s_options_page == OptionsPage::Menu ? 1 : 2;
         s_view.menu_page_count = 2;
@@ -4156,6 +4170,10 @@ esp_err_t prepare_options_content(SceneFrame &scene,
 #endif
     }
     if (s_options_page == OptionsPage::CodyOptions) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        error = append_options_action(OnboardingAction::PersonalizeMuse, !s_command_pending);
+        if (error != ESP_OK) return error;
+#endif
         error = append_options_action(OnboardingAction::CharacterThemes, !s_command_pending);
         return error == ESP_OK ? prepare_action(OnboardingAction::None, false) : error;
     }
@@ -4351,7 +4369,20 @@ esp_err_t prepare_options_content(SceneFrame &scene,
         const bool active = theme_row ? available && projected.value == theme_id : projected.active;
         const char *value = "N/A";
         target.requested_value = active ? 0U : 1U;
-        if (theme_row) { target.requested_value = theme_id; target.theme_swatch = true; }
+        if (theme_row) {
+            target.requested_value = theme_id;
+            target.theme_swatch = true;
+            namespace Colors = UI::ElectricBlue;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            const auto accent = Colors::accent(static_cast<uint8_t>(theme_id));
+            target.theme_colors = {Colors::tint(accent, 47), Colors::tint(accent, 163), accent,
+                CODY2D::blend_rgb565(Colors::ink, accent, 172)};
+#else
+            const auto &theme = muse_character_theme(static_cast<uint8_t>(theme_id));
+            target.theme_colors = {Colors::rgb565(theme.fur_rgb), Colors::rgb565(theme.face_rgb),
+                Colors::rgb565(theme.outline_rgb), Colors::rgb565(theme.accent_rgb)};
+#endif
+        }
         if (available) {
             value = active ? "On" : "Off";
             if (row.identity == PreferenceId::IdleMode) value = active ? "Cody" : "Counters";
@@ -4398,12 +4429,20 @@ esp_err_t prepare_options_content(SceneFrame &scene,
             available && !manual_locked && !s_command_pending};
         target.control.corner_radius = 12;
         target.control.border_color = active && available ? Theme::controls_primary_border : Theme::controls_secondary_border;
+        const auto theme_accent = theme_row ? standalone_ui_accent() : 0;
         FlatMenuRow::prepare_icon(target.control, kDeviceFirstSetup && (!theme_row || active) ? row.icon : Icon::None,
-            available ? row.color : kPairingCaption);
+            available ? (theme_accent ? theme_accent : row.color) : kPairingCaption);
         const uint16_t value_color = available && active ? Theme::secondary_default : kPairingCaption;
         if (kDeviceFirstSetup) {
             error = FlatMenuRow::prepare_title(target.control, label_font, row.label,
                 target.label_text, sizeof(target.label_text), true);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            if (error == ESP_OK && theme_row) {
+                target.control.caption.origin.x -= 16;
+                target.control.caption.bounds.x -= 16;
+                target.control.icon_center.x = static_cast<int16_t>(target.control.bounds.x + target.control.bounds.width - 30);
+            }
+#endif
             if (error == ESP_OK) error = FlatMenuRow::prepare_detail(target.control, value_font,
                 theme_row ? nullptr : value, value_color, target.value);
         } else {
@@ -4898,15 +4937,6 @@ const SceneDefinition &device_scene_definition(Route route, const SceneDefinitio
         }();
         return definition;
     }
-    case Route::WhatsAppSetup: {
-        static const auto definition = [&base] {
-            auto whatsapp = with_pairing_theme(base, kOptionsTitleTop);
-            whatsapp.title = {"WhatsApp", 8};
-            whatsapp.title_visible = true;
-            return whatsapp;
-        }();
-        return definition;
-    }
     case Route::Hello04: {
         if (s_first_run_intro != FirstRunIntro::None) {
             static const auto intro_definition = with_pairing_theme(base, 82);
@@ -5196,7 +5226,6 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         identity = SceneId::CodexChoice;
         break;
     case Route::SetupMenu:
-    case Route::WhatsAppSetup:
         identity = SceneId::SetupMenu;
         break;
     case Route::NetworkWait:
@@ -5473,10 +5502,6 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
         }
     } else if (route == Route::NetworkWait && s_startup_network_passive) {
         error = prepare_startup_content(prepared);
-    } else if (route == Route::WhatsAppSetup) {
-        s_whatsapp_revision = UINT32_MAX;
-        error = prepare_caption("Connecting...", 190, s_view.lines[0], 300);
-        s_view.line_count = 1;
     } else if (route == Route::CodexChoice || route == Route::SetupMenu || route == Route::NetworkWait) {
         const auto primary = route == Route::CodexChoice ? OnboardingAction::AcceptCodex :
             route == Route::SetupMenu ? OnboardingAction::NetworkSetup : OnboardingAction::Later;
@@ -5517,13 +5542,6 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
             error = prepare_button(OnboardingAction::Options, "Options", kSetupOptionsBounds,
                 true, false, s_view.options, unused);
         }
-#if defined(CODY_WHATSAPP_EXPERIMENT) && CODY_WHATSAPP_EXPERIMENT
-        if (error == ESP_OK && route == Route::SetupMenu && kDeviceFirstSetup) {
-            CODY2D::TextLine unused;
-            error = prepare_button(OnboardingAction::WhatsAppSetup, "WhatsApp", kWhatsAppConnectionBounds,
-                true, false, s_view.whatsapp, unused);
-        }
-#endif
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
         if (error == ESP_OK && route == Route::SetupMenu && kDeviceFirstSetup) {
             s_relay_attempted = false;
@@ -6880,9 +6898,12 @@ esp_err_t show_pairing_progress(SceneFrame &scene, const char *message)
     ++s_text_generation;
     wipe(&s_view.qr, sizeof(s_view.qr));
     s_view.qr_bounds = kSessionQrBounds;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    s_view.wifi_pairing_progress = true;
+#endif
     esp_err_t error = set_scene_title(scene, {title, sizeof(title) - 1U});
     if (error == ESP_OK) {
-        error = prepare_caption(message, 222, s_view.lines[0]);
+        error = prepare_caption(message, CONFIG_LUNA_SHELL_CODY_STANDALONE ? 326 : 222, s_view.lines[0]);
         s_view.lines[0].color = scene.definition->title_color;
         s_view.line_count = 1;
     }
@@ -7033,6 +7054,22 @@ esp_err_t update_timeout_cleanup(SceneFrame &scene,
 esp_err_t draw_openai_setup_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column)
 {
     return draw_qr_rows(s_view.qr, bounds, strip, row, column);
+}
+
+// bounds: Logical QR viewport. strip, row and column identify the native tile.
+// Exception: Returns the original QR encoding or rasterization error.
+esp_err_t draw_codex_pairing_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    static QrModules qr{};
+    if (qr.side == 0) {
+        const auto error = encode_qr("https://auth.openai.com/codex/device", qr);
+        if (error != ESP_OK) return error;
+    }
+    const uint16_t modules = qr.side + 2U * kQrQuietModules;
+    const uint16_t used_side = (bounds.width / modules) * modules;
+    const uint16_t inset = (bounds.width - used_side) / 2U;
+    return draw_qr_rows(qr, {static_cast<uint16_t>(bounds.x + inset), static_cast<uint16_t>(bounds.y + inset),
+        used_side, used_side}, strip, row, column);
 }
 #endif
 
@@ -7213,8 +7250,6 @@ void reset_onboarding()
     s_studio_maintenance_inspection = false;
     s_studio_event_inspection = false;
     s_studio_provisioning_debug_inspection = false;
-    set_studio_whatsapp_pairing(false);
-    s_whatsapp_exit_pending = false;
 #endif
     clear_text_entry(s_local_wifi.entry);
     clear_text_entry_view(s_local_wifi.keyboard);
@@ -7338,6 +7373,25 @@ void request_saved_setup_startup()
 // first_boot: True while Wi-Fi or an explicit local choice still owes first-boot persistence.
 // tour_step: Independent first-run page or completion loaded from persistent settings.
 // Exception: Returns the original composition, scene, or startup observation failure.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+static esp_err_t resume_standalone_profile(SceneFrame &scene)
+{
+    s_first_run_guide = s_muse_draft.step != MuseSetupStep::Complete;
+    if (!s_first_run_guide) return enter_route(Route::CompanionIdle16, scene);
+    ESP_LOGI(kTag, "Muse setup resumes: %s", s_muse_draft.step == MuseSetupStep::Greeting ? "greeting" :
+        s_muse_draft.step == MuseSetupStep::Name ? "name" : s_muse_draft.step == MuseSetupStep::Color ? "color" : "pairing");
+    return enter_route(s_muse_draft.step == MuseSetupStep::Greeting ? Route::MuseGreeting : Route::MuseSetup, scene);
+}
+
+static OptionsPage standalone_tutorial_page(uint8_t step)
+{
+    const auto page = tour_page(step);
+    if (page == OptionsPage::GuideSofia) return OptionsPage::GuideOffline;
+    if (page == OptionsPage::GuideProject) return OptionsPage::GuideThanks;
+    return page;
+}
+#endif
+
 esp_err_t start_device_setup(SceneFrame &scene, bool first_boot, uint8_t tour_step)
 {
     reset_onboarding();
@@ -7361,11 +7415,10 @@ esp_err_t start_device_setup(SceneFrame &scene, bool first_boot, uint8_t tour_st
     if (profile_error != ESP_OK) return profile_error;
     s_muse_editing = false;
     s_muse_hint = nullptr;
-    s_first_run_guide = s_muse_draft.step != MuseSetupStep::Complete;
-    if (!s_first_run_guide) return enter_route(Route::CompanionIdle16, scene);
-    ESP_LOGI(kTag, "Muse setup resumes: %s", s_muse_draft.step == MuseSetupStep::Greeting ? "greeting" :
-        s_muse_draft.step == MuseSetupStep::Name ? "name" : s_muse_draft.step == MuseSetupStep::Color ? "color" : "pairing");
-    return enter_route(s_muse_draft.step == MuseSetupStep::Greeting ? Route::MuseGreeting : Route::MuseSetup, scene);
+    if (decoded == OnboardingTourStep::Completed) return resume_standalone_profile(scene);
+    s_first_run_guide = true;
+    const auto guide_error = enter_route(Route::MakeItYours10, scene);
+    return guide_error == ESP_OK ? show_options_page(scene, standalone_tutorial_page(tour_step)) : guide_error;
 #endif
     if (kDeviceFirstSetup && decoded != OnboardingTourStep::Completed) {
         s_first_run_guide = true;
@@ -7470,6 +7523,17 @@ bool onboarding_muse_setup_active()
 #endif
 }
 
+uint16_t standalone_ui_accent()
+{
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    LUNASHELL::CodyCharacterThemeObservation theme{};
+    const auto error = LUNASHELL::DeviceSnapshotService::instance().readCodyCharacterThemeObservation(theme);
+    return UI::ElectricBlue::accent(error == ESP_OK && theme.valid && theme.last_error == ESP_OK ? theme.theme : 0);
+#else
+    return 0;
+#endif
+}
+
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 // scene: Successfully retired display scene; revision protects hidden controls during transitions.
 void onboarding_muse_frame_presented(const SceneFrame &scene)
@@ -7537,6 +7601,7 @@ bool onboarding_first_run_active()
 uint8_t onboarding_guide_visual()
 {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (onboarding_standalone_tutorial_active()) return 0;
     if (s_route == Route::MuseSetup) {
         if (s_muse_draft.step == MuseSetupStep::Color) return 1;
         if (s_muse_draft.step == MuseSetupStep::Pairing) {
@@ -7561,6 +7626,9 @@ uint8_t onboarding_guide_visual()
 // submitted connection is pending, never as a progress estimate.
 bool onboarding_wifi_wait_mascot()
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::Pairing07 && s_view.qr.side == 0 && s_view.wifi_pairing_progress) return true;
+#endif
     return ((s_local_wifi.page == LocalWifiPage::Networks && s_local_wifi.scanning_requested) ||
          (s_local_wifi.page == LocalWifiPage::Connecting && s_local_wifi.connect_submitted));
 }
@@ -7893,7 +7961,7 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
     if (view.page == LocalWifiPage::Password) {
         const char *title = view.detail_text[0] == '\0' ? ScreenText::kWifiPassword : view.detail_text;
         if (error == ESP_OK) error = prepare_text_entry_view(view.entry, title, ScreenText::kConnect,
-            view.keyboard, view.keyboard_content);
+            view.keyboard, view.keyboard_content, standalone_ui_accent());
     } else {
         const char *heading_text = view.page == LocalWifiPage::Networks ? ScreenText::kWifiNetworks :
             view.page == LocalWifiPage::ConfirmOpen ? ScreenText::kOpenNetwork : ScreenText::kConnecting;
@@ -7910,7 +7978,7 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
             error = prepare_caption(subtitle, view.failure_visible ? 260 : 106, view.subtitle, 300);
         }
         if (error == ESP_OK && view.page == LocalWifiPage::Networks && view.scanning_requested) {
-            error = prepare_caption("Searching...", 270, view.detail, 300);
+            error = prepare_caption("Searching...", CONFIG_LUNA_SHELL_CODY_STANDALONE ? 376 : 270, view.detail, 300);
         } else if (error == ESP_OK && view.page != LocalWifiPage::Networks && view.detail_text[0] != '\0') {
             error = prepare_caption(view.detail_text, 132, view.detail, 300);
         }
@@ -7969,6 +8037,20 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
     content.draw_rows = draw_local_wifi_rows;
     content.heading = heading;
     return set_scene_content(scene, content);
+}
+
+esp_err_t close_wifi_password_keyboard(SceneFrame &scene, bool &closed)
+{
+    closed = s_local_wifi.page == LocalWifiPage::Password;
+    if (!closed) return ESP_OK;
+    auto &view = s_local_wifi;
+    clear_text_entry(view.entry);
+    clear_text_entry_view(view.keyboard);
+    view.keyboard_touch = {};
+    view.page = LocalWifiPage::Networks;
+    view.failure_visible = false;
+    view.detail_text[0] = '\0';
+    return attach_local_wifi(scene);
 }
 
 // scene: The active Wi-Fi setup scene, which supplies the return route and background.
@@ -8260,11 +8342,8 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
         if (error != ESP_OK) return error;
         if (result == TextEntryResult::Submit) return submit_local_wifi(scene, false);
         if (result == TextEntryResult::Cancel) {
-            clear_text_entry(view.entry);
-            clear_text_entry_view(view.keyboard);
-            view.page = LocalWifiPage::Networks;
-            view.failure_visible = false;
-            view.detail_text[0] = '\0';
+            bool closed = false;
+            return close_wifi_password_keyboard(scene, closed);
         } else if (result == TextEntryResult::Full) {
             std::snprintf(view.detail_text, sizeof(view.detail_text), "64 characters maximum");
         } else if (result == TextEntryResult::Changed) {
@@ -8386,6 +8465,7 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
         } else {
             const auto error = begin_text_entry(view.entry, 64);
             if (error != ESP_OK) return error;
+            view.entry.hide_back = standalone_ui_accent() != 0;
             view.detail_text[0] = '\0';
             view.page = LocalWifiPage::Password;
         }
@@ -8434,7 +8514,7 @@ bool onboarding_wifi_keyboard_active()
 // No parameters: QR visibility follows the current scene and its prepared modules.
 bool onboarding_qr_visible()
 {
-    return (s_route == Route::Install06 || s_route == Route::Pairing07 || s_route == Route::WhatsAppSetup ||
+    return (s_route == Route::Install06 || s_route == Route::Pairing07 ||
         (on_quick_guide() && s_options_page == OptionsPage::GuideProject)) && s_view.qr.side != 0;
 }
 
@@ -8442,6 +8522,15 @@ bool onboarding_qr_visible()
 OnboardingArtwork onboarding_artwork()
 {
     return onboarding_artwork_for_page();
+}
+
+bool onboarding_standalone_tutorial_active()
+{
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return s_first_run_guide && on_quick_guide();
+#else
+    return false;
+#endif
 }
 
 // No parameters: true only while the Home-launched Wi-Fi journey owns the scene.
@@ -8612,7 +8701,6 @@ static Route studio_setup_route(const char *target)
         {"cody.setup.bluetooth-instructions", Route::Invitation05},
         {"cody.setup.online", Route::Online09}, {"cody.setup.codex-choice", Route::CodexChoice},
         {"cody.setup.connections", Route::SetupMenu}, {"cody.setup.network-wait", Route::NetworkWait},
-        {"cody.setup.whatsapp", Route::WhatsAppSetup},
     };
     for (const auto &route : routes) if (std::strcmp(route.target, target) == 0) return route.route;
     return Route::None;
@@ -8723,6 +8811,7 @@ static esp_err_t prepare_studio_local_wifi(SceneFrame &scene, const char *target
         std::snprintf(view.detail_text, sizeof(view.detail_text), "%s", ScreenText::kUnsecuredNetwork);
     } else if (std::strcmp(target, "cody.wifi.password") == 0) {
         error = begin_text_entry(view.entry, 64);
+        view.entry.hide_back = standalone_ui_accent() != 0;
         view.detail_text[0] = '\0';
         if (error == ESP_OK) view.page = LocalWifiPage::Password;
     } else {
@@ -9052,10 +9141,6 @@ esp_err_t prepare_studio_scene(SceneFrame &scene, const CodyHostStudioCase &requ
             reset_muse_animation(0);
         }
         if (setup_route == Route::SetupMenu) s_connections_from_options = true;
-        if (setup_route == Route::WhatsAppSetup) {
-            s_connections_from_options = true;
-            set_studio_whatsapp_pairing(true);
-        }
         LUNASHELL::ConnectivityObservation observation{};
         if (setup_route == Route::Online09) {
             error = LUNASHELL::DeviceSnapshotService::instance().readConnectivityObservation(observation);
@@ -9064,11 +9149,6 @@ esp_err_t prepare_studio_scene(SceneFrame &scene, const CodyHostStudioCase &requ
         }
         if (error == ESP_OK) error = enter_route(setup_route, scene,
             setup_route == Route::Online09 ? &observation.radios.wifi : nullptr);
-        if (error == ESP_OK && setup_route == Route::WhatsAppSetup) {
-            bool changed = false;
-            const SceneFrame completed{};
-            error = update_onboarding(scene, completed, 0, 0, changed, false);
-        }
         if (error == ESP_OK && setup_route == Route::Install06) {
             // This is the same pure producer used by Work::InstallQr. It neither
             // fetches the URL nor starts provisioning; the display owner retains
@@ -9179,8 +9259,6 @@ bool studio_scene_active(const char *target)
     if (studio_provisioning_target(target)) return s_route == Route::Pairing07 &&
         (std::strcmp(target, "cody.provisioning.qr") != 0 || (s_session != 0 && s_view.qr.side != 0));
     const auto setup_route = studio_setup_route(target);
-    if (setup_route == Route::WhatsAppSetup) return s_route == setup_route &&
-        s_whatsapp_revision == 1 && s_view.qr.side != 0;
     if (setup_route == Route::NetworkWait) return s_route == setup_route && s_startup_network_presented &&
         !s_startup_network_passive && s_startup_wifi_error == ESP_OK;
     if (setup_route == Route::Invitation05) return s_route == setup_route && s_home_wifi_flow &&
@@ -9230,23 +9308,6 @@ esp_err_t open_device_dashboard(SceneFrame &scene)
 esp_err_t open_device_home(SceneFrame &scene)
 {
     if (onboarding_muse_setup_active()) return ESP_ERR_NOT_FINISHED;
-    if (s_route == Route::WhatsAppSetup) {
-        const auto observation_error = read_whatsapp(s_whatsapp_observation);
-        const bool running = s_whatsapp_observation.running;
-        const bool needs_stop = running && s_whatsapp_observation.state != WhatsAppState::Connected;
-        wipe(&s_whatsapp_observation, sizeof(s_whatsapp_observation));
-        if (needs_stop) {
-            if (s_whatsapp_exit_pending) return ESP_ERR_NOT_FINISHED;
-            const auto stop_error = stop_whatsapp();
-            if (stop_error != ESP_OK) return stop_error;
-            s_whatsapp_exit_pending = true;
-            return ESP_ERR_NOT_FINISHED;
-        }
-        if (s_whatsapp_exit_pending) {
-            if (observation_error != ESP_OK) return observation_error;
-            s_whatsapp_exit_pending = false;
-        }
-    }
     if ((s_local_failure && s_failed_work == Work::Cancel) ||
         (s_home_closing_codex && s_codex_error_visible)) {
         s_home_closing_codex = false;
@@ -9681,67 +9742,6 @@ esp_err_t finish_wifi_setup(SceneFrame &scene, bool &changed)
     return evaluate_saved_setup(scene, changed);
 }
 
-// scene: Current first-setup scene, always owned by the existing display worker.
-// changed: Receives whether the WhatsApp page was rebuilt.
-// Exception: Preserves QR encoding, caption and scene errors.
-esp_err_t update_whatsapp_setup(SceneFrame &scene, bool &changed)
-{
-    const auto read_error = read_whatsapp(s_whatsapp_observation);
-    if (s_whatsapp_exit_pending && !s_whatsapp_observation.running) {
-        s_whatsapp_exit_pending = false;
-        if (read_error == ESP_OK) {
-            wipe(&s_whatsapp_observation, sizeof(s_whatsapp_observation));
-            changed = true;
-            return enter_route(Route::SetupMenu, scene);
-        }
-    }
-    if (s_whatsapp_observation.revision == s_whatsapp_revision) {
-        wipe(&s_whatsapp_observation, sizeof(s_whatsapp_observation));
-        uint16_t preceding = scene.definition->title_visible ? scene.title.text.length : 0;
-        bool refresh = actions_ready(scene) != s_view.actions_visible;
-        for (uint8_t index = 0; index < s_view.line_count; ++index) {
-            refresh = refresh || line_visible_characters(scene, index, preceding) != s_view.visible_characters[index];
-            if (!s_view.instant_lines[index]) preceding += s_view.lines[index].text.length;
-        }
-        if (refresh) { changed = true; return attach_content(scene); }
-        return ESP_OK;
-    }
-    s_whatsapp_revision = s_whatsapp_observation.revision;
-    wipe(&s_view.qr, sizeof(s_view.qr));
-    s_view.qr_bounds = {};
-    wipe(s_view.lines, sizeof(s_view.lines));
-    wipe(s_view.instant_lines, sizeof(s_view.instant_lines));
-    s_view.line_count = 0;
-    const char *title = "WhatsApp";
-    const char *caption = "Connecting...";
-    if (read_error == ESP_ERR_NOT_SUPPORTED) caption = "Not available yet";
-    else if (s_whatsapp_observation.state == WhatsAppState::Connected)
-        caption = read_error == ESP_OK ? "Connected" : "Message unavailable";
-    else if (s_whatsapp_observation.state == WhatsAppState::Stopping) caption = "Disconnecting...";
-    else if (s_whatsapp_observation.state == WhatsAppState::Failed) caption = "Connection failed";
-    else if (s_whatsapp_observation.state == WhatsAppState::Idle) caption = "Not connected";
-    esp_err_t qr_error = ESP_OK;
-    if (s_whatsapp_observation.state == WhatsAppState::Pairing && s_whatsapp_observation.qr[0] != '\0') {
-        qr_error = encode_qr(s_whatsapp_observation.qr, s_view.qr);
-        if (qr_error == ESP_OK) {
-            title = "Scan with WhatsApp";
-            s_view.qr_bounds = kLargeQrBounds;
-        } else {
-            ESP_LOGE(kTag, "WhatsApp QR preparation failed (%s)", esp_err_to_name(qr_error));
-            caption = "QR unavailable";
-        }
-    }
-    wipe(&s_whatsapp_observation, sizeof(s_whatsapp_observation));
-    ++s_text_generation;
-    auto error = set_scene_title(scene, {title, static_cast<uint16_t>(std::strlen(title))});
-    if (error == ESP_OK && s_view.qr.side == 0) {
-        error = prepare_caption(caption, 190, s_view.lines[0], 300);
-        if (error == ESP_OK) s_view.line_count = 1;
-    }
-    changed = true;
-    return error == ESP_OK ? attach_content(scene) : error;
-}
-
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 // scene: Live first meeting. Muse remains touchable after a failed write.
 // Exception: Returns caption or view attachment errors.
@@ -9882,7 +9882,8 @@ static esp_err_t advance_muse_setup(SceneFrame &scene)
     }
     if (s_muse_editing) {
         s_muse_editing = false;
-        return enter_route(Route::MakeItYours10, scene);
+        const auto error = enter_route(Route::MakeItYours10, scene);
+        return error == ESP_OK ? show_options_page(scene, OptionsPage::CodyOptions) : error;
     }
     s_first_run_guide = false;
     ESP_LOGI(kTag, "Muse setup step: complete");
@@ -9947,7 +9948,6 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
         return activity_error;
     }
     if (s_event_origin == EventOrigin::Local) return update_local_notification(scene, changed);
-    if (s_route == Route::WhatsAppSetup) return update_whatsapp_setup(scene, changed);
     if (s_local_wifi.page != LocalWifiPage::None)
         return update_local_wifi(scene, active_time_us, scene_presented, changed);
     if (s_route == Route::MakeItYours10 && s_options_page == OptionsPage::ResetPending) {
@@ -10251,6 +10251,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
                 error = prepare_options_content(scene);
                 return error == ESP_OK ? attach_content(scene) : error;
             }
+#if !CONFIG_LUNA_SHELL_CODY_STANDALONE
             if (saved_step == static_cast<uint32_t>(OnboardingTourStep::Project)) {
                 if (kCodexIntegrationEnabled) {
                     // Skip tour can arrive from any guide page; a resumed Project step
@@ -10262,6 +10263,7 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
                 }
                 return enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Thanks));
             }
+#endif
             if (saved_step != static_cast<uint32_t>(OnboardingTourStep::Completed)) {
                 if (s_route != Route::MakeItYours10) {
                     error = enter_route(Route::MakeItYours10, scene);
@@ -10269,9 +10271,13 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
                 }
                 return show_options_page(scene, tour_page(saved_step));
             }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            return resume_standalone_profile(scene);
+#else
             s_first_run_guide = false;
             s_widget_open_request = WidgetOpenRequest::Home;
             return ESP_OK;
+#endif
         } else if (result.command.work == Work::SyncNetworkTime) {
             s_manual_network_time_error = result.error;
             if (s_route == Route::MakeItYours10 && s_options_page == OptionsPage::Time) {
@@ -10847,7 +10853,7 @@ bool previous_navigation_available()
         return s_event_plan.back;
     }
     return (s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect) ||
-        s_route == Route::SetupMenu || s_route == Route::WhatsAppSetup || s_route == Route::CodexReplace || s_route == Route::CodexForget ||
+        s_route == Route::SetupMenu || s_route == Route::CodexReplace || s_route == Route::CodexForget ||
         ((kDeviceFirstSetup || s_home_wifi_flow) && s_route == Route::Invitation05) ||
         s_route == Route::Install06 ||
         options_back_available() ||
@@ -10873,7 +10879,11 @@ bool next_navigation_available()
 // No parameters: hidden lateral arrows do not retain invisible touch targets.
 bool previous_control_visible()
 {
-    // The keyboard uses the compact Back control in its own action row.
+    if (onboarding_standalone_tutorial_active()) return false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route == Route::MuseSetup) return s_muse_draft.step != MuseSetupStep::Name;
+#endif
+    // The Wi-Fi keyboard is returned by the physical button in Standalone.
     if (s_local_wifi.page == LocalWifiPage::Password) return false;
     if (s_route == Route::Lost32) return s_view.actions_visible;
     if (has_codex_setup_parent()) return s_view.actions_visible;
@@ -10882,7 +10892,7 @@ bool previous_control_visible()
     if (on_quick_guide()) return s_view.actions_visible &&
         !(s_first_run_guide && s_options_page == OptionsPage::GuideButtons);
     if (s_route == Route::MakeItYours10) return options_back_available();
-    if ((s_route == Route::Install06 || s_route == Route::Pairing07 || s_route == Route::WhatsAppSetup) && s_view.qr.side != 0)
+    if ((s_route == Route::Install06 || s_route == Route::Pairing07) && s_view.qr.side != 0)
         return s_view.actions_visible && !s_command_pending && previous_navigation_available();
     if (s_local_wifi.page != LocalWifiPage::None) return !s_command_pending;
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
@@ -10894,7 +10904,7 @@ bool previous_control_visible()
     if (is_codex_event_route(s_route)) {
         return s_view.actions_visible && previous_navigation_available();
     }
-    return s_route == Route::SetupMenu || s_route == Route::WhatsAppSetup || s_route == Route::CodexReplace || s_route == Route::CodexForget ||
+    return s_route == Route::SetupMenu || s_route == Route::CodexReplace || s_route == Route::CodexForget ||
         ((kDeviceFirstSetup || s_home_wifi_flow) && (s_route == Route::Invitation05 || s_route == Route::Install06)) ||
         options_back_available() ||
         (previous_navigation_available() && s_route != Route::Install06 && !uses_footer_action());
@@ -10904,6 +10914,7 @@ bool previous_control_visible()
 // Exception: None. Guide completion remains a captioned action.
 bool next_control_visible()
 {
+    if (onboarding_standalone_tutorial_active()) return false;
     const bool bluetooth_intro = s_home_wifi_flow && s_home_wifi_intro && s_route == Route::Invitation05;
     const bool next_option = s_options_page != OptionsPage::GuideThanks && options_next_page_available();
     return s_view.actions_visible && !s_command_pending && (bluetooth_intro || next_option);
@@ -11251,26 +11262,6 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
         return s_first_run_guide ? navigate_guide_page(scene, s_codex_choice_guide_parent) :
             enter_route(Route::MakeItYours10, scene);
     }
-    if (back_hit && s_route == Route::WhatsAppSetup) {
-        if (s_whatsapp_exit_pending) return ESP_OK;
-        const auto observation_error = read_whatsapp(s_whatsapp_observation);
-        const bool should_stop = s_whatsapp_observation.running &&
-            s_whatsapp_observation.state != WhatsAppState::Connected;
-        wipe(&s_whatsapp_observation, sizeof(s_whatsapp_observation));
-        if (should_stop) {
-            const auto stop_error = stop_whatsapp();
-            if (stop_error != ESP_OK) {
-                ESP_LOGE(kTag, "WhatsApp stop rejected (%s)", esp_err_to_name(stop_error));
-                return ESP_OK;
-            }
-            s_whatsapp_exit_pending = true;
-            return ESP_OK;
-        }
-        if (observation_error != ESP_OK && observation_error != ESP_ERR_NOT_SUPPORTED) {
-            ESP_LOGW(kTag, "WhatsApp status unavailable (%s)", esp_err_to_name(observation_error));
-        }
-        return enter_route(Route::SetupMenu, scene);
-    }
     if (back_hit && s_route == Route::CodexForget) {
         return begin_codex_connection(scene, CodexConnectionIntent::Setup);
     }
@@ -11296,6 +11287,10 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
             if (s_options_page == OptionsPage::SynthVoice) parent = OptionsPage::Menu;
             if (s_options_page == OptionsPage::QuietHours) parent = OptionsPage::SynthVoice;
+            if (onboarding_standalone_tutorial_active()) {
+                if (parent == OptionsPage::GuideSofia) parent = OptionsPage::GuideTouch;
+                if (parent == OptionsPage::GuideProject) parent = OptionsPage::GuideOffline;
+            }
 #endif
 #if !CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
             if (on_quick_guide() && parent == OptionsPage::GuideSofia) parent = OptionsPage::GuideTouch;
@@ -11347,7 +11342,11 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
                 }
                 if (s_view.action_id == OnboardingAction::SkipTour) {
                     if (s_first_run_guide_replay) return show_options_page(scene, OptionsPage::GuideThanks);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+                    return enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Completed));
+#else
                     return enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Project));
+#endif
                 }
                 s_guide_save_error = ESP_OK;
                 return enqueue(Work::SaveTourStep, static_cast<uint32_t>(OnboardingTourStep::Completed));
@@ -11356,11 +11355,17 @@ esp_err_t activate_onboarding_navigation(SceneFrame &scene, NavigationDirection 
             const auto *page = options_page_definition(s_options_page);
             if (page == nullptr) return ESP_ERR_INVALID_STATE;
             auto next = page->next;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            if (onboarding_standalone_tutorial_active()) {
+                if (next == OptionsPage::GuideSofia) next = OptionsPage::GuideOffline;
+                if (next == OptionsPage::GuideProject) next = OptionsPage::GuideThanks;
+            }
+#endif
 #if !CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
             if (next == OptionsPage::GuideSofia) next = OptionsPage::GuideOffline;
 #endif
             if (next != OptionsPage::None) return navigate_guide_page(scene, next);
-            return ESP_OK; // The final page requires an explicit footer or Replay selection.
+            return ESP_OK; // The final page requires completion through the footer action.
         }
         if (from_footer && released_options_confirmation(s_view.action_id))
             return activate_options_action(scene, s_view.action_id, 233);
@@ -11582,14 +11587,6 @@ esp_err_t activate_setup_choice(SceneFrame &scene, OnboardingAction action)
         return error;
     }
     ESP_LOGI(kTag, "Setup choice activated: %s", label != nullptr ? label : "None");
-    if (s_route == Route::SetupMenu && action == OnboardingAction::WhatsAppSetup) {
-        s_whatsapp_exit_pending = false;
-        const auto start_error = start_whatsapp();
-        if (start_error != ESP_OK && start_error != ESP_ERR_NOT_SUPPORTED) {
-            ESP_LOGW(kTag, "WhatsApp start rejected (%s)", esp_err_to_name(start_error));
-        }
-        return enter_route(Route::WhatsAppSetup, scene);
-    }
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
     if (s_route == Route::SetupMenu && action == OnboardingAction::CheckRelay) {
         s_relay_attempted = true;
@@ -11763,9 +11760,6 @@ static MuseControl muse_control_at(CODY2D::Point point)
         }
     }
     if (s_muse_draft.step == MuseSetupStep::Pairing) {
-#if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
-        if (inside(kMuseVoice) && !s_speech_test_id) return MuseControl::Voice;
-#endif
         if (inside(kMuseWifi)) return MuseControl::Wifi;
         if (inside(kMuseSkip)) return MuseControl::Skip;
     }
@@ -11838,10 +11832,6 @@ static esp_err_t handle_muse_setup_touch(SceneFrame &scene, CODY2D::Point point,
     case MuseControl::Back:
         s_muse_draft.step = s_muse_draft.step == MuseSetupStep::Color ? MuseSetupStep::Name : MuseSetupStep::Color;
         return enter_route(Route::MuseSetup, scene);
-    case MuseControl::Voice: {
-        const auto error = enqueue(Work::TestSynthVoice, 0);
-        return error == ESP_OK ? ESP_OK : muse_setup_failure(scene, "Voice unavailable");
-    }
     case MuseControl::Skip: case MuseControl::Wifi:
         return queue_muse_setup(scene, MuseSetupStep::Complete, control == MuseControl::Wifi);
     default: return ESP_OK;
@@ -11901,7 +11891,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
 #endif
     const bool guide_qr = on_quick_guide() && s_options_page == OptionsPage::GuideProject;
     if ((s_route == Route::Install06 || s_route == Route::Pairing07 ||
-         s_route == Route::WhatsAppSetup || guide_qr) && s_view.qr.side != 0) {
+         guide_qr) && s_view.qr.side != 0) {
         consumed = true;
         if (pressed_edge) {
             s_swipe_moved = false;
@@ -11977,6 +11967,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
     if (s_swipe_route != s_route || (s_swipe_active && s_swipe_rotation != rotation_degrees)) {
         s_swipe_active = false;
     }
+    const bool tutorial = onboarding_standalone_tutorial_active();
     if (pressed_edge) {
         s_swipe_moved = false;
         s_options_tap_admitted = false;
@@ -12025,9 +12016,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
             const bool options_hit = s_view.options.caption.valid &&
                 (s_view.options_id == OnboardingAction::CheckRelay ?
                     CODY2D::capsule_contains(s_view.options, point) : action_hit(s_view.options));
-            const bool whatsapp_hit = s_route == Route::SetupMenu && s_view.whatsapp.caption.valid &&
-                point_in_rect(s_view.whatsapp.bounds, point);
-            if (primary_hit || alternative_hit || options_hit || whatsapp_hit) {
+            if (primary_hit || alternative_hit || options_hit) {
                 consumed = true;
                 const CODY2D::CapsuleControl *control = &s_view.options;
                 OnboardingAction action = s_view.options_id;
@@ -12040,10 +12029,6 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
                     control = &s_view.alternative;
                     action = s_view.alternative_id;
                     slot = "alternative";
-                } else if (whatsapp_hit) {
-                    control = &s_view.whatsapp;
-                    action = OnboardingAction::WhatsAppSetup;
-                    slot = "whatsapp";
                 }
                 ESP_LOGI(kTag, "Setup action pressed: x=%d y=%d slot=%s", point.x, point.y,
                     slot);
@@ -12052,7 +12037,8 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
         }
         const bool footer_hit = uses_footer_action() && s_view.actions_visible && s_view.action_visible &&
             CODY2D::capsule_contains(s_view.action, point);
-        if (footer_hit && s_route == Route::MakeItYours10 && released_options_confirmation(s_view.action_id)) {
+        if (footer_hit && s_route == Route::MakeItYours10 &&
+            (tutorial || released_options_confirmation(s_view.action_id))) {
             s_options_tap_admitted = true;
         } else if (footer_hit) {
             consumed = true;
@@ -12067,7 +12053,8 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
                 back_hit ? NavigationDirection::Previous : NavigationDirection::Next);
         }
         // Only an unmistakable horizontal release navigates on an ordinary setup page.
-        s_swipe_active = s_options_tap_admitted || point_in_rect({73, 73, 320, 320}, point);
+        s_swipe_active = tutorial ? s_view.actions_visible && !s_command_pending :
+            s_options_tap_admitted || point_in_rect({73, 73, 320, 320}, point);
         s_swipe_start = point;
         s_swipe_last = point;
         s_swipe_route = s_route;
@@ -12075,7 +12062,7 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
         s_swipe_axis = GestureAxis::Undecided;
     }
     if (pressed && s_swipe_active) {
-        consumed = s_options_tap_admitted;
+        consumed = tutorial || s_options_tap_admitted;
         s_swipe_last = point;
         const int dx = std::abs(point.x - s_swipe_start.x);
         const int dy = std::abs(point.y - s_swipe_start.y);
@@ -12116,7 +12103,15 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
             std::abs(dx) * 2 > std::abs(dy) * 3) {
             consumed = true;
             return activate_onboarding_navigation(scene,
-                dx < 0 ? NavigationDirection::Next : NavigationDirection::Previous);
+                dx < 0 ? NavigationDirection::Next : NavigationDirection::Previous,
+                tutorial && dx < 0 && s_options_page == OptionsPage::GuideThanks);
+        }
+        if (tutorial) {
+            consumed = true;
+            if (s_swipe_moved || !s_view.actions_visible || s_command_pending) return ESP_OK;
+            if (s_options_tap_admitted && !CODY2D::capsule_contains(s_view.action, s_swipe_last)) return ESP_OK;
+            return activate_onboarding_navigation(scene, NavigationDirection::Next,
+                s_options_tap_admitted || s_options_page == OptionsPage::GuideThanks);
         }
         if (s_route == Route::MakeItYours10 && s_options_tap_admitted) {
             consumed = true;
@@ -12156,16 +12151,22 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
 // background: Native RGB565 scene color.
 // Exception: Returns the real surface or primitive drawing error.
 esp_err_t draw_onboarding_navigation(CODY2D::Surface strip, uint16_t first_row,
-                                    uint16_t first_column, uint8_t opacity, uint16_t background)
+                                    uint16_t first_column, uint8_t opacity, uint16_t background,
+                                    [[maybe_unused]] const UI::WingPalette *wings)
 {
+    const auto draw = [&](NavigationDirection direction, uint8_t visibility) {
+        const auto button = onboarding_navigation_button(direction);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (wings) return UI::draw_navigation_wing(button, strip, first_row, first_column, visibility, *wings);
+#endif
+        return UI::draw_navigation_button(button, strip, first_row, first_column, visibility, background);
+    };
     esp_err_t error = ESP_OK;
     if (previous_control_visible()) {
-        error = UI::draw_navigation_button(onboarding_navigation_button(NavigationDirection::Previous),
-            strip, first_row, first_column, 255, background);
+        error = draw(NavigationDirection::Previous, 255);
     }
     if (error == ESP_OK && next_control_visible()) {
-        error = UI::draw_navigation_button(onboarding_navigation_button(NavigationDirection::Next),
-            strip, first_row, first_column, onboarding_qr_visible() ? opacity : 255, background);
+        error = draw(NavigationDirection::Next, onboarding_qr_visible() ? opacity : 255);
     }
     return error;
 }

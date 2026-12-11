@@ -66,13 +66,14 @@ inline esp_err_t prepare_indexed_image(IndexedImage &image, const uint8_t *start
 }
 
 // image: Successfully prepared cache whose immutable source remains readable.
-// bounds: Logical image placement with the exact authored width and height.
+// bounds: Logical image placement with the authored width and height multiplied by the selected scale.
 // strip: Borrowed destination tile; stride, capacity and byte order are preserved.
 // first_row: Logical y coordinate of the tile's first row.
 // first_column: Logical x coordinate of the tile's first column.
+// double_size: Fixed 2x expansion for flash-resident half-resolution artwork.
 // Exception: Preserves surface errors and rejects unprepared or incompatible geometry before drawing.
 inline esp_err_t draw_indexed_image_rows(const IndexedImage &image, CODY2D::Rect bounds,
-    CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
+    CODY2D::Surface strip, uint16_t first_row, uint16_t first_column, bool double_size = false)
 {
     const auto error = CODY2D::validate_surface(strip);
     if (error != ESP_OK) return error;
@@ -81,7 +82,9 @@ inline esp_err_t draw_indexed_image_rows(const IndexedImage &image, CODY2D::Rect
     const uint32_t image_bottom = uint32_t{bounds.y} + bounds.height;
     const uint32_t tile_right = uint32_t{first_column} + strip.width;
     const uint32_t tile_bottom = uint32_t{first_row} + strip.height;
-    if (bounds.width != image.width || bounds.height != image.height || image.width == 0 || image.height == 0 ||
+    const unsigned shift = double_size ? 1U : 0U;
+    if (bounds.width != (uint32_t{image.width} << shift) || bounds.height != (uint32_t{image.height} << shift) ||
+        image.width == 0 || image.height == 0 ||
         image_right > CODY2D::kMaxDimension || image_bottom > CODY2D::kMaxDimension ||
         tile_right > CODY2D::kMaxDimension || tile_bottom > CODY2D::kMaxDimension ||
         image.byte_order != strip.byte_order) return ESP_ERR_INVALID_SIZE;
@@ -92,10 +95,10 @@ inline esp_err_t draw_indexed_image_rows(const IndexedImage &image, CODY2D::Rect
     const uint32_t bottom = std::min(tile_bottom, image_bottom);
     if (left >= right || top >= bottom) return ESP_OK;
     for (uint32_t y = top; y < bottom; ++y) {
-        const auto *source = image.indices + size_t{y - bounds.y} * image.width;
+        const auto *source = image.indices + (size_t{y - bounds.y} >> shift) * image.width;
         auto *destination = strip.pixels + size_t{y - first_row} * strip.stride;
         for (uint32_t x = left; x < right; ++x) {
-            destination[x - first_column] = image.palette[source[x - bounds.x]];
+            destination[x - first_column] = image.palette[source[(x - bounds.x) >> shift]];
         }
     }
     return ESP_OK;

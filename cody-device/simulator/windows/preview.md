@@ -1,5 +1,5 @@
 > **File name** `preview.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\preview.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\cody-device\simulator\windows\preview.md`<br>
 > **Path relative to the repository root** `cody-device/simulator/windows/preview.md`
 
 [Desktop simulators](README.md) / Preview tools
@@ -205,7 +205,7 @@ palette values. Hardware timing and audio remain physical acceptance gates.
 Select **Connect Codex** on the simulated display and read the code.
 In Codex, explicitly request a connection to **Cody Studio SIMULATED**; discovery
 adds `include_simulator: true`, then pairing uses the visible code.
-For installation and trust, follow the [canonical CCP README](../../../cody-desktop/plugins/cody-codex-plugin/README.md).
+For installation and trust, follow the canonical CCP README.
 
 The endpoint speaks CCP1 using the plugin's same primitives: authentic offers,
 PAIR/PAIRED, CONFIRM/ACTIVE and FIND/READY/ACTIVITY. After PAIR, it saves a candidate
@@ -237,7 +237,7 @@ the actual Codex prompt.
 
 CCP can explicitly request a restart or factory reset of this **SIMULATED** target,
 using the distinct phrases and code described in the
-[plugin README](../../../cody-desktop/plugins/cody-codex-plugin/README.md#explicit-restart-or-settings-reset).
+plugin README.
 A restart preserves the store. **Options > Factory reset** in Cody Studio also
 offers an explicit on-screen confirmation. A factory reset clears simulator
 settings and associations and leaves simulated Wi-Fi unconfigured.
@@ -412,5 +412,5 @@ playback is not evidence of the device speaker, codec, timing or acoustics. The
 opt-in bridge still requires a host build and target-platform validation.
 
 > **File name** `preview.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\cody-device\simulator\windows\preview.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\cody-device\simulator\windows\preview.md`<br>
 > **Path relative to the repository root** `cody-device/simulator/windows/preview.md`

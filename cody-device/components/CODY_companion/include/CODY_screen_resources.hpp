@@ -84,6 +84,8 @@ inline constexpr uint16_t kMenuRowWidth = 280;
 namespace BootMenu {
 
 inline constexpr CODY2D::Rect kSettings{153, 103, 160, 97};
+inline constexpr CODY2D::Rect kStandaloneSettings{74, 103, 151, 97};
+inline constexpr CODY2D::Rect kWifi{241, 103, 151, 97};
 inline constexpr CODY2D::Rect kNotifications{74, 200, 151, 97};
 inline constexpr CODY2D::Rect kCounters{241, 200, 151, 97};
 inline constexpr CODY2D::Rect kAbout{74, 297, 151, 97};

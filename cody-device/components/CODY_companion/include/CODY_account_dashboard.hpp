@@ -16,7 +16,10 @@ struct CodexWeeklyLimitSnapshot;
 
 namespace CODY {
 
-enum class AccountDashboardPage : uint8_t { QuotaWindows, Today, LastSevenDays, Credits, Account };
+enum class AccountDashboardPage : uint8_t { QuotaWindows, Today, LastSevenDays, Credits, Account, MeterCredits };
+
+// account: Latest authenticated account snapshot. Meter only admits a live, positive finite balance.
+bool meter_credits_available(const LUNASHELL::CodexAccountSnapshot &account);
 
 // observation: Canonical chat/turn-coherent technical projection.
 // now_us: Monotonic time for the original source lease.

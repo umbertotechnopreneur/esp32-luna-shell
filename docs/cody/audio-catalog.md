@@ -1,5 +1,5 @@
 > **File name** `audio-catalog.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\audio-catalog.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\audio-catalog.md`<br>
 > **Path relative to the repository root** `docs/cody/audio-catalog.md`
 
 # Cody sound catalog
@@ -107,7 +107,7 @@ Each timestamp is the beginning of the individual sample in the reel named above
 ## Event boundaries
 
 - **Network.** Wi-Fi already has independent connect and loss cues. The PC has its own authenticated link cues. The audition pairs Wi-Fi up with a rising contour and Wi-Fi down with a falling contour. The PC alternatives use a pulse or radio texture. [Current network producer](../../cody-device/components/CODY_companion/src/runtime/CODY_device_effects.cpp#L490)
-- **Codex alert.** Treat requesting attention, approaching a context limit and reaching a context limit as separate events. The current weekly allowance alarm uses account data and Jump or Surprise cues. The per-context previews use the proposed fresh occupancy or an explicit context rejection. Automatic compaction has its own source, separate from the exact native `Last call`, `Window` and `Free` values currently displayed. [Weekly allowance alarm](../../cody-device/components/CODY_companion/include/CODY_usage_alarm.hpp) · [Native token observations](../../cody-desktop/plugins/cody-codex-plugin/README.md#L220)
+- **Codex alert.** Treat requesting attention, approaching a context limit and reaching a context limit as separate events. The current weekly allowance alarm uses account data and Jump or Surprise cues. The per-context previews use the proposed fresh occupancy or an explicit context rejection. Automatic compaction has its own source, separate from the exact native `Last call`, `Window` and `Free` values currently displayed. [Weekly allowance alarm](../../cody-device/components/CODY_companion/include/CODY_usage_alarm.hpp)
 - **Cody Now.** A newly presented command uses the short keyboard clip. A newly presented, authenticated compaction uses the short metallic Muse effect once per observed turn and compaction sequence. Opening the page on a retained action, reconnecting to it or redrawing it stays quiet. Playback uses the shared sound settings and yields to speech and notices. The scan in the comparison reel remains a preview. [Presenter](../../cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp) · [Sound policy](../../cody-device/components/CODY_companion/src/runtime/CODY_device_effects.cpp)
 - **Manga and moods.** Joy is a visible pet response. Fear is the brief startle driven by observed movement. Sadness and crying have authored scenes in the expressive rotation. When these reactions and their matching manga symbols share a frame, the expression's cue takes precedence. Sounds, quiet hours, microphone capture and higher-priority speech or alerts govern the cues. [Icon mapping](../../cody-device/components/CODY_companion/src/runtime/CODY_device_effects.cpp) · [Mixer policy](../../cody-device/components/LUNASHELL_platform/src/audio/README.md)
 
@@ -120,5 +120,5 @@ All 58 WAVs were checked as 16 kHz mono PCM16 with nonzero, unique PCM payloads,
 [Network sources](<../../artifacts/audio/cody-catalog/network/manifest.json>) · [Attention sources](<../../artifacts/audio/cody-catalog/attention/manifest.json>) · [Codex sources](<../../artifacts/audio/cody-catalog/codex/manifest.json>) · [First four manga sources](<../../artifacts/audio/cody-catalog/manga-a/manifest.json>) · [Character and remaining manga sources](<../../artifacts/audio/cody-catalog/character/manifest.json>)
 
 > **File name** `audio-catalog.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\audio-catalog.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\audio-catalog.md`<br>
 > **Path relative to the repository root** `docs/cody/audio-catalog.md`

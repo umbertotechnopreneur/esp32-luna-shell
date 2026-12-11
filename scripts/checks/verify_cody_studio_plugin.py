@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "cody-desktop/plugins/cody-codex-plugin/mcp"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cody-device/simulator/windows"))
+from cody_external_peer import external_peer_root
+sys.path.insert(0, str(external_peer_root() / "mcp"))
 sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
 
 import ccp_runtime

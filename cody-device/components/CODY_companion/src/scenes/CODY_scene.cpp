@@ -727,7 +727,7 @@ esp_err_t plan_scene_damage(const SceneFrame &previous, const SceneFrame &curren
 // heading_offset: Marquee position for a heading owned by the scene's content.
 // Exception: Returns real scene, presentation or clipped content drawing failures.
 esp_err_t draw_scene_rows(const SceneFrame &frame, CODY2D::Surface strip,
-                          uint16_t first_row, uint16_t first_column, uint16_t heading_offset)
+                          uint16_t first_row, uint16_t first_column, uint16_t heading_offset, uint16_t accent)
 {
     if (!frame.valid || frame.definition == nullptr) {
         ESP_LOGE(kTag, "Scene draw rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_STATE));
@@ -746,7 +746,7 @@ esp_err_t draw_scene_rows(const SceneFrame &frame, CODY2D::Surface strip,
         error = prepare_styled_title(frame.title.text, frame.title.bounds, title, 3, true);
         if (error == ESP_OK) {
             error = draw_styled_title_rows(title, strip, first_row, first_column, frame.visible_characters,
-                false, scene_title_scroll_offset(frame));
+                false, scene_title_scroll_offset(frame), accent);
         }
     }
     if (error == ESP_OK && frame.command_hints != nullptr) {

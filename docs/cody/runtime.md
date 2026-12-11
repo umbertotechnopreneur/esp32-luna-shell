@@ -1,5 +1,5 @@
 > **File name** `runtime.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\runtime.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\runtime.md`<br>
 > **Path relative to the repository root** `docs/cody/runtime.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -63,7 +63,7 @@ flowchart TB
 ```
 
 [Device snapshot ownership and refresh](../bsp/core/device-snapshot.md) ·
-[Local PC pairing and replies](../../cody-desktop/plugins/cody-codex-plugin/protocol/CCP1.md) ·
+[Local PC pairing and replies](protocol/CCP1.md) ·
 [Controlled captures in Studio](../../cody-device/simulator/windows/architecture.md)
 
 ## State ownership and onboarding commands
@@ -179,7 +179,7 @@ Cody can respond to observed activity with small expressions and movements. Some
 
 ## Device-first notifications
 
-Cody can present connection changes, questions and other supported events. Sounds respect the user's settings and quiet hours. A question answer is delivered only when the receiving side confirms it; pending or ambiguous outcomes stay distinct. More detail is in the [PC plugin](../../cody-desktop/plugins/cody-codex-plugin/README.md) and [CCP protocol](../../cody-desktop/plugins/cody-codex-plugin/protocol/CCP1.md).
+Cody can present connection changes, questions and other supported events. Sounds respect the user's settings and quiet hours. A question answer is delivered only when the receiving side confirms it; pending or ambiguous outcomes stay distinct. More detail is in the [CCP protocol](protocol/CCP1.md).
 
 ## Clock presentation
 
@@ -195,7 +195,7 @@ Ideas for Cody include richer awareness, targeted messages, work controls and re
 
 The direction is to first make activity and attention easier to understand, then explore choosing a specific chat, sending a reviewable message and requesting an update. Later ideas include stopping work, opening a chat on the PC and reminders. Each needs a supported connection to the intended chat and a clear result; Cody must not guess a target, silently repeat an uncertain request or treat a request as completed work.
 
-The multi-chat work distinguishes sources, chats, turns, calls and questions so an action can target the right item. A local bookmark does not change the PC's followed chat. Read the [domain types](../../cody-device/components/CODY_domain/include/CODY_domain_types.hpp), [domain component](../../cody-device/components/CODY_domain/README.md) and [state protocol](../../cody-desktop/plugins/cody-codex-plugin/protocol/CODY_STATE_V1.md) for implementation details.
+The multi-chat work distinguishes sources, chats, turns, calls and questions so an action can target the right item. A local bookmark does not change the PC's followed chat. Read the [domain types](../../cody-device/components/CODY_domain/include/CODY_domain_types.hpp), [domain component](../../cody-device/components/CODY_domain/README.md) and [state protocol](protocol/CODY_STATE_V1.md) for implementation details.
 
 ## Remote connections
 
@@ -214,5 +214,5 @@ Cody uses a native 2D interface. The [companion source](../../cody-device/compon
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `runtime.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\runtime.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\runtime.md`<br>
 > **Path relative to the repository root** `docs/cody/runtime.md`

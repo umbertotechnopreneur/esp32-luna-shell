@@ -69,6 +69,7 @@ struct StatusOverlay {
     StatusTone battery_tone = StatusTone::Muted;
     StatusTone wifi_tone = StatusTone::Muted;
     uint8_t battery_percent = 0;
+    std::array<char, 5> battery_label{};
     uint8_t wifi_bars = 0;
     bool battery_percent_valid = false;
     bool battery_present = false;

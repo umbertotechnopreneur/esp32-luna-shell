@@ -44,7 +44,9 @@ constexpr char kTag[] = "CODY_settings";
 constexpr char kFirstBootKey[] = "pet_firstboot";
 constexpr char kBirthIntroKey[] = "pet_birth";
 constexpr char kFirstBootMusicKey[] = "pet_firstmusic";
-constexpr char kOnboardingTourKey[] = "pet_greeting";
+constexpr char kOnboardingTourKey[] = "pet_tour_v1";
+constexpr char kCounterModeKey[] = "pet_meter";
+constexpr bool kCounterModeDefault = false;
 constexpr bool kIndependentFirstMeeting = true;
 #else
 constexpr char kFirstBootKey[] = "cody_firstboot";
@@ -52,6 +54,8 @@ constexpr bool kIndependentFirstMeeting = false;
 constexpr char kBirthIntroKey[] = "cody_birth";
 constexpr char kFirstBootMusicKey[] = "cody_firstmusic";
 constexpr char kOnboardingTourKey[] = "cody_tour_step";
+constexpr char kCounterModeKey[] = "cody_counter";
+constexpr bool kCounterModeDefault = true;
 #endif
 constexpr char kSetupProgressKey[] = "cody_setup";
 constexpr char kShakeKey[] = "cody_shake";
@@ -59,7 +63,6 @@ constexpr char kSoundsKey[] = "cody_sounds";
 constexpr char kScreensaverKey[] = "cody_saver";
 constexpr char kScreensaverClockKey[] = "cody_sav_clock";
 constexpr char kScreensaverDelayKey[] = "cody_sav_delay";
-constexpr char kCounterModeKey[] = "cody_counter";
 constexpr char kCounterPinKey[] = "cody_ctr_pin";
 constexpr char kWeeklyAlarmKey[] = "cody_walarm";
 constexpr char kIdlePolicyKey[] = "cody_idle";
@@ -806,7 +809,7 @@ static esp_err_t load_companion_preferences_locked()
         ? load_screensaver_delay(preferences.screensaver_delay_seconds) : storage_error;
     preferences.screensaver_delay_valid = preferences.screensaver_delay_error == ESP_OK;
     preferences.counter_mode_error = storage_error == ESP_OK
-        ? load_switch(kCounterModeKey, true, preferences.counter_mode_enabled) : storage_error;
+        ? load_switch(kCounterModeKey, kCounterModeDefault, preferences.counter_mode_enabled) : storage_error;
     preferences.counter_mode_valid = preferences.counter_mode_error == ESP_OK;
     preferences.counter_pin_error = storage_error == ESP_OK ? load_counter_pin(preferences.counter_pin) : storage_error;
     if (preferences.counter_pin_error != ESP_OK)
@@ -1248,11 +1251,9 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
         SettingsState::publish_load_failure(error);
         return error;
     }
-    loaded.onboarding_tour_step = static_cast<uint8_t>(profile.step == MuseSetupStep::Complete ?
-        OnboardingTourStep::Completed : OnboardingTourStep::Buttons);
     // The standalone pairing decision belongs to the profile. There is no desktop setup gate.
     loaded.setup_progress_pending = false;
-#else
+#endif
     uint32_t tour_step = 0;
     error = store.getUInt32(kOnboardingTourKey, &tour_step);
     if (error == ESP_ERR_NVS_NOT_FOUND) {
@@ -1272,6 +1273,7 @@ esp_err_t load_onboarding_settings(OnboardingSettings &settings)
         return error;
     }
     loaded.onboarding_tour_step = static_cast<uint8_t>(decoded_step);
+#if !CONFIG_LUNA_SHELL_CODY_STANDALONE
     error = store.getBool(kSetupProgressKey, &loaded.setup_progress_pending);
     if (error == ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGI(kTag, "Setup progress: key '%s' absent; persisting default=1", kSetupProgressKey);

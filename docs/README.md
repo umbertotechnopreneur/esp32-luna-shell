@@ -1,5 +1,5 @@
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\README.md`<br>
 > **Path relative to the repository root** `docs/README.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -9,7 +9,6 @@
 ## Use Cody
 
 - [Set up Cody and find your way around](cody/navigation.md)
-- [Install the Codex plugin and pair Cody](../cody-desktop/plugins/cody-codex-plugin/README.md#get-started)
 - [Try Cody in the simulator](../cody-device/simulator/windows/README.md)
 
 ## Develop Cody or Luna Shell
@@ -48,7 +47,6 @@ mode. The shared BSP supports the Waveshare 1.75 GPS (16 MB) and 1.75C
 | [LUNASHELL_boot](../cody-device/components/LUNASHELL_boot/README.md) | Boot UI and audio |
 | [LUNASHELL_logger](../cody-device/components/LUNASHELL_logger/README.md) | Logging and readback |
 | [LUNASHELL_tof400f](../cody-device/components/LUNASHELL_tof400f/README.md) | Optional distance transport |
-| [cody-desktop/plugins](../cody-desktop/plugins/) | Codex integration on the PC |
 | [assets](../cody-device/assets/), [config](../cody-device/config/), [scripts](../scripts/) | Resources, build profiles and tools |
 
 ## Cody screen references
@@ -74,5 +72,5 @@ mode. The shared BSP supports the Waveshare 1.75 GPS (16 MB) and 1.75C
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `README.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\README.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\README.md`<br>
 > **Path relative to the repository root** `docs/README.md`

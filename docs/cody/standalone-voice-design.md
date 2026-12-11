@@ -214,6 +214,29 @@ The existing Talk, Record and Read labels here describe actions. On Home the cha
 
 ### Milestone 1D · One recorded exchange
 
+The BOOT menu's **Mode** entry switches between **Mascot** and **Meter** and saves
+the selection. Meter opens the weekly Codex reset countdown. A tap alternates it
+with the Credits screen when the latest confirmed account reports a positive
+finite balance. Both screens omit percentages. When the balance becomes
+unavailable, Meter returns to the reset countdown. While recording in
+**Record & review**, the listening screen uses the native ribbon driven by
+current microphone levels.
+
+The BOOT menu opens **Wi-Fi** directly and offers **Pairing** alongside
+**Mode**. Muse occupies the center of the screen while Wi-Fi is connecting.
+The first-run tutorial resumes from its saved page and covers BOOT, Wi-Fi,
+Pairing, and tapping Meter to switch views. It can also be opened from Settings.
+Pairing is offered after the first-run tutorial. Muse thinks while Cody
+requests a one-time code. The instructions show the code and explain how to
+scan and approve Codex sign-in from the phone. One tap reveals the QR by
+itself with its four-module quiet zone. Another tap goes back to the menu
+while the phone approval can still complete. Muse dances when the account
+links and looks sad if the attempt fails. The personal prototype
+uses the internal Codex device-code and read-only usage interfaces over TLS.
+It keeps the refresh credential in the device's encrypted settings record,
+separate from the voice project key. The device refreshes Meter over Wi-Fi
+with the PC off. Authorization and live account readings require board acceptance.
+
 The standalone source adds two touch paths from Muse Home. Hold Muse still for about 400 ms and speak when the screen says **Listening**. Release on Muse to send the audio or slide off before releasing to cancel. A moving stroke still counts as a caress. For a deliberate recorded turn, choose **Record & review**. Muse shows **Speaking** while the installed offline English TTS says **“I'm [name]. I'm listening.”** using the saved pet name. Cody starts saving the spoken message after the phrase and a short speaker tail. If the introduction is muted or unavailable, Cody proceeds to **Listening**. The quick hold starts without an introduction. Tap **Stop** to keep a local draft. Both paths cap recording at 12 seconds. At the cap Cody keeps the draft and waits for an explicit **Send**, even in the hold gesture.
 
 From **Recording ready**, choose **Listen** to hear the original recording through Cody's mixer. **Stop** returns to the same draft. **Transcribe** uploads the WAV explicitly to `gpt-transcribe` and keeps the original PCM in RAM, so **Listen** also works from the transcript. Listening uses the local speaker without calling OpenAI. The transcript can be paged through. **Send** from the recording asks for a spoken answer to the audio. Use **Edit** to change short ASCII text or **Add note** to append a correction to a longer or non-ASCII transcript when space permits. The display substitutes glyphs it cannot render. The retained text is UTF-8, and **Send** submits that text as the question. **Discard** clears the current draft. When Wi-Fi or a request fails and the draft survives, Cody leaves it in RAM for an explicit retry. A transport failure can leave delivery uncertain. Each new send uses its own session.
@@ -425,7 +448,7 @@ sequenceDiagram
 | Dictate and review | Explicit Transcribe sends a WAV over HTTPS to `POST /v1/audio/transcriptions` with `gpt-transcribe`. Keep the draft editable. Send creates the user text item and requests an audio answer via Realtime mini. | Cancellation before Transcribe clears local audio. After Transcribe, cancellation discards the local draft and prevents submission as a chat message. The recording has already been sent for transcription. |
 | Read a message | Route supported installed languages to the on-device synthesizer. If the owner chooses an online voice, send the selected UTF-8 text as quoted data to Realtime mini with an instruction to read it. Keep microphone upload closed. | Stop works immediately on either path. Evaluate both voices on names, accents, numbers and units, and disclose when text must go online. |
 
-The Python plugin already has examples of the Live and Mini event dialects. Port their wire contracts and rate conversion separately from the CCP transport, session targeting and PC-only authentication environment. Pin initial model IDs and validate the selected schema and account access before release. Standard public WebSocket authentication can be implemented by a personal device acting as the trusted client. OpenAI documents long-lived keys for trusted server environments. Anyone who obtains this device's key could incur charges to the owner's project. [Desktop provider reference](../../cody-desktop/plugins/cody-codex-plugin/mcp/ccp_voice_providers.py) · [Live WebSocket reference](https://developers.openai.com/api/reference/resources/live/primary-websocket) · [Realtime conversations](https://developers.openai.com/api/docs/guides/realtime-conversations) · [File transcription](https://developers.openai.com/api/docs/guides/speech-to-text) · [Speech generation](https://developers.openai.com/api/docs/guides/text-to-speech) · [Key handling](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety)
+The Python plugin already has examples of the Live and Mini event dialects. Port their wire contracts and rate conversion separately from the CCP transport, session targeting and PC-only authentication environment. Pin initial model IDs and validate the selected schema and account access before release. Standard public WebSocket authentication can be implemented by a personal device acting as the trusted client. OpenAI documents long-lived keys for trusted server environments. Anyone who obtains this device's key could incur charges to the owner's project. [Live WebSocket reference](https://developers.openai.com/api/reference/resources/live/primary-websocket) · [Realtime conversations](https://developers.openai.com/api/docs/guides/realtime-conversations) · [File transcription](https://developers.openai.com/api/docs/guides/speech-to-text) · [Speech generation](https://developers.openai.com/api/docs/guides/text-to-speech) · [Key handling](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety)
 
 ## First boot, pairing and local speech
 

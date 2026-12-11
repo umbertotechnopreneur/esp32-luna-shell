@@ -219,7 +219,6 @@ DEVICE_UI_SOURCES = tuple("cody-device/components/CODY_companion/" + source for 
     "src/scenes/CODY_reset_countdown.cpp", "src/scenes/CODY_reset_countdown_screen.cpp",
     "src/model/CODY_settings_view.cpp", "src/scenes/CODY_wifi_list_presenter.cpp",
     "src/runtime/CODY_codex_audio.cpp", "src/runtime/CODY_notifications.cpp",
-    "src/runtime/CODY_whatsapp_audio.cpp", "src/runtime/CODY_whatsapp_service.cpp",
     "src/scenes/CODY_account_dashboard.cpp", "src/scenes/CODY_token_history.cpp",
     "src/diagnostics/CODY_status_overlay.cpp",
 )) + ("cody-device/assets/cody/audio/codex-actions/generated/codex_audio_assets.cpp",)
@@ -401,7 +400,7 @@ def main(argv=None):
         definitions += (f"CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX={int(not args.standalone)}",
                         f"CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT={int(not args.standalone)}")
         if args.standalone:
-            definitions += ("CONFIG_LUNA_SHELL_CODY_STANDALONE=1",)
+            definitions += ("CONFIG_LUNA_SHELL_CODY_STANDALONE=1", "CONFIG_LUNASHELL_BUILD_ENABLE_IMU=1")
     includes = (("cody-device/simulator/native/audio_platform",) + INCLUDES +
                 ("cody-device/assets/cody/audio/codex-actions/generated", qr_inputs, qr_inputs / "include")) if args.device_runtime else INCLUDES
     speech_commands = []

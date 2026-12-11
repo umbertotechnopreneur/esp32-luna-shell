@@ -1,5 +1,5 @@
 > **File name** `layout.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\layout.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\layout.md`<br>
 > **Path relative to the repository root** `docs/cody/layout.md`
 
 <img src="https://raw.githubusercontent.com/umbertotechnopreneur/VibeWare/main/Branding/vibeware-logo.png" alt="VibeWare floppy logo" width="72">
@@ -91,8 +91,7 @@ glyphs to identify the Wi-Fi, QR and Bluetooth actions. The Connections page
 uses the Options heading position, a short instruction, and two standalone
 glyphs side by side. Codex has a violet link and Wi-Fi has a mint signal icon.
 The labels and their PC link and Join network hints share the glyphs' touch
-areas. A separate text action below them opens the experimental WhatsApp setup;
-when enabled it presents the transient pairing QR and connection state. The lateral chevron handles Back. Complete controls appear after the
+areas. The lateral chevron handles Back. Complete controls appear after the
 title and main body lines, with touch admitted at the same time. Captions have
 no typewriter timing or character audio.
 
@@ -101,7 +100,6 @@ no typewriter timing or character audio.
 | Two action targets | (73,260,154,104) and (239,260,154,104) |
 | Saved PC management | Three standalone 36-pixel icons. Keep and Forget have 90 x 90 touch areas at x=83 and x=293. Pair again has a 104 x 90 area at x=181. All three start at y=302. |
 | Connections actions | 54-pixel glyphs at (148,219) and (318,219), with 140 × 158 touch areas |
-| WhatsApp setup | Text action at (93,330,280,40); opt-in experimental builds show pairing and connection state. |
 | Check relay, when configured | Text-only footer at (123,376,220,42). The latest check replaces the Connections hint at y=136. |
 | Options and category rows | Up to four rows at x=93, width 280, height 56, y=130/188/246/304. Destinations and settings use flat rows with semantic icons and separators. |
 | BOOT quick menu | Five separate icon-and-label targets for Settings, Notifications, Counters, About and Codex. About and Codex share the bottom row. |
@@ -204,8 +202,7 @@ their original answer and delivery lifecycle. Other events remain unread until
 the owner explicitly marks the exact event as read; showing a cue, opening its
 detail, going Back or confirming speech transport does not read it.
 
-The same list also includes local notifications, including admitted WhatsApp
-messages. Local records are kept in a separate 32-record RAM history, newest
+The same list also includes local notifications. Local records are kept in a separate 32-record RAM history, newest
 first, before the PC inbox rows. Reading a local record changes its read flag
 without removing it. Overflow evicts the oldest local record and increments
 the visible dropped count; a device restart clears this local history. Local
@@ -649,5 +646,5 @@ and action bounds.
 **VibeWare** · Created by Umberto Giacobbi · [Cody on GitHub](https://github.com/umbertotechnopreneur/esp32-luna-shell) · [VibeWare](https://github.com/umbertotechnopreneur/VibeWare)
 
 > **File name** `layout.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\layout.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\layout.md`<br>
 > **Path relative to the repository root** `docs/cody/layout.md`

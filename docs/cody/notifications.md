@@ -1,5 +1,5 @@
 > **File name** `notifications.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\notifications.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\notifications.md`<br>
 > **Path relative to the repository root** `docs/cody/notifications.md`
 
 # Device notifications
@@ -47,8 +47,7 @@ The local history holds 32 records in RAM, newest first, with coherent pages of
 three records. Marking an exact ID read preserves the record. A full history
 replaces its oldest record and exposes the replacement count. The history
 survives provider disconnects and reconnects during the same boot; restart or
-power loss clears it. It performs no persistent writes and does not use the
-WhatsApp credential partition.
+power loss clears it. It performs no persistent writes.
 
 The authenticated Codex broker remains the owner of remote events and their
 acknowledgements. The UI must preserve the origin and exact owner ID when
@@ -67,15 +66,11 @@ Banner display, sound playback and read state are separate. A producer may
 announce a new notification once through the existing audio owner. Reading,
 scrolling, reopening and marking history read do not replay that sound.
 
-WhatsApp currently publishes type `Message`, source `WhatsApp` and title
-`New message`. Its notification-only protocol API exposes neither sender nor
-message content. Those fields remain unavailable in the detail. Other local
-integrations use the same publication and read APIs without adding a
-provider-specific list or notification type.
+Local integrations use the shared publication and read APIs. The detail view displays fields provided by the producer.
 
 This is a source contract. Firmware integration, memory headroom, display,
 touch, sound and delivery behavior require separately authorized verification.
 
 > **File name** `notifications.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\docs\cody\notifications.md`<br>
+> **Full path** `E:\Cody\worktrees\codi-standalone\docs\cody\notifications.md`<br>
 > **Path relative to the repository root** `docs/cody/notifications.md`

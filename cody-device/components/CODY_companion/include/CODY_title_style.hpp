@@ -127,7 +127,7 @@ inline uint16_t styled_title_scroll_offset(uint32_t width, uint16_t viewport_wid
 // Exception: Returns the original surface error or invalid argument for an unprepared heading or out-of-panel tile.
 inline esp_err_t draw_styled_title_rows(const StyledTitle &title, CODY2D::Surface strip,
     uint16_t first_row, uint16_t first_column, uint16_t visible, bool subtitle = false,
-    uint16_t horizontal_offset = 0)
+    uint16_t horizontal_offset = 0, uint16_t accent = 0)
 {
     const auto error = CODY2D::validate_surface(strip);
     if (error != ESP_OK) return error;
@@ -157,8 +157,9 @@ inline esp_err_t draw_styled_title_rows(const StyledTitle &title, CODY2D::Surfac
     const int y1 = std::min<int>(top + height, first_row + strip.height);
     for (int y = y0; y < y1; ++y) {
         const uint8_t glyph_row = static_cast<uint8_t>((y - top) / title.scale);
-        const auto color = CODY2D::rgb565_native_to_stored(
-            subtitle ? Theme::text_subtitle : colors[glyph_row], strip.byte_order);
+        const auto ink = subtitle ? Theme::text_subtitle : accent ?
+            CODY2D::blend_rgb565(accent, 0xffff, static_cast<uint8_t>(64U + 17U * glyph_row)) : colors[glyph_row];
+        const auto color = CODY2D::rgb565_native_to_stored(ink, strip.byte_order);
         auto *pixels = strip.pixels + static_cast<size_t>(y - first_row) * strip.stride;
         for (int index = first_glyph; index < end_glyph; ++index) {
             const char character = index < title.shown ? title.text.characters[index] : '.';

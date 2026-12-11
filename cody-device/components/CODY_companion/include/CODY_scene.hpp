@@ -251,6 +251,6 @@ esp_err_t plan_scene_damage(const SceneFrame &previous, const SceneFrame &curren
 // first_column: Logical tile x origin shared by all layers.
 // heading_offset: Marquee position for a heading owned by the scene's content.
 esp_err_t draw_scene_rows(const SceneFrame &frame, CODY2D::Surface strip,
-                          uint16_t first_row, uint16_t first_column, uint16_t heading_offset = 0);
+                          uint16_t first_row, uint16_t first_column, uint16_t heading_offset = 0, uint16_t accent = 0);
 
 } // namespace CODY
