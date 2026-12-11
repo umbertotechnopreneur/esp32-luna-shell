@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from bisect import bisect_right
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
@@ -81,6 +82,7 @@ class StudioWindow:
         self.timeline_deadline = None
         self.timeline_position = 0
         self.live_process = self.live_directory = self.live_timer = self.live_image = None
+        self.live_frame_stamp = None
         self.live_started = None
         self.live_caption_backup = self.live_title = None
         self.cue_job = None
@@ -1323,11 +1325,18 @@ class StudioWindow:
                 self.animation_status.set(f"Native boot replay · {state} · volume {status['playback_volume']}% · "
                                           f"backend result {audio['backend_result']} · cue outcomes: {cues} · preview only")
             if frame_path.exists():
-                with Image.open(frame_path) as frame:
-                    self.live_image = frame.copy()
-                self.frame_title.set(self.live_title)
-                self.frame_subtitle.set('Native C/C++ · live boot replay · not a capture')
-                self.draw()
+                with frame_path.open('rb') as source:
+                    info = os.fstat(source.fileno())
+                    stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    changed = self.live_image is None or stamp != self.live_frame_stamp
+                    if changed:
+                        with Image.open(source) as frame:
+                            self.live_image = frame.copy()
+                        self.live_frame_stamp = stamp
+                if changed:
+                    self.frame_title.set(self.live_title)
+                    self.frame_subtitle.set('Native C/C++ · live boot replay · not a capture')
+                    self.draw()
             result = process.poll()
             if result is not None:
                 if result:

@@ -94,7 +94,7 @@ def main():
     status = {"scenario_revision": scenario_revision(value), "audio": audio,
               "sounds_enabled": sounds, "playback_volume": volume,
               "library_sha256": build["library_sha256"]}
-    last_revision = None
+    last_revision = 0
     previous_status = None
     while True:
         playback = device.studio_live_status()
@@ -106,8 +106,8 @@ def main():
             (directory / "status.tmp.json").write_text(encoded, encoding="utf-8")
             (directory / "status.tmp.json").replace(directory / "status.json")
             previous_status = encoded
-        image, revision = device.frame()
-        if revision != last_revision:
+        image, revision = device.frame(last_revision)
+        if image is not None:
             temporary = directory / "frame.tmp.png"
             image.save(temporary, format="PNG")
             temporary.replace(directory / "frame.png")
