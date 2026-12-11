@@ -1,31 +1,15 @@
 """Check the standalone globe starts at the configured delay and can hide its clock."""
 
-import struct
 import time
 from uuid import uuid4
 
 from verify_cody_standalone_live import ROOT, Scenario
 
 
-def seed_settings(path):
-    # Native-host fixture only. This isolated file contains no real device data.
-    namespace = b"LUNASHELL_user"
-    settings = {b"cody_saver": 1, b"cody_sav_delay": 5, b"cody_sav_clock": 0}
-    data = b"CODYNVS" + b"\x01" + struct.pack("<I", len(settings))
-    for key, value in sorted(settings.items()):
-        data += struct.pack("<IIII", len(namespace), len(key), 4, 4)
-        data += namespace + key + struct.pack("<I", value)
-    checksum = 14695981039346656037
-    for byte in data:
-        checksum = ((checksum ^ byte) * 1099511628211) & ((1 << 64) - 1)
-    path.write_bytes(data + struct.pack("<Q", checksum))
-
-
 def main():
     directory = ROOT / "artifacts" / "simulator" / "standalone-screensaver" / uuid4().hex
     directory.mkdir(parents=True)
-    seed_settings(directory / "session.nvs")
-    scenario = Scenario(directory)
+    scenario = Scenario(directory, settings={b"cody_saver": 1, b"cody_sav_delay": 5, b"cody_sav_clock": 0})
     scenario.device.apply_snapshot({
         "network": {"connected": False, "ssid": "", "rssi": None},
         "battery": {"level_percent": 79},

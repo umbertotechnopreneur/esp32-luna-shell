@@ -15,17 +15,6 @@ READOUT = (135, 194, 331, 240)
 KEYS = (89, 328, 377, 388)
 
 
-def seed_silent_settings(path):
-    # Keep the confirmation cue from owning the codec during this touch-only check.
-    namespace, key = b"LUNASHELL_user", b"cody_sounds"
-    data = b"CODYNVS\x01" + struct.pack("<IIIII", 1, len(namespace), len(key), 4, 4)
-    data += namespace + key + struct.pack("<I", 0)
-    checksum = 14695981039346656037
-    for byte in data:
-        checksum = ((checksum ^ byte) * 1099511628211) & ((1 << 64) - 1)
-    path.write_bytes(data + struct.pack("<Q", checksum))
-
-
 def audio_settings(path):
     # Parse only the simulator's synthetic NVS file. Ignore every unrelated entry.
     data = path.read_bytes()
@@ -62,8 +51,8 @@ def main():
     directory = ROOT / "artifacts" / "simulator" / "standalone-audio" / uuid4().hex
     directory.mkdir(parents=True)
     session_path = directory / "session.nvs"
-    seed_silent_settings(session_path)
-    scenario = Scenario(directory)
+    # Keep confirmation cues out of this touch-only test.
+    scenario = Scenario(directory, settings={b"cody_sounds": 0})
 
     def frame():
         return scenario.device.frame()[0]

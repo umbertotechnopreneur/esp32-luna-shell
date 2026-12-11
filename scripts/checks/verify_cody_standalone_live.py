@@ -3,6 +3,7 @@ from ctypes import c_bool, c_int, c_int16, c_size_t, c_uint32, POINTER
 from pathlib import Path
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -16,14 +17,34 @@ FIELDS = ("phase", "speaking", "resuming", "error", "opened", "ready",
           "interruptions", "canceled", "late_rejected", "workers", "correction_1", "correction_2")
 
 
+def seed_home_settings(path, overrides):
+    # Start behavioral fixtures after the Standalone tour. First-run checks own their own NVS.
+    namespace = b"LUNASHELL_user"
+    settings = {b"pet_firstboot": False, b"pet_birth": False, b"pet_firstmusic": False,
+                b"pet_tour_v1": 5}  # OnboardingTourStep::Completed
+    settings.update(overrides or {})
+    data = bytearray(b"CODYNVS\x01" + struct.pack("<I", len(settings)))
+    for key, value in sorted(settings.items()):
+        value_type, encoded = (1, struct.pack("<B", value)) if type(value) is bool else (4, struct.pack("<I", value))
+        data.extend(struct.pack("<IIII", len(namespace), len(key), value_type, len(encoded)))
+        data.extend(namespace + key + encoded)
+    checksum = 14695981039346656037
+    for byte in data:
+        checksum = ((checksum ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    data.extend(struct.pack("<Q", checksum))
+    path.write_bytes(data)
+
+
 class Scenario:
-    def __init__(self, directory):
+    def __init__(self, directory, *, settings=None):
         os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
         sys.path.insert(0, str(WINDOWS))
         from cody_native_device import NativeDevice
         self.directory = directory
+        settings_path = directory / "session.nvs"
+        seed_home_settings(settings_path, settings)
         self.device = NativeDevice({"reason": "SIMULATED-STANDALONE-LIVE"},
-                                   directory / "session.nvs", 80, True, 1,
+                                   settings_path, 80, True, 1,
                                    audio_mode="test-probe")
         self.api = self.device.api
         self.invoke("seed")
