@@ -17,6 +17,10 @@ esp_err_t bootstrap_device_settings(SettingsBootstrapResult &result);
 // Exception: Returns the original initialization error until the model is valid.
 esp_err_t read_settings_model(SettingsModel &model);
 
+// pending: Receives whether the setup indicator is needed, including an unavailable stored flag.
+// Exception: Returns the original initialization error until the model is valid.
+esp_err_t read_setup_indicator_pending(bool &pending);
+
 // wake: Existing serialized action worker's notification callback; never a new task.
 // Exception: Rejects a null callback or an attempt to replace its registered owner.
 esp_err_t register_settings_lifecycle_worker(void (*wake)());
