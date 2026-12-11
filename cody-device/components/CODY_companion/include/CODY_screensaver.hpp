@@ -39,6 +39,7 @@ struct ScreensaverPresentation {
     uint8_t weekday = 0;
     uint32_t frame = 0;
     uint32_t revision = 0;
+    uint32_t readout_revision = 0;
     bool valid = false;
     bool show_clock = true;
 };
@@ -63,5 +64,9 @@ void dismiss_screensaver(ScreensaverModel &model, int64_t now_us);
 // Exception: Returns invalid phase or exhausted revision; no dynamic allocation.
 esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::ClockSnapshot &clock,
     ScreensaverPresentation &presentation, SceneContent &content);
+
+// presentation: Current screensaver state, including the clock-dependent globe position.
+// Exception: None.
+DamageRect screensaver_globe_damage(const ScreensaverPresentation &presentation);
 
 } // namespace CODY

@@ -273,6 +273,7 @@ esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::Cl
         presentation.frame = model.frame;
         presentation.valid = true;
         ++presentation.revision;
+        if (readout_changed) presentation.readout_revision = presentation.revision;
     }
     content = {};
     content.bounds = {43, kGlobeTop, 423, kTimeBounds.y + kTimeBounds.height};
@@ -280,5 +281,13 @@ esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::Cl
     content.revision = presentation.revision;
     content.draw_rows = draw_rows;
     return ESP_OK;
+}
+
+// presentation: Current globe position depends on whether the clock is visible.
+// Exception: None.
+DamageRect screensaver_globe_damage(const ScreensaverPresentation &presentation)
+{
+    const auto top = static_cast<uint16_t>(presentation.show_clock ? kGlobeTop : kGlobeOnlyTop);
+    return {kGlobeLeft, top, kGlobeLeft + kExtent, static_cast<uint16_t>(top + kExtent)};
 }
 } // namespace CODY

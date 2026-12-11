@@ -2449,13 +2449,13 @@ esp_err_t DeviceSnapshotService::refresh(
     esp_err_t aggregate = ESP_OK;
     DeviceSnapshot &staged_snapshot = s_full_refresh.stage;
     DeviceSnapshot &summary = s_full_refresh.summary;
-    bool summary_available = false;
+    const bool periodic = std::strcmp(phase, "periodic-full") == 0;
+    bool committed = false;
+    bool should_log_summary = false;
     int64_t reused_diagnostic_imu_at_us = 0;
     int64_t reused_diagnostic_microphone_at_us = 0;
     RtcLatchObservation rtc_latch_observation;
-    const bool diagnostic_reuse_allowed =
-        diagnostic_reuse_limit_ms > 0U &&
-        std::strcmp(phase, "periodic-full") == 0;
+    const bool diagnostic_reuse_allowed = diagnostic_reuse_limit_ms > 0U && periodic;
 
     const esp_err_t snapshot_lock_error = begin_snapshot_stage(
         staged_snapshot,
@@ -2536,16 +2536,22 @@ esp_err_t DeviceSnapshotService::refresh(
                 esp_err_to_name(logger_capture_error));
         }
         record_first_error(publish_update_result(phase, aggregate), &aggregate);
+        // The summary is a detached view from this commit. Prepare it only when the log can consume it.
+        const TickType_t now_tick = xTaskGetTickCount();
+        const bool summary_due = periodic
+            ? s_last_periodic_summary_tick == 0U ||
+                now_tick - s_last_periodic_summary_tick >= pdMS_TO_TICKS(kPeriodicSummaryIntervalMs)
+            : std::strcmp(phase, "diagnostic-ui") != 0;
         const esp_err_t commit_error = commit_snapshot_stage(
             staged_snapshot,
             SnapshotStageKind::FullRefresh,
             pdMS_TO_TICKS(5000),
             "refresh commit",
-            &summary
+            summary_due ? &summary : nullptr
         );
         record_first_error(commit_error, &aggregate);
-        summary_available = commit_error == ESP_OK;
-        if (summary_available) {
+        committed = commit_error == ESP_OK;
+        if (committed) {
             rtc::apply_committed_observation(rtc_latch_observation);
             if (reused_diagnostic_imu_at_us > 0) {
                 s_last_full_consumed_diagnostic_imu_us =
@@ -2555,10 +2561,13 @@ esp_err_t DeviceSnapshotService::refresh(
                 s_last_full_consumed_diagnostic_microphone_us =
                     reused_diagnostic_microphone_at_us;
             }
-            apply_measured_sample_aging(summary, esp_timer_get_time());
+            if (summary_due) {
+                apply_measured_sample_aging(summary, esp_timer_get_time());
+                should_log_summary = true;
+            }
         }
     }
-    if (!summary_available) {
+    if (!committed) {
         record_first_error(
             publish_update_result(phase, aggregate),
             &aggregate
@@ -2581,23 +2590,10 @@ esp_err_t DeviceSnapshotService::refresh(
             record_first_error(publish_update_result(phase, aggregate), &aggregate);
         }
     }
-    bool should_log_summary =
-        summary_available && std::strcmp(phase, "diagnostic-ui") != 0;
-    if (should_log_summary &&
-        std::strcmp(phase, "periodic-full") == 0) {
-        const TickType_t now_tick = xTaskGetTickCount();
-        const TickType_t interval_ticks =
-            pdMS_TO_TICKS(kPeriodicSummaryIntervalMs);
-        should_log_summary =
-            s_last_periodic_summary_tick == 0U ||
-            now_tick - s_last_periodic_summary_tick >= interval_ticks;
-        if (should_log_summary) {
-            s_last_periodic_summary_tick = now_tick;
-        }
-    }
     // The canonical lock is already released. Keep only the refresh ownership
     // while logging, so another refresh cannot overwrite the shared summary.
     if (should_log_summary) {
+        if (periodic) s_last_periodic_summary_tick = xTaskGetTickCount();
         log_summary(summary);
     }
     record_first_error(
