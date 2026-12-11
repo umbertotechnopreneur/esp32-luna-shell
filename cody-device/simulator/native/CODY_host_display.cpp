@@ -181,17 +181,19 @@ extern "C" esp_err_t LUNASHELL_display_frame_end(esp_err_t frame_error)
     return result;
 }
 
-// pixels: Receives a complete committed logical framebuffer in native-endian RGB565.
+// pixels: Receives the completed RGB565 frame when its revision differs from the caller's.
 // count: Exact output capacity, in pixels.
+// previous_revision: Already presented revision, or zero for an unconditional copy.
 // revision: Receives the completed-frame identity.
 // Exception: Rejects invalid buffers or access before the first successful frame.
-CODY_HOST_DISPLAY_API esp_err_t cody_host_display_snapshot(uint16_t *pixels, size_t count, uint32_t *revision)
+CODY_HOST_DISPLAY_API esp_err_t cody_host_display_snapshot(uint16_t *pixels, size_t count,
+    uint32_t previous_revision, uint32_t *revision)
 {
     if (!pixels || !revision) return ESP_ERR_INVALID_ARG;
     if (count != kPixels) return ESP_ERR_INVALID_SIZE;
     std::lock_guard<std::mutex> lock(s_mutex);
     if (!s_initialized || s_revision == 0) return ESP_ERR_INVALID_STATE;
-    std::copy(s_committed.begin(), s_committed.end(), pixels);
+    if (s_revision != previous_revision) std::copy(s_committed.begin(), s_committed.end(), pixels);
     *revision = s_revision;
     return ESP_OK;
 }

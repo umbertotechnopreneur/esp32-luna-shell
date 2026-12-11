@@ -148,12 +148,13 @@ def load_atlas(path=None):
     if (not isinstance(value.get("selection"), list) or
             value["selection"] != [case.get("id") if isinstance(case, dict) else None for case in value["cases"]]):
         raise ValueError("Atlas result does not cover its declared selection")
+    entries = {item["id"]: item for item in load_catalog()}
     seen = set()
     for case in value["cases"]:
         if not isinstance(case, dict) or not isinstance(case.get("id"), str) or case["id"] in seen:
             raise ValueError("Atlas cases require unique stable identities")
-        entry = entry_for(case["id"])
-        if case["id"] != entry["id"]:
+        entry = entries.get(case["id"])
+        if entry is None:
             raise ValueError("Atlas cases require qualified source identities")
         if (case.get("inventory_id") != entry.get("inventory_id") or
                 case.get("inventory_family_id") != entry.get("inventory_family_id")):

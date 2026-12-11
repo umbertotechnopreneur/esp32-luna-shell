@@ -184,8 +184,6 @@ class LUNASHELLSimulator(
             tags="bezel",
         )
         self.screen = "boot"
-        self.audio_phase = 0
-        self.audio_timer: str | None = None
         self.leg_display_acceleration = [0.0, 0.0, 0.0]
         self.leg_display_angular_velocity = [0.0, 0.0, 0.0]
         self.leg_previous_imu_sample_at_us = 0
@@ -212,6 +210,7 @@ class LUNASHELLSimulator(
         self.ready = False
         self.safe_guide = False
         self.timeline_index = 0
+        self.timeline_timer: str | None = None
         self.boot_image: tk.PhotoImage | None = None
         self.boot_branding = None
         self.boot_frame_index = 0
@@ -231,7 +230,7 @@ class LUNASHELLSimulator(
         self._load_assets(play_sound)
         self._bind_controls()
         self.show_boot()
-        self.root.after(150, self._advance_timeline)
+        self.timeline_timer = self.root.after(150, self._advance_timeline)
         self.root.after(120, self._refresh_log)
 
     # self: Host controller retaining the project icon and initiative link image.
@@ -384,6 +383,7 @@ class LUNASHELLSimulator(
     # self: Synthetic scenario owner; startup readiness is independent of animation time.
     # Raises tk.TclError when the window or scheduled callback becomes unavailable.
     def _advance_timeline(self) -> None:
+        self.timeline_timer = None
         snapshot = self._snapshot()
         touch = snapshot["ui"]["touch"]
         imu = snapshot["imu"]
@@ -448,7 +448,7 @@ class LUNASHELLSimulator(
             tag, message = events[self.timeline_index]
             self.logger.info(tag, message)
             self.timeline_index += 1
-            self.root.after(430, self._advance_timeline)
+            self.timeline_timer = self.root.after(430, self._advance_timeline)
             return
 
         self.ready = True
@@ -461,12 +461,15 @@ class LUNASHELLSimulator(
             )
         self.logger.info("LUNASHELL_boot", completion)
 
-    # self: Synthetic device owner; restart the logo without leaving an old timer active.
+    # self: Synthetic device owner; retires both startup timers before restarting.
     # Raises scenario or Tk errors without substituting a successful reboot.
     def reboot(self) -> None:
         if self.boot_animation_timer is not None:
             self.root.after_cancel(self.boot_animation_timer)
             self.boot_animation_timer = None
+        if self.timeline_timer is not None:
+            self.root.after_cancel(self.timeline_timer)
+            self.timeline_timer = None
         self.boot_frame_index = 0
         source = self.engine.scenario.source
         self.engine = ScenarioEngine.from_scenario(source)
@@ -496,7 +499,7 @@ class LUNASHELLSimulator(
         self.leg_navigation_last_activity_at = time.monotonic()
         self.logger = CanonicalLogger(lambda: self.engine.elapsed_ms)
         self.show_boot()
-        self.root.after(150, self._advance_timeline)
+        self.timeline_timer = self.root.after(150, self._advance_timeline)
 
     def toggle_fullscreen(self) -> None:
         if self.screen == "boot":

@@ -2083,7 +2083,7 @@ class NativeUiTests(unittest.TestCase):
             pilot_records[inventory_id] = self.open_case(inventory_id)
             self.assertEqual(window.baseline.metadata_path, baseline.metadata_path)
             self.assertEqual((baseline.image_path.read_bytes(), baseline.metadata_path.read_bytes()), retained)
-        self.assertEqual({record.metadata["inventory_id"] for record in window.records}, set(PILOT_CASES))
+        self.assertEqual({record.metadata["inventory_id"] for record in window.records.values()}, set(PILOT_CASES))
 
         # Explicit history selection must inspect the selected capture's complete context.
         s15_thumbnail = self.thumbnail_button(pilot_records["S15"])

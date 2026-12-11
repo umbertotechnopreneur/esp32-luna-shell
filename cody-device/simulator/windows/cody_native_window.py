@@ -80,8 +80,8 @@ def run_native_window(device, studio_scenario=None):
     root.configure(menu=menu)
     canvas = tk.Canvas(root, width=490, height=490, highlightthickness=0, background="black")
     canvas.pack(fill="both", expand=True)
-    state = {"photo": None, "item": None, "layout": None, "pressed": False,
-             "last_touch": None, "revision": None, "deadline": time.monotonic() + 15.0}
+    state = {"photo": None, "frame": None, "item": None, "layout": None, "pressed": False,
+             "last_touch": None, "revision": 0, "deadline": time.monotonic() + 15.0}
 
     # event: Tk pointer position on the host canvas.
     # Returns a device coordinate only when the input falls inside the native frame.
@@ -115,6 +115,7 @@ def run_native_window(device, studio_scenario=None):
         state["last_touch"] = None
 
     # No parameters: present the retired native frame without interpolation blur.
+    # Exceptions: Preserves unexpected native or Tk errors after closing the preview.
     def present():
         if voice_fixture is not None and voice_fixture.error is not None:
             error = voice_fixture.error
@@ -122,21 +123,24 @@ def run_native_window(device, studio_scenario=None):
             toggle_voice()
             messagebox.showerror("Simulated voice", str(error), parent=root)
         try:
-            frame, revision = device.frame()
+            frame, revision = device.frame(state["revision"])
         except NativeDisplayError as error:
             if error.error != 0x103 or time.monotonic() >= state["deadline"]:
                 root.destroy()
                 raise
         else:
+            if frame is not None:
+                state["frame"] = frame
             viewport_width, viewport_height = max(canvas.winfo_width(), 1), max(canvas.winfo_height(), 1)
             if display_mode.get() == "stretch":
                 width, height = viewport_width, viewport_height
             else:
                 width = height = SIZE * max(1, min(viewport_width, viewport_height) // SIZE)
             layout = ((viewport_width - width) // 2, (viewport_height - height) // 2, width, height)
-            if revision != state["revision"] or layout != state["layout"]:
-                pixels = (enlarge_framebuffer(frame, width // SIZE) if display_mode.get() == "fit"
-                          else frame.resize((width, height), Image.Resampling.NEAREST))
+            if frame is not None or layout != state["layout"]:
+                original = state["frame"]
+                pixels = (enlarge_framebuffer(original, width // SIZE) if display_mode.get() == "fit"
+                          else original.resize((width, height), Image.Resampling.NEAREST))
                 state["photo"] = ImageTk.PhotoImage(pixels)
                 if state["item"] is None:
                     state["item"] = canvas.create_image(layout[0], layout[1], anchor="nw", image=state["photo"])

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -258,6 +259,34 @@ def validate_navigation_provenance(provenance, scenario, identity, route):
 # metadata_path: Immutable capture JSON beneath artifacts/simulator, including baselines.
 # Raises I/O, image or ValueError for an invalid identity, path, pixel or file hash.
 def load_capture(metadata_path):
+    record, _ = load_capture_frame(metadata_path)
+    return record
+
+
+# metadata_path: Immutable capture JSON beneath artifacts/simulator, including baselines.
+# Returns the record and an owned image decoded from the same PNG bytes verified by its receipt.
+# Raises I/O, image or ValueError for an invalid identity, path, pixel or file hash.
+def load_capture_frame(metadata_path):
+    record = _capture_record(metadata_path)
+    png = record.image_path.read_bytes()
+    metadata = record.metadata
+    if hashlib.sha256(png).hexdigest() != metadata.get("png_sha256"):
+        raise ValueError("Studio capture PNG hash mismatch")
+    with BytesIO(png) as stream:
+        image = Image.open(stream)
+        if image.format != "PNG" or image.mode != "RGB" or image.size != (466, 466):
+            raise ValueError("Studio capture must contain a complete native 466 x 466 RGB PNG")
+        if [image.width, image.height] != metadata.get("geometry"):
+            raise ValueError("Studio capture geometry disagrees with its metadata")
+        if hashlib.sha256(image.tobytes()).hexdigest() != metadata.get("pixel_sha256"):
+            raise ValueError("Studio capture pixel hash mismatch")
+    return record, image
+
+
+# metadata_path: Capture metadata file beneath the artifact root.
+# Returns validated metadata and its contained image path; the caller verifies pixel evidence.
+# Raises I/O or ValueError for invalid metadata or capture paths.
+def _capture_record(metadata_path):
     path = Path(metadata_path).resolve(strict=True)
     if not path.is_relative_to(ARTIFACT_ROOT) or path.suffix.lower() != ".json":
         raise ValueError("Studio capture metadata must be JSON beneath artifacts/simulator/")
@@ -325,15 +354,6 @@ def load_capture(metadata_path):
     image_path = (path.parent / metadata["png"]).resolve(strict=True)
     if not image_path.is_relative_to(path.parent) or image_path.suffix.lower() != ".png":
         raise ValueError("Studio capture PNG must remain beside its metadata")
-    if hashlib.sha256(image_path.read_bytes()).hexdigest() != metadata.get("png_sha256"):
-        raise ValueError("Studio capture PNG hash mismatch")
-    with Image.open(image_path) as image:
-        if image.format != "PNG" or image.mode != "RGB" or image.size != (466, 466):
-            raise ValueError("Studio capture must contain a complete native 466 x 466 RGB PNG")
-        if [image.width, image.height] != metadata.get("geometry"):
-            raise ValueError("Studio capture geometry disagrees with its metadata")
-        if hashlib.sha256(image.tobytes()).hexdigest() != metadata.get("pixel_sha256"):
-            raise ValueError("Studio capture pixel hash mismatch")
     return CaptureRecord(image_path, path, metadata)
 
 
