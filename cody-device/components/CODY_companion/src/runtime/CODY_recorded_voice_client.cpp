@@ -51,15 +51,21 @@ struct Workspace {
     uint8_t wire_pcm[kSendFrames * sizeof(int16_t)];
 };
 
+struct TranscriptionResponse {
+    char body[kMaximumEventBytes + 1];
+};
+
 struct WorkspaceDeleter {
-    void operator()(Workspace *scratch) const
+    // scratch: Trivial, worker-owned PSRAM buffer whose entire extent is wiped.
+    // Exception: None.
+    template <class Buffer>
+    void operator()(Buffer *scratch) const
     {
         if (!scratch) return;
         mbedtls_platform_zeroize(scratch, sizeof(*scratch));
         heap_caps_free(scratch);
     }
 };
-using WorkspacePtr = std::unique_ptr<Workspace, WorkspaceDeleter>;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 
 struct Authorization {
@@ -141,11 +147,13 @@ esp_err_t load_authorization(Authorization &auth)
     return result;
 }
 
-// No parameters. Allocate transient data off the internal worker and audio heaps.
-WorkspacePtr allocate_workspace()
+// Buffer: Required scratch layout for the current transport.
+// Exception: Returns empty ownership if PSRAM cannot provide the buffer.
+template <class Buffer = Workspace>
+std::unique_ptr<Buffer, WorkspaceDeleter> allocate_workspace()
 {
-    auto *buffer = heap_caps_malloc(sizeof(Workspace), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return WorkspacePtr(buffer ? new (buffer) Workspace : nullptr);
+    auto *buffer = heap_caps_malloc(sizeof(Buffer), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return std::unique_ptr<Buffer, WorkspaceDeleter>(buffer ? new (buffer) Buffer : nullptr);
 }
 
 // status: HTTP upgrade or endpoint status from the provider.
@@ -620,8 +628,8 @@ esp_err_t transcribe(const int16_t *pcm, std::size_t frames, char *text, std::si
     Authorization auth;
     result = load_authorization(auth);
     if (result != ESP_OK) return result;
-    auto scratch = allocate_workspace();
-    if (!scratch) return ESP_ERR_NO_MEM;
+    auto response = allocate_workspace<TranscriptionResponse>();
+    if (!response) return ESP_ERR_NO_MEM;
 
     char boundary[28];
     std::snprintf(boundary, sizeof(boundary), "Cody1D%08lx%08lx",
@@ -668,9 +676,9 @@ esp_err_t transcribe(const int16_t *pcm, std::size_t frames, char *text, std::si
         result = write_http(http.client, segment.data, segment.size, callbacks, deadline);
         if (result != ESP_OK) return result;
     }
-    result = read_http(http.client, scratch->event, sizeof(scratch->event), callbacks, deadline);
+    result = read_http(http.client, response->body, sizeof(response->body), callbacks, deadline);
     if (result != ESP_OK) return result;
-    Json transcribed(cJSON_ParseWithOpts(scratch->event, nullptr, true), cJSON_Delete);
+    Json transcribed(cJSON_ParseWithOpts(response->body, nullptr, true), cJSON_Delete);
     const char *transcript = string_item(transcribed.get(), "text");
     if (!transcript || !*transcript) return ESP_ERR_INVALID_RESPONSE;
     const auto length = std::strlen(transcript);

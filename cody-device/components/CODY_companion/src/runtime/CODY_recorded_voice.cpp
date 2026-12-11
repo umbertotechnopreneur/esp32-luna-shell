@@ -88,9 +88,24 @@ void clear_audio()
     s_frames = 0;
 }
 
+// No parameters. The caller holds the state mutex.
+// Exception: None.
 void clear_text()
 {
+    if (s_view.text[0] == '\0') return;
     mbedtls_platform_zeroize(s_view.text, sizeof(s_view.text));
+    ++s_view.text_revision;
+}
+
+// text: NUL-terminated text within the view capacity, owned by the caller.
+// size: Validated byte count excluding the terminator.
+// Exception: None. The caller holds the state mutex.
+void replace_text(const char *text, size_t size)
+{
+    if (std::strcmp(s_view.text, text) == 0) return;
+    mbedtls_platform_zeroize(s_view.text, sizeof(s_view.text));
+    std::memcpy(s_view.text, text, size);
+    ++s_view.text_revision;
 }
 
 bool current(uint32_t generation)
@@ -517,23 +532,19 @@ esp_err_t run_live(Operation &operation, const char *name)
     return ESP_ERR_INVALID_STATE;
 }
 
-bool make_live_draft_contiguous()
+// No parameters. The worker holds the state mutex and owns the pending PCM ring.
+// Exception: None. Only initialized samples are moved.
+void make_live_draft_contiguous()
 {
-    if (!s_live_head) return true;
-    if (const auto first = std::min(s_frames, kMaxFrames - s_live_head); first == s_frames) {
-        std::memmove(s_audio, s_audio + s_live_head, s_frames * sizeof(*s_audio));
-    } else {
-        const auto remainder = s_frames - first;
-        auto *tail = static_cast<int16_t *>(heap_caps_malloc(remainder * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!tail) return false;
-        std::memcpy(tail, s_audio, remainder * sizeof(*tail));
-        std::memmove(s_audio, s_audio + s_live_head, first * sizeof(*s_audio));
-        std::memcpy(s_audio + first, tail, remainder * sizeof(*tail));
-        mbedtls_platform_zeroize(tail, remainder * sizeof(*tail));
-        heap_caps_free(tail);
-    }
+    if (!s_live_head) return;
+    const auto first = std::min(s_frames, kMaxFrames - s_live_head);
+    const auto remainder = s_frames - first;
+    // Move the end segment beside the wrapped segment before rotating the valid samples.
+    if (remainder != s_live_head)
+        std::memmove(s_audio + remainder, s_audio + s_live_head, first * sizeof(*s_audio));
+    if (remainder)
+        std::rotate(s_audio, s_audio + remainder, s_audio + s_frames);
     s_live_head = 0;
-    return true;
 }
 
 void worker(void *)
@@ -580,8 +591,8 @@ void worker(void *)
             if (job == Job::Live) {
                 s_view.error = error;
                 s_view.resuming_live = false;
-                if (error != ESP_OK && !s_live_input_taken && s_frames >= kMinFrames &&
-                    make_live_draft_contiguous()) {
+                if (error != ESP_OK && !s_live_input_taken && s_frames >= kMinFrames) {
+                    make_live_draft_contiguous();
                     s_view.elapsed_ms = static_cast<uint16_t>(s_frames * 1000 / kSampleRate);
                     s_view.phase = Phase::Draft;
                 } else {
@@ -601,8 +612,7 @@ void worker(void *)
                 s_preview_stop = false;
             } else if (error == ESP_OK && (answer[0] || op.played)) {
                 if (!answer[0]) std::strcpy(answer, "Reply played.");
-                clear_text();
-                std::memcpy(s_view.text, answer, sizeof(answer));
+                replace_text(answer, std::strlen(answer));
                 s_view.error = ESP_OK;
                 s_view.phase = job == Job::Transcribe ? Phase::Transcript : Phase::Answer;
                 if (job != Job::Transcribe) clear_audio();
@@ -674,10 +684,14 @@ bool valid_text(const char *text, size_t length)
 }
 } // namespace
 
+// view: Default-initialized or retained caller snapshot whose text matches its revision.
+// Exception: None. The owning mutex covers both the state and changed text.
 void read_recorded_voice(RecordedVoiceView &view)
 {
     std::lock_guard<std::mutex> lock(s_lock);
-    view = s_view;
+    if (view.text_revision != s_view.text_revision)
+        std::memcpy(view.text, s_view.text, sizeof(view.text));
+    static_cast<RecordedVoiceState &>(view) = s_view;
 }
 
 static void bind_recording_source()
@@ -797,8 +811,7 @@ esp_err_t edit_recorded_voice(uint32_t generation, const char *text)
     if (!valid_text(text, length)) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_lock);
     if (!current(generation) || s_view.phase != Phase::Transcript || s_worker_running) return ESP_ERR_INVALID_STATE;
-    clear_text();
-    std::memcpy(s_view.text, text, length);
+    replace_text(text, length);
     s_view.error = ESP_OK;
     return ESP_OK;
 }

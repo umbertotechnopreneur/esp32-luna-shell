@@ -186,8 +186,7 @@ struct RecordedVoiceUi {
     uint32_t observed_generation = 0;
     RecordedPhase observed_phase = RecordedPhase::Idle;
     esp_err_t observed_error = ESP_OK;
-    uint32_t text_hash = 0;
-    uint32_t wrapped_hash = UINT32_MAX;
+    uint64_t wrapped_text_revision = UINT64_MAX;
     uint16_t wrapped_offset = UINT16_MAX;
     uint16_t second = UINT16_MAX;
     int64_t keep_awake_us = 0;
@@ -1607,10 +1606,9 @@ void recorded_ui_changed(RecordedVoiceUi &ui)
 // Exception: None. A stable stop contact is retained only within the same foreground operation.
 void capture_recorded_voice(RecordedVoiceUi &ui)
 {
+    const auto previous_text_revision = ui.view.text_revision;
     CODY::read_recorded_voice(ui.view);
-    uint32_t hash = 2166136261U;
-    for (const unsigned char *c = reinterpret_cast<const unsigned char *>(ui.view.text); *c; ++c)
-        hash = (hash ^ *c) * 16777619U;
+    const bool text_changed = previous_text_revision != ui.view.text_revision;
     const bool new_generation = ui.observed_generation != ui.view.generation;
     const bool new_view = new_generation || ui.observed_phase != ui.view.phase;
     const bool preview_transition = !new_generation &&
@@ -1619,7 +1617,7 @@ void capture_recorded_voice(RecordedVoiceUi &ui)
     const auto seconds = static_cast<uint16_t>(ui.view.elapsed_ms / 1000U);
     const bool keep_stop = !new_generation && recorded_stop_persists(ui.contact, ui.view.phase);
     if (new_view && !keep_stop) ui.contact = RecordedAction::None;
-    if ((new_view && !preview_transition) || ui.text_hash != hash) {
+    if ((new_view && !preview_transition) || text_changed) {
         ui.wrapped_offset = UINT16_MAX;
         ui.page = 0;
         ui.page_offset = 0;
@@ -1631,13 +1629,12 @@ void capture_recorded_voice(RecordedVoiceUi &ui)
         CODY::clear_text_entry(ui.entry);
         ui.entry_touch = {};
     }
-    if (new_view || ui.observed_error != ui.view.error || ui.text_hash != hash || ui.second != seconds ||
+    if (new_view || ui.observed_error != ui.view.error || text_changed || ui.second != seconds ||
         ui.announcing != ui.view.announcing) recorded_ui_changed(ui);
     ui.announcing = ui.view.announcing;
     ui.observed_generation = ui.view.generation;
     ui.observed_phase = ui.view.phase;
     ui.observed_error = ui.view.error;
-    ui.text_hash = hash;
     ui.second = seconds;
 }
 
@@ -1662,10 +1659,12 @@ char recorded_preview_glyph(const char *text, uint16_t &offset)
     return '?';
 }
 
+// ui: Display-owned current text and the previous wrapping result.
+// Exception: None.
 void wrap_recorded_preview(RecordedVoiceUi &ui)
 {
-    if (ui.wrapped_hash == ui.text_hash && ui.wrapped_offset == ui.page_offset) return;
-    ui.wrapped_hash = ui.text_hash;
+    if (ui.wrapped_text_revision == ui.view.text_revision && ui.wrapped_offset == ui.page_offset) return;
+    ui.wrapped_text_revision = ui.view.text_revision;
     ui.wrapped_offset = ui.page_offset;
     const char *text = ui.view.text;
     uint16_t offset = ui.page_offset;
@@ -2165,8 +2164,6 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         return ESP_OK;
     }
     CODY::update_device_observations(ui.model.dashboard);
-    CODY::SettingsModel settings{};
-    const auto settings_error = CODY::read_settings_model(settings);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (ui.state.codex_pairing_offer && CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active()) {
         ui.state.codex_pairing_offer = false;
@@ -2187,8 +2184,10 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         }
     }
     if (ui.state.codex_pairing_open) return prepare_codex_pairing(ui, frame, now_us);
-#endif
-    if (!kStandalonePet && settings_error == ESP_OK && settings.onboarding.setup_progress_pending) {
+#else
+    CODY::SettingsModel settings{};
+    const auto settings_error = CODY::read_settings_model(settings);
+    if (settings_error == ESP_OK && settings.onboarding.setup_progress_pending) {
         const auto &data = ui.model.dashboard;
         const auto &wifi = data.hardware.wifi;
         const auto &link = data.codex_presence.codex_link;
@@ -2199,6 +2198,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             data.codex_presence.codex_app_open;
         if (ready) ui.state.setup_request.requested = true;
     }
+#endif
     if constexpr (!kStandalonePet) {
         const auto previous_voucher_series = ui.model.vouchers.series;
         CODY::update_device_vouchers(ui.model);
@@ -2875,10 +2875,14 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const int64_t reveal_age = ui.state.qr_reveal_at_us == 0 ? -1 : now_us - ui.state.qr_reveal_at_us;
     const uint8_t qr_opacity = reveal_age < 0 || reveal_age >= 3500000 ? 0 :
         reveal_age <= 3000000 ? 255 : static_cast<uint8_t>((3500000 - reveal_age) * 255 / 500000);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    constexpr bool setup_pending = false;
+#else
     CODY::SettingsModel settings{};
     const auto settings_error = CODY::read_settings_model(settings);
-    const bool setup_pending = !kStandalonePet && settings_error == ESP_OK &&
+    const bool setup_pending = settings_error == ESP_OK &&
         (settings.onboarding.setup_progress_pending || !settings.storage.setup_progress.valid);
+#endif
     const bool tutorial = frame.layer == Layer::Scene && CODY::onboarding_standalone_tutorial_active();
     const uint16_t ui_accent = CODY::standalone_ui_accent();
     const CODY::UI::WingPalette *wings = nullptr;
