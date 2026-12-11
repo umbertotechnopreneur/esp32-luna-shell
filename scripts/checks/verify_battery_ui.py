@@ -770,36 +770,38 @@ def verify_firmware_contract() -> None:
 
 
 def verify_simulator_contract() -> None:
-    simulator = read("cody-device/simulator/windows/LUNASHELL_simulator.py")
+    pages = read("cody-device/simulator/windows/lunashell_device_pages.py")
+    navigation = read("cody-device/simulator/windows/lunashell_navigation.py")
+    cli = read("cody-device/simulator/windows/lunashell_cli.py")
     battery_demo = python_function_text(
-        simulator,
+        pages,
         "    def show_battery_demo(",
-        "Windows simulator",
+        "Luna device pages",
     )
     logs_demo = python_function_text(
-        simulator,
+        pages,
         "    def show_logs_demo(",
-        "Windows simulator",
+        "Luna device pages",
     )
     on_click = python_function_text(
-        simulator,
+        navigation,
         "    def _on_click(",
-        "Windows simulator",
+        "Luna navigation",
     )
     redraw = python_function_text(
-        simulator,
+        navigation,
         "    def _redraw_current_screen(",
-        "Windows simulator",
+        "Luna navigation",
     )
     back = python_function_text(
-        simulator,
+        navigation,
         "    def back(",
-        "Windows simulator",
+        "Luna navigation",
     )
-    main = python_function_text(
-        simulator,
-        "def main() -> None:",
-        "Windows simulator",
+    run_cli = python_function_text(
+        cli,
+        "def run_cli(",
+        "Luna command-line routes",
     )
 
     require_contains(
@@ -860,15 +862,15 @@ def verify_simulator_contract() -> None:
     require_contains(back, '"battery"', "simulator Back routes")
     require_contains(back, '"logs"', "simulator Back routes")
 
-    require_contains(main, '"battery",', "simulator --screen choices")
-    require_contains(main, '"logs",', "simulator --screen choices")
+    require_contains(run_cli, '"battery",', "simulator --screen choices")
+    require_contains(run_cli, '"logs",', "simulator --screen choices")
     require_regex(
-        main,
+        run_cli,
         r'["\']battery["\']\s*:\s*simulator\.show_battery_demo',
         "Battery capture route",
     )
     require_regex(
-        main,
+        run_cli,
         r'["\']logs["\']\s*:\s*simulator\.show_logs_demo',
         "Logs capture route",
     )

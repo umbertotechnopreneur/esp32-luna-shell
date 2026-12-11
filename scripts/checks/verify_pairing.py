@@ -203,7 +203,13 @@ def main() -> None:
         "cody-device/components/LUNASHELL_app/src/documents/LUNASHELL_app_document_actions.cpp"
     )
     app_sources = f"{app}\n{app_documents}\n{app_document_actions}"
-    simulator = read("cody-device/simulator/windows/LUNASHELL_simulator.py")
+    simulator_directory = "cody-device/simulator/windows"
+    simulator_cli = read(f"{simulator_directory}/lunashell_cli.py")
+    simulator_navigation = read(f"{simulator_directory}/lunashell_navigation.py")
+    simulator_pairing = read(f"{simulator_directory}/lunashell_pairing_pages.py")
+    simulator_sensors = read(f"{simulator_directory}/lunashell_sensor_pages.py")
+    simulator_settings = read(f"{simulator_directory}/lunashell_settings_pages.py")
+    simulator_style = read(f"{simulator_directory}/lunashell_style.py")
     simulator_runner = read("scripts/device.ps1")
     edge_navigation = read("cody-device/components/LUNASHELL_app/src/chrome/LUNASHELL_edge_navigation.cpp")
     navigation_service = read(
@@ -737,34 +743,34 @@ def main() -> None:
         "#if CONFIG_LUNASHELL_BUILD_ENABLE_DISTANCE && CONFIG_LUNASHELL_BUILD_DISTANCE_DRIVER_TOF400F_DUAL_UART",
         "TOF app declarations combined build guard",
     )
-    require(simulator, "def show_tof_demo", "Windows TOF simulator")
+    require(simulator_sensors, "def show_tof_demo", "Windows TOF simulator")
     require(
-        simulator,
+        simulator_settings,
         "def show_tof_settings_demo",
         "Windows TOF settings simulator",
     )
     require(
-        simulator,
+        simulator_cli,
         '"tof": simulator.show_tof_demo',
         "Windows TOF capture route",
     )
     require(
-        simulator,
+        simulator_cli,
         '"tof-settings": simulator.show_tof_settings_demo',
         "Windows TOF settings capture route",
     )
     require(
-        simulator,
+        simulator_sensors,
         "SYNTHETIC VERTICAL DISTANCE",
         "Windows TOF synthetic-data label",
     )
     require(
-        simulator,
+        simulator_settings,
         'str(settings["sample_count"])',
         "Windows TOF snapshot-backed sample count",
     )
     require(
-        simulator,
+        simulator_settings,
         'f"{settings[\'sample_interval_ms\']} ms"',
         "Windows TOF snapshot-backed sample interval",
     )
@@ -855,44 +861,44 @@ def main() -> None:
         "pairing-failed",
     )
     require(
-        simulator,
+        simulator_cli,
         "*sorted(PAIRING_SCREENS),",
         "pairing simulator command-line choices",
     )
     require(
-        simulator,
+        simulator_pairing,
         "if content_height > viewport_height:",
         "pairing simulator viewport guard",
     )
     require(
-        simulator,
+        simulator_pairing,
         '"pairing-failed": "pairing-device-qr",',
         "pairing simulator failed retry",
     )
     require(
-        simulator,
+        simulator_navigation,
         '"pairing-failed": "pairing-app-qr",',
         "pairing simulator result Back target",
     )
     require(
-        simulator,
+        simulator_pairing,
         'if screen == "pairing-success" and not self._wireless_running():',
         "pairing simulator snapshot-backed connected transition",
     )
     require(
-        simulator,
+        simulator_pairing,
         'self._apply_action("start:wireless")',
         "pairing simulator semantic wireless action",
     )
     require(
-        simulator,
+        simulator_style,
         "EDGE_COMMAND_DIAMETER = 60",
         "pairing simulator shared chrome geometry",
     )
     require(simulator_runner, "simulator-luna", "unified Luna simulator route")
     require(simulator_runner, "ToolArguments", "exact simulator CLI argument forwarding")
     for screen in simulator_pairing_screens:
-        require(simulator, f'"{screen}"', "pairing simulator screen inventory")
+        require(simulator_style, f'"{screen}"', "pairing simulator screen inventory")
 
     require(app_header, "struct LazyScreenDescriptor", "lazy GUI descriptor")
     require(
