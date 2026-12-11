@@ -122,7 +122,45 @@ try {
     $null = Complete-FixtureCommand $ui $true
     $after = Start-FixtureCommand @('generate', '-Generator', 'fixture', '-PythonExecutable', $python)
     $null = Complete-FixtureCommand $after $true
-    Write-Host 'PASS: public generation coexists with Studio; logs and cleanup remain protected; exit releases ownership.'
+
+    $lockDirectory = Join-Path $fixture 'artifacts/.output-locks'
+    $stale = @(Get-ChildItem -LiteralPath $lockDirectory -File)
+    if ($stale.Count -eq 0) { throw 'No stale output reservations were created.' }
+    $busyPath = Join-Path $lockDirectory (('A' * 64) + '.lock')
+    $nonemptyPath = Join-Path $lockDirectory (('B' * 64) + '.lock')
+    $otherPath = Join-Path $lockDirectory (('c' * 64) + '.lock')
+    [IO.File]::WriteAllText($nonemptyPath, 'retained')
+    [IO.File]::WriteAllText($otherPath, '')
+    $linkPath = $null
+    if (-not $IsWindows) {
+        $linkPath = Join-Path $lockDirectory (('D' * 64) + '.lock')
+        $linkedTarget = Join-Path $fixture 'keep.txt'
+        [IO.File]::WriteAllText($linkedTarget, '')
+        $null = New-Item -ItemType SymbolicLink -Path $linkPath -Target $linkedTarget
+    }
+    $held = [IO.File]::Open($busyPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $cleanup = Start-FixtureCommand @('clean-artifacts')
+        $null = Complete-FixtureCommand $cleanup $true
+        foreach ($entry in $stale) {
+            if (Test-Path -LiteralPath $entry.FullName) { throw "Cleanup retained stale reservation $($entry.Name)." }
+        }
+        foreach ($path in @($busyPath, $nonemptyPath, $otherPath, (Join-Path $fixture 'artifacts/logs/clean-artifacts.log'),
+                (Join-Path $fixture 'artifacts/.device.lock'), (Join-Path $fixture 'artifacts/.simulator.lock'))) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "Cleanup did not preserve $path." }
+        }
+        if (-not $IsWindows -and (-not (Test-Path -LiteralPath $linkPath) -or -not (Test-Path -LiteralPath $linkedTarget))) {
+            throw 'Output reservation pruning removed a symbolic link or its target.'
+        }
+        if (@(Get-ChildItem -LiteralPath $lockDirectory -File | Where-Object { $_.FullName -notin @($busyPath, $nonemptyPath, $otherPath, $linkPath) }).Count -ne 1) {
+            throw 'Cleanup did not retain its own output reservation.'
+        }
+    } finally {
+        $held.Dispose()
+    }
+    $afterCleanup = Start-FixtureCommand @('generate', '-Generator', 'fixture', '-PythonExecutable', $python)
+    $null = Complete-FixtureCommand $afterCleanup $true
+    Write-Host 'PASS: Studio and generation coexist; cleanup prunes stale reservations and preserves held or unowned files.'
 } finally {
     if ($null -ne $ui -and -not $ui.Process.HasExited) {
         Write-FixtureFile 'artifacts/ui-finish' 'finish'

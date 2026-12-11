@@ -193,6 +193,51 @@ function Open-DeviceOutputLock([string]$Destination) {
     }
 }
 
+# ProtectedPaths contains the current cleanup log, its lease, and any explicitly protected output.
+# The public dispatcher owns both operation gates throughout pruning. A file held by another
+# lease is preserved by the exclusive open, and ordinary files never become recursive targets.
+# Throws on unsafe registry paths or failed inspection; busy or inaccessible reservations are retained.
+function Clear-DeviceOutputLocks([string[]]$ProtectedPaths) {
+    $directory = Resolve-ArtifactPath '' 'artifacts/.output-locks'
+    if (-not (Test-Path -LiteralPath $directory -ErrorAction Stop)) {
+        return
+    }
+    $comparison = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+    $protected = [System.Collections.Generic.HashSet[string]]::new($comparison)
+    foreach ($path in $ProtectedPaths) {
+        $null = $protected.Add((Resolve-ArtifactPath -RequestedPath $path))
+    }
+
+    $openOptions = [IO.FileStreamOptions]::new()
+    $openOptions.Mode = [IO.FileMode]::Open
+    $openOptions.Access = [IO.FileAccess]::ReadWrite
+    $openOptions.Share = [IO.FileShare]::None
+    $openOptions.Options = [IO.FileOptions]::DeleteOnClose
+    $removed = 0
+    foreach ($entry in Get-ChildItem -LiteralPath $directory -File -Force -ErrorAction Stop) {
+        if ($entry.Name -cnotmatch '\A[0-9A-F]{64}\.lock\z' -or $protected.Contains($entry.FullName) -or
+            ($entry.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Device)) -ne 0 -or
+            (-not $IsWindows -and $entry.UnixStat.ItemType -ne 'File') -or $entry.Length -ne 0) {
+            continue
+        }
+        $path = Resolve-ArtifactPath -RequestedPath $entry.FullName
+        try {
+            # Delete under the same exclusive lease used to detect an owner. On Unix .NET
+            # unlinks before releasing the advisory lock; Windows uses delete-on-close.
+            $lease = [IO.File]::Open($path, $openOptions)
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            continue
+        }
+        $lease.Dispose()
+        if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) {
+            ++$removed
+        }
+    }
+    if ($removed -gt 0) {
+        Write-Host "Artifacts: removed $removed unused output reservations."
+    }
+}
+
 # Lease holds the mutable Writer stream; other lifetime/output locks remain owned.
 # Throws a disposal error instead of launching a UI with uncertain writer ownership.
 function Release-DeviceWriter([hashtable]$Lease) {
