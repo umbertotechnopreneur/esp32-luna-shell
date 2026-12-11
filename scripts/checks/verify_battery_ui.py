@@ -731,7 +731,7 @@ def verify_firmware_contract() -> None:
     )
     require_contains(
         status_update,
-        "!snapshot.battery.level_percent_valid",
+        "!battery.level_percent_valid",
         "status-bar percentage color validity gate",
     )
 

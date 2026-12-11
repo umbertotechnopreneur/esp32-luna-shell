@@ -187,16 +187,19 @@ AdaptiveChromeController::note_activity(
     return {};
 }
 
+// gui: Current Luna renderer and binding context.
+// power: Canonical power-management state for visibility and idle behavior.
+// Exception: Returns the first GUI update error.
 std::expected<void, std::string> AdaptiveChromeController::update(
     const esp_brookesia::system::core::AppGuiRuntime &gui,
-    const DeviceSnapshot &snapshot
+    const PowerManagementSnapshot &power
 )
 {
     if (!active_) {
         return {};
     }
-    fullscreen_active_ = snapshot.power.fullscreen_active;
-    command_target_visible_ = snapshot.power.command_arc_visible;
+    fullscreen_active_ = power.fullscreen_active;
+    command_target_visible_ = power.command_arc_visible;
     if (auto result = command_bar_.set_visible(
             gui,
             command_target_visible_
@@ -205,15 +208,15 @@ std::expected<void, std::string> AdaptiveChromeController::update(
     }
     if (auto result = set_status_visible(
             gui,
-            snapshot.power.status_arc_visible
+            power.status_arc_visible
         ); !result) {
         return result;
     }
     display_idle_stage_ =
-        map_display_idle_stage(snapshot.power.display_idle_stage);
+        map_display_idle_stage(power.display_idle_stage);
 
     const bool system_standby =
-        snapshot.power.state != DeviceOperatingState::Active;
+        power.state != DeviceOperatingState::Active;
     if (system_standby) {
         return set_wake_surface(gui, false);
     }

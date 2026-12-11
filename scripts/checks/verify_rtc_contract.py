@@ -649,7 +649,7 @@ def main() -> int:
         "DeviceSnapshotService::refresh",
     )
     commit_at = refresh.index("const esp_err_t commit_error = commit_snapshot_stage(")
-    committed_at = refresh.index("summary_available = commit_error == ESP_OK", commit_at)
+    committed_at = refresh.index("committed = commit_error == ESP_OK", commit_at)
     apply_at = refresh.index(
         "rtc::apply_committed_observation(rtc_latch_observation)",
         committed_at,

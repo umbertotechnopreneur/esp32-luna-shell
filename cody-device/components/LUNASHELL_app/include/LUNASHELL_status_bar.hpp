@@ -30,9 +30,14 @@ namespace LUNASHELL {
 class LUNASHELLStatusBar final {
 public:
     void invalidate();
+    // gui: Current Luna renderer and binding context.
+    // battery: Canonical battery and USB status.
+    // storage: Canonical SD status.
+    // Exception: Returns the original GUI binding error.
     std::expected<void, std::string> update(
         const esp_brookesia::system::core::AppGuiRuntime &gui,
-        const DeviceSnapshot &snapshot
+        const BatterySnapshot &battery,
+        const StorageSnapshot &storage
     );
 
 private:

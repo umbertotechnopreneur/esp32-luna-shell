@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 
 #define ESP_LOGE(...) ((void)0)
@@ -15,7 +16,8 @@ constexpr uint32_t kSilenceSamples = 5U * 16000U;
 constexpr int64_t kCountdownUs = 3000000;
 std::mutex s_mutex;
 int16_t storage[kSamples]{};
-int16_t *s_ring = storage;
+const int16_t captured_pcm[kSamples]{};
+int16_t *s_ring = nullptr;
 size_t s_read, s_write, s_count, s_inflight_samples, s_window_read, s_window_count, s_reserved, s_packet_size;
 uint32_t s_sequence, s_ack_counter, s_silence_samples;
 uint8_t s_session[16], s_destination_digest[32]{};
@@ -75,7 +77,14 @@ struct DeviceSnapshotService {
 int64_t esp_timer_get_time() { return now_us; }
 // size: Requested owner allocation size.
 // caps: Requested internal/external capability flags, unused on this host.
-void *heap_caps_malloc(size_t size, unsigned caps) { (void)size; (void)caps; return storage; }
+void *heap_caps_malloc(size_t size, unsigned caps)
+{
+    (void)caps;
+    assert(size == sizeof(storage) && s_ring == nullptr);
+    return storage;
+}
+// buffer: The single outstanding synthetic PCM allocation.
+void heap_caps_free(void *buffer) { assert(buffer == storage && s_ring == storage); }
 // destination: Fixture session identity destination.
 // count: Exact requested number of public synthetic bytes.
 void esp_fill_random(void *destination, size_t count) { (void)destination; (void)count; }
@@ -90,6 +99,7 @@ void prepare()
     injected_publication_error = ESP_OK;
     injected_read_error = ESP_OK;
     LUNASHELL::fixture_voice = {};
+    if (s_ring) assert(publish(LUNASHELL::VoiceInputPhase::Cancelled) == ESP_OK);
     s_observation.phase = LUNASHELL::VoiceInputPhase::Idle;
     now_us += 1000000;
     assert(LUNASHELL::requestVoiceInput(LUNASHELL::VoiceInputTrigger::DoubleTap) == ESP_OK);
@@ -134,15 +144,15 @@ int main()
         assert(published.phase == VoiceInputPhase::AwaitingPc);
         s_begun = true;
         assert(advance_countdown_locked(now_us, true) == ESP_OK);
-        feedVoiceInput(storage, kSilenceSamples, false, ESP_OK);
+        feedVoiceInput(captured_pcm, kSilenceSamples, false, ESP_OK);
         assert(s_observation.phase == VoiceInputPhase::Listening);
         if (mode == VoiceInputMode::Live) {
             s_observation.reply_playing = true;
             const uint32_t onset = s_observation.captured_samples;
-            feedVoiceInput(storage, 320, true, ESP_OK);
-            feedVoiceInput(storage, 640, true, ESP_OK);
+            feedVoiceInput(captured_pcm, 320, true, ESP_OK);
+            feedVoiceInput(captured_pcm, 640, true, ESP_OK);
             assert(s_control.interrupt && s_control.interrupt_sample == onset);
-            feedVoiceInput(storage, 320, true, ESP_OK);
+            feedVoiceInput(captured_pcm, 320, true, ESP_OK);
             assert(interruptVoiceReply(s_observation.started_at_us) == ESP_OK && s_control.interrupt_sample == onset);
             s_control.interrupt = false; // The receiver acknowledged the prior interrupt.
             assert(interruptVoiceReply(s_observation.started_at_us) == ESP_OK &&
@@ -172,6 +182,7 @@ int main()
         // The authenticated terminal acknowledgement closes the session after local retirement.
         s_observation.end_sent = true;
         assert(publish(mode == VoiceInputMode::Live ? VoiceInputPhase::Delivered : VoiceInputPhase::Cancelled) == ESP_OK);
+        assert(s_ring == nullptr);
     }
     assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Live) == ESP_OK);
     assert(conversation_speech_reserved.load());
@@ -190,7 +201,7 @@ int main()
 
     injected_publication_error = ESP_FAIL;
     assert(requestVoiceInput(VoiceInputTrigger::DeviceButton, nullptr, VoiceInputMode::Ask) == ESP_FAIL);
-    assert(!conversation_speech_reserved.load());
+    assert(!conversation_speech_reserved.load() && s_ring == nullptr);
     injected_publication_error = ESP_OK;
 
     voice_reply::output_policy = ESP_ERR_INVALID_STATE;
@@ -205,7 +216,7 @@ int main()
     assert(!conversation_speech_reserved.load());
     prepare();
     const int64_t pending_identity = published.started_at_us;
-    feedVoiceInput(storage, 16000, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 16000, true, ESP_OK);
     assert(s_count == 0 && published.phase == VoiceInputPhase::Preparing);
     bool accepted = true;
     assert(beginVoiceInputCountdown(pending_identity, accepted) == ESP_OK && !accepted);
@@ -217,7 +228,7 @@ int main()
         now_us += 1000000;
         assert(advance_countdown_locked(now_us, true) == ESP_OK);
         assert(published.countdown_seconds == 3 - elapsed && published.captured_samples == 0);
-        feedVoiceInput(storage, 16000, true, ESP_OK);
+        feedVoiceInput(captured_pcm, 16000, true, ESP_OK);
         assert(s_count == 0);
     }
     assert(cancelVoiceInput(pending_identity, accepted) == ESP_OK && accepted);
@@ -230,7 +241,7 @@ int main()
     now_us += 3000000;
     assert(advance_countdown_locked(now_us, false) == ESP_OK);
     assert(published.phase == VoiceInputPhase::AwaitingPc && published.capturing_started_at_us == 0);
-    feedVoiceInput(storage, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
     assert(published.captured_samples == 0 && s_count == 0);
     now_us += 1000000;
     assert(advance_countdown_locked(now_us, true) == ESP_OK && published.phase == VoiceInputPhase::AwaitingPc);
@@ -262,9 +273,9 @@ int main()
 
     begin();
     now_us += 8000000; // A scheduling gap is not eight seconds of acquired silence.
-    feedVoiceInput(storage, 79999, false, ESP_OK);
+    feedVoiceInput(captured_pcm, 79999, false, ESP_OK);
     assert(published.phase == VoiceInputPhase::Listening);
-    feedVoiceInput(storage, 1, false, ESP_OK); // Initial silence also reaches the exact five-second bound.
+    feedVoiceInput(captured_pcm, 1, false, ESP_OK); // Initial silence also reaches the exact five-second bound.
     assert(published.phase == VoiceInputPhase::SendCountdown && published.countdown_seconds == 3);
     now_us += 2000000;
     assert(advance_countdown_locked(now_us, true) == ESP_OK && published.countdown_seconds == 1);
@@ -273,13 +284,13 @@ int main()
     assert(advance_countdown_locked(now_us, true) == ESP_OK && published.phase == VoiceInputPhase::Cancelling);
 
     begin();
-    feedVoiceInput(storage, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
     now_us += 3000000; // A scheduling gap contributes no acquired silent samples.
-    feedVoiceInput(storage, 1, false, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, false, ESP_OK);
     assert(published.phase == VoiceInputPhase::Listening);
-    feedVoiceInput(storage, 79998, false, ESP_OK);
+    feedVoiceInput(captured_pcm, 79998, false, ESP_OK);
     assert(published.phase == VoiceInputPhase::Listening); // One real sample short of five seconds.
-    feedVoiceInput(storage, 1, false, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, false, ESP_OK);
     assert(published.phase == VoiceInputPhase::SendCountdown);
     now_us += 2999999;
     assert(advance_countdown_locked(now_us, true) == ESP_OK && published.countdown_seconds == 1);
@@ -288,10 +299,10 @@ int main()
     assert(published.phase == VoiceInputPhase::Sending);
     begin();
     assert(s_silence_samples == 0);
-    feedVoiceInput(storage, 1, true, ESP_OK);
-    feedVoiceInput(storage, 32000, false, ESP_OK);
-    feedVoiceInput(storage, 1, true, ESP_OK);
-    feedVoiceInput(storage, 1, false, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 32000, false, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, false, ESP_OK);
     assert(published.phase == VoiceInputPhase::Listening && s_silence_samples == 1);
     const int64_t identity = published.started_at_us;
     accepted = true;
@@ -308,26 +319,34 @@ int main()
            s_packet_size == 0 && s_window_count == 0 && s_reserved == 0 && s_count == 0);
     assert(cancelVoiceInput(identity, accepted) == ESP_OK && !accepted);
     begin();
-    feedVoiceInput(storage, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
     s_observation.end_sent = true;
     s_observation.phase = VoiceInputPhase::Sending;
     assert(cancelVoiceInput(s_observation.started_at_us, accepted) == ESP_OK && !accepted);
     assert(cancelVoiceInput() == ESP_ERR_INVALID_STATE);
     begin();
     assert(finishVoiceInput(s_observation.started_at_us, accepted) == ESP_OK && !accepted);
-    feedVoiceInput(storage, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
     injected_publication_error = ESP_ERR_TIMEOUT;
     assert(finishVoiceInput(s_observation.started_at_us, accepted) == ESP_ERR_TIMEOUT && !accepted);
     assert(s_observation.phase == VoiceInputPhase::Failed && s_publication_pending && s_observation.countdown_seconds == 0);
+    assert(s_ring == nullptr);
     begin();
-    feedVoiceInput(storage, 1, true, ESP_OK);
+    feedVoiceInput(captured_pcm, 1, true, ESP_OK);
     injected_publication_error = ESP_FAIL;
     assert(cancelVoiceInput(s_observation.started_at_us, accepted) == ESP_FAIL && !accepted);
     begin();
-    feedVoiceInput(storage, 1, false, ESP_FAIL);
+    feedVoiceInput(captured_pcm, 1, false, ESP_FAIL);
     assert(published.phase == VoiceInputPhase::Failed); // Failed acquisition is never silence.
+    begin();
+    s_read = s_write = kSamples - 1; // Model a prior authenticated ACK reaching the last slot.
+    const int16_t wrapped_pcm[]{127, -256, 511};
+    feedVoiceInput(wrapped_pcm, std::size(wrapped_pcm), true, ESP_OK);
+    assert(s_count == 3 && s_write == 2);
+    assert(storage[kSamples - 1] == 127 && storage[0] == -256 && storage[1] == 511);
     prepare();
     assert(pauseVoiceInput() == ESP_OK && published.phase == VoiceInputPhase::Cancelled);
+    assert(s_ring == nullptr);
     for (int64_t offset = 0; offset < 100000; offset += 1000) {
         int64_t time = offset;
         unsigned polls = 0;

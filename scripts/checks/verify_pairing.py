@@ -639,7 +639,7 @@ def main() -> None:
 
     require(
         status_bar_source,
-        "const DeviceSnapshot &snapshot",
+        "const BatterySnapshot &battery,\n    const StorageSnapshot &storage",
         "persistent status bar",
     )
     forbid(status_bar_source, "LUNASHELL_platform.h", "persistent status bar")
