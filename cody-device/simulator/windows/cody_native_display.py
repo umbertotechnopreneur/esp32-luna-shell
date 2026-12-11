@@ -167,18 +167,33 @@ def completed_studio_worker_frame():
     return native_rgb565_to_image(pixels), decoded, observed
 
 
-# api: Optional already verified runtime for live preview; captures reverify provenance.
-# Raises RuntimeError when the owner has not yet published a valid frame or fails.
+class CompletedFrameReader:
+    """Single-owner scratch buffer for polling the retired native framebuffer."""
+
+    # api: Runtime verified by the caller.
+    # Exceptions: Native symbol binding and buffer allocation errors propagate.
+    def __init__(self, api):
+        self.snapshot = api.cody_host_display_snapshot
+        self.snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint16), ctypes.c_size_t,
+                                  ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        self.snapshot.restype = ctypes.c_int
+        self.pixels = (ctypes.c_uint16 * LOGICAL_PIXEL_COUNT)()
+        self.revision = ctypes.c_uint32()
+
+    # previous_revision: Already presented revision, or zero to always copy.
+    # Returns an owned image and its revision, or None and the unchanged revision.
+    # Exceptions: Preserves native display errors, including an unavailable first frame.
+    def read(self, previous_revision=0):
+        error = self.snapshot(self.pixels, LOGICAL_PIXEL_COUNT, previous_revision, ctypes.byref(self.revision))
+        if error:
+            raise NativeDisplayError(error)
+        revision = self.revision.value
+        return (None if revision == previous_revision else native_rgb565_to_image(self.pixels)), revision
+
+
+# api: Optional already verified runtime; one-shot captures reverify provenance when omitted.
+# Exceptions: Preserves runtime or native display errors when no valid frame can be read.
 def completed_frame(api=None):
     if api is None:
         api = load_runtime_library("graphics-device")
-    snapshot = api.cody_host_display_snapshot
-    snapshot.argtypes = [ctypes.POINTER(ctypes.c_uint16), ctypes.c_size_t,
-                         ctypes.POINTER(ctypes.c_uint32)]
-    snapshot.restype = ctypes.c_int
-    pixels = (ctypes.c_uint16 * LOGICAL_PIXEL_COUNT)()
-    revision = ctypes.c_uint32()
-    error = snapshot(pixels, LOGICAL_PIXEL_COUNT, ctypes.byref(revision))
-    if error:
-        raise NativeDisplayError(error)
-    return native_rgb565_to_image(pixels), revision.value
+    return CompletedFrameReader(api).read()

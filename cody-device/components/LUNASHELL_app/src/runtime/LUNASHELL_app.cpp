@@ -953,26 +953,6 @@ void append_format(std::array<char, Size> &output, const char *format, Args... a
     }
 }
 
-template <size_t Size>
-void format_component_status(
-    std::array<char, Size> &output,
-    const LUNASHELL::ComponentSnapshot &component
-)
-{
-    if (component_ready(component)) {
-        std::snprintf(output.data(), output.size(), "READY");
-        return;
-    }
-    std::snprintf(
-        output.data(),
-        output.size(),
-        "%s:%s",
-        component_state(component),
-        component_reason(component)
-    );
-}
-
-
 }  // namespace
 
 namespace LUNASHELL {
@@ -3775,7 +3755,7 @@ std::expected<void, std::string> App::on_timer(
         const DisplayIdleStage previous_stage =
             adaptive_chrome_.display_idle_stage();
         if (auto result =
-                adaptive_chrome_.update(context.gui(), snapshot);
+                adaptive_chrome_.update(context.gui(), snapshot.power);
             !result) {
             return result;
         }
@@ -4013,13 +3993,30 @@ std::expected<void, std::string> App::note_activity(AppContext &context)
     return adaptive_chrome_.note_activity(context.gui());
 }
 
-// Refresh the reusable curved chrome from the same canonical device state.
+// context: Current Luna route and GUI bindings.
+// snapshot: Canonical snapshot already acquired by a route that also renders other fields.
+// Exception: Returns the first GUI or timer-update error.
 std::expected<void, std::string> App::refresh_chrome(
     AppContext &context,
     const DeviceSnapshot &snapshot
 )
 {
-    if (auto result = adaptive_chrome_.update(context.gui(), snapshot); !result) {
+    return refresh_chrome(context, snapshot.power, snapshot.battery, snapshot.storage);
+}
+
+// context: Current Luna route and GUI bindings.
+// power: Chrome visibility and display idle state.
+// battery: Canonical battery and USB status.
+// storage: Canonical SD status from the same observation.
+// Exception: Returns the first GUI or timer-update error.
+std::expected<void, std::string> App::refresh_chrome(
+    AppContext &context,
+    const PowerManagementSnapshot &power,
+    const BatterySnapshot &battery,
+    const StorageSnapshot &storage
+)
+{
+    if (auto result = adaptive_chrome_.update(context.gui(), power); !result) {
         return result;
     }
     if (auto result = sync_content_viewport(context); !result) {
@@ -4031,7 +4028,7 @@ std::expected<void, std::string> App::refresh_chrome(
         ); !result) {
         return result;
     }
-    return status_bar_.update(context.gui(), snapshot);
+    return status_bar_.update(context.gui(), battery, storage);
 }
 
 std::expected<void, std::string> App::sync_content_viewport(
@@ -4263,6 +4260,8 @@ std::expected<void, std::string> App::sync_content_viewport(
     return {};
 }
 
+// context: Current Luna route and its GUI bindings.
+// Exception: Returns the first background, observation or route refresh error.
 std::expected<void, std::string> App::refresh(AppContext &context)
 {
     if (auto result = refresh_background(context); !result) {
@@ -4309,9 +4308,12 @@ std::expected<void, std::string> App::refresh(AppContext &context)
     case Screen::PairResult:
         return refresh_pairing(context);
     case Screen::About: {
-        const DeviceSnapshot snapshot =
-            DeviceSnapshotService::instance().snapshot();
-        return refresh_chrome(context, snapshot);
+        LunaChromeObservation observation;
+        const esp_err_t error = DeviceSnapshotService::instance().readLunaChromeObservation(observation);
+        if (error != ESP_OK) {
+            return std::unexpected(std::string("Failed to read About chrome: ") + esp_err_to_name(error));
+        }
+        return refresh_chrome(context, observation.power, observation.battery, observation.storage);
     }
     }
     return {};

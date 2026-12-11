@@ -2740,6 +2740,24 @@ esp_err_t DeviceSnapshotService::readPowerState(PowerManagementSnapshot &power) 
     return ESP_OK;
 }
 
+// observation: Receives one coherent set of Luna status and display-policy inputs.
+// Exception: Returns the original lock or release error; discard the output on failure.
+esp_err_t DeviceSnapshotService::readLunaChromeObservation(LunaChromeObservation &observation) const
+{
+    const esp_err_t error = take_snapshot_mutex(kSnapshotMutexTimeoutTicks, "Luna chrome observation");
+    if (error != ESP_OK) return error;
+    observation.power = s_snapshot.power;
+    observation.battery = s_snapshot.battery;
+    observation.storage = s_snapshot.storage;
+    const int64_t ttl_us = measured_sample_ttl_us(s_snapshot);
+    const esp_err_t release_error = give_snapshot_mutex("Luna chrome observation");
+    if (release_error != ESP_OK) return release_error;
+    const int64_t now_us = esp_timer_get_time();
+    age_measured_sample(observation.battery, now_us, ttl_us);
+    age_measured_sample(observation.storage.logger_capture, now_us, ttl_us);
+    return ESP_OK;
+}
+
 // No parameters: legacy by-value consumers retain their explicit fatal read contract.
 // Exception: Aborts on canonical read failure; fallible consumers must call readSnapshot().
 DeviceSnapshot DeviceSnapshotService::snapshot() const

@@ -189,6 +189,7 @@ struct RetiredFrame {
     bool onboarding_chrome = false;
     bool battery_charging = false;
     bool counter_pin_visible = false;
+    uint32_t screensaver_readout_revision = 0;
 };
 
 // heading: Current borrowed title; hash the bytes because view owners can reuse their buffers.
@@ -2026,10 +2027,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const int64_t reveal_age = ui.state.qr_reveal_at_us == 0 ? -1 : now_us - ui.state.qr_reveal_at_us;
     const uint8_t qr_opacity = reveal_age < 0 || reveal_age >= 3500000 ? 0 :
         reveal_age <= 3000000 ? 255 : static_cast<uint8_t>((3500000 - reveal_age) * 255 / 500000);
-    CODY::SettingsModel settings{};
-    const auto settings_error = CODY::read_settings_model(settings);
-    const bool setup_pending = settings_error == ESP_OK &&
-        (settings.onboarding.setup_progress_pending || !settings.storage.setup_progress.valid);
     const bool onboarding_chrome = frame.message_mascot || (frame.layer == Layer::Scene &&
         (CODY::onboarding_first_run_active() || frame.guide_mascot || frame.waiting_mascot));
     const bool retrying_settings = ui.state.birth_request.error != ESP_OK || ui.state.setup_request.error != ESP_OK;
@@ -2040,9 +2037,11 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const uint8_t settings_notice = !notice_allowed ? 0 : retrying_settings ? 1 : failed_music_settings ? 2 :
         pin_notice ? ui.state.counter_pin_notice : 0;
     const bool pin_visible = frame.layer == Layer::Counter && counter_page_pinned(ui);
-    const bool setup_visible = !onboarding_chrome && setup_pending && frame.layer != Layer::Interrupt && frame.layer != Layer::Blank &&
+    const bool setup_eligible = !onboarding_chrome && frame.layer != Layer::Interrupt && frame.layer != Layer::Blank &&
         frame.layer != Layer::Branding && frame.layer != Layer::Birth && frame.layer != Layer::Screensaver &&
-        frame.layer != Layer::Surprise;
+        frame.layer != Layer::Surprise && (!qr_view || qr_opacity != 0);
+    bool setup_pending = false;
+    const bool setup_visible = setup_eligible && CODY::read_setup_indicator_pending(setup_pending) == ESP_OK && setup_pending;
     const uint8_t setup_opacity = setup_visible ? (qr_view ? qr_opacity : 255) : 0;
     const uint8_t setup_phase = static_cast<uint8_t>((now_us / CODY::kSetupProgressFrameUs) % CODY::kSetupProgressSteps);
     const bool show_connection = (frame.layer == Layer::Dashboard && screen != WidgetScreen::Device &&
@@ -2144,6 +2143,9 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const bool content_changed = old.content_revision != view.content.revision ||
         !same_bounds(old.content_bounds, view.content.bounds) ||
         !same_bounds(old.bottom_action_bounds, view.content.bottom_action_bounds);
+    const auto &screensaver = ui.state.view.screensaver;
+    const uint32_t screensaver_readout_revision = frame.layer == Layer::Screensaver &&
+        view.content.state == &screensaver && view.content.revision == screensaver.revision ? screensaver.readout_revision : 0;
     uint8_t carousel_page = 0;
     uint8_t carousel_count = 0;
     uint16_t carousel_mask = 0;
@@ -2215,10 +2217,16 @@ esp_err_t render(const FrameView &frame, bool force = false,
     if (!redraw_all) {
         if (startup_animation_changed) include_damage(startup_animation_bounds);
         if (content_changed) {
-            include_damage(old.content_bounds);
-            include_damage(old.bottom_action_bounds);
-            include_damage(view.content.bounds);
-            include_damage(view.content.bottom_action_bounds);
+            if (screensaver_readout_revision != 0 && screensaver_readout_revision == old.screensaver_readout_revision &&
+                same_bounds(old.content_bounds, view.content.bounds) &&
+                same_bounds(old.bottom_action_bounds, view.content.bottom_action_bounds)) {
+                include_damage(CODY::screensaver_globe_damage());
+            } else {
+                include_damage(old.content_bounds);
+                include_damage(old.bottom_action_bounds);
+                include_damage(view.content.bounds);
+                include_damage(view.content.bottom_action_bounds);
+            }
         }
         if (carousel_changed) include_damage({170, 435, 296, 439});
         if (setup_phase_changed) {
@@ -2490,6 +2498,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old.voice_ribbon_at_us = frame.voice_ribbon_at_us;
     old.content_bounds = view.content.bounds;
     old.bottom_action_bounds = view.content.bottom_action_bounds;
+    old.screensaver_readout_revision = screensaver_readout_revision;
     old.selected_label_offset = has_selected_label ? selected_label_offset : UINT16_MAX;
     old.page_mark_mask = carousel_mask;
     old.settings_notice = settings_notice;

@@ -60,6 +60,32 @@ def struct_text(source: str, name: str) -> str:
     return match.group()
 
 
+# source: Device UI source containing both ESP firmware and host-only Studio code.
+# Raises ValueError when preprocessor branches are unbalanced.
+def firmware_source(source: str) -> str:
+    host_guard = re.compile(r"defined\(CODY_HOST_REAL_AUDIO\)\s*&&\s*!defined\(ESP_PLATFORM\)(?:\s*&&\s*\w+)*")
+    branches = []
+    lines = []
+    for line in source.splitlines():
+        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+        if directive:
+            kind, condition = directive.groups()
+            host_only = host_guard.fullmatch(condition.strip()) is not None
+            if kind in {"if", "ifdef", "ifndef"}:
+                branches.append(host_only)
+            elif not branches:
+                raise ValueError("Unbalanced device UI preprocessor branches")
+            elif kind == "endif":
+                branches.pop()
+            else:
+                branches[-1] = host_only
+        elif not any(branches):
+            lines.append(line)
+    if branches:
+        raise ValueError("Unbalanced device UI preprocessor branches")
+    return "\n".join(lines)
+
+
 # output: Artifact-owned directory for extracted source and SDK boundary headers.
 # Raises OSError or ValueError for unavailable sources or changed production boundaries.
 def prepare_source(output: Path) -> dict:
@@ -150,9 +176,10 @@ def prepare_source(output: Path) -> dict:
             "RenderAdmission admission = RenderAdmission::Scheduled" not in draw or
             "frame_retry_at_us = 0;" not in loop[failed_retirement_end:commit]):
         raise ValueError("Retry backoff must be independent from full redraw and reset after successful retirement")
-    command = function_text(cody, "esp_err_t apply_command(")
-    lifecycle_render = "render(frame, true, RenderAdmission::LifecycleHandoff)"
-    if command.count(lifecycle_render) != 2 or cody.count(lifecycle_render) != 2:
+    device_ui = firmware_source(cody)
+    command = function_text(device_ui, "esp_err_t apply_command(")
+    lifecycle_render = re.compile(r"\brender\s*\([^;]*?\bRenderAdmission::LifecycleHandoff\s*\)")
+    if len(lifecycle_render.findall(command)) != 2 or len(lifecycle_render.findall(device_ui)) != 2:
         raise ValueError("Only explicit lifecycle commands may bypass scheduled render backoff")
     for signature in ("esp_err_t advance_branding(", "esp_err_t advance_birth_intro("):
         animation = function_text(cody, signature)

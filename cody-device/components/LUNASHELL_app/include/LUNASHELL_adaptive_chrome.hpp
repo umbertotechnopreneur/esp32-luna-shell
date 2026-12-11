@@ -82,10 +82,12 @@ public:
         const esp_brookesia::system::core::AppGuiRuntime &gui
     );
 
-    // Render the canonical power-management state without owning timers.
+    // gui: Current Luna renderer and binding context.
+    // power: Canonical power-management state for visibility and idle behavior.
+    // Exception: Returns the first GUI update error.
     std::expected<void, std::string> update(
         const esp_brookesia::system::core::AppGuiRuntime &gui,
-        const DeviceSnapshot &snapshot
+        const PowerManagementSnapshot &power
     );
 
     // Re-arm policy after the app regains focus.

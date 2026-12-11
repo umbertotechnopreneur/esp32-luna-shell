@@ -343,9 +343,6 @@ class LunaShellNavigation:
             "power-settings",
             "hardware",
         }:
-            if self.audio_timer is not None:
-                self.root.after_cancel(self.audio_timer)
-                self.audio_timer = None
             self.logger.info("LUNASHELL_ui", "Diagnostic page closed")
             if self.screen == "storage":
                 self.show_settings_demo()
@@ -357,9 +354,6 @@ class LunaShellNavigation:
 
     def _redraw_current_screen(self) -> None:
         current_screen = self.screen
-        if self.audio_timer is not None:
-            self.root.after_cancel(self.audio_timer)
-            self.audio_timer = None
         if current_screen in PAIRING_SCREENS:
             self.show_pairing_demo(current_screen)
             self.apply_idle_overlay()

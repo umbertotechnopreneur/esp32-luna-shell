@@ -26,16 +26,18 @@ OUTPUT = ROOT / "artifacts/simulator/studio-recovery-checks"
 class CaptureFixture(unittest.TestCase):
     """Small isolated host files; native-evidence validation is a separate contract."""
 
-    # self: Independent check with a small PNG and mocked native-evidence validation.
+    # self: Independent check with a full-sized PNG and mocked capture metadata.
     # Exceptions: Filesystem/image failures propagate; all generated files stay in artifacts.
     def setUp(self):
         self.directory = OUTPUT / uuid4().hex
         self.directory.mkdir(parents=True, exist_ok=False)
         path = self.directory / "frame.png"
-        Image.new("RGB", (4, 4), (26, 47, 68)).save(path)
+        image = Image.new("RGB", (466, 466), (26, 47, 68))
+        image.save(path)
         metadata = {"capture_id": uuid4().hex, "id": "ui-v1:display", "inventory_id": "P04",
                     "frame_identity": {}, "rendering_mode": "runtime-full", "at_ms": 0,
-                    "png_sha256": sha256(path.read_bytes()).hexdigest(), "pixel_sha256": "a" * 64}
+                    "geometry": [466, 466], "png_sha256": sha256(path.read_bytes()).hexdigest(),
+                    "pixel_sha256": sha256(image.tobytes()).hexdigest()}
         self.record = CaptureRecord(path, self.directory / "capture.json", metadata)
         self.entry = {"id": "ui-v1:display", "inventory_id": "P04", "title": "Display"}
         self.review = {"status": "unreviewed", "note": "", "count": 0}
@@ -49,12 +51,15 @@ class StudioRecoveryTests(CaptureFixture):
     # Exceptions: None during setup; the staged controller receives injected failures.
     def evidence_readers(self, failures=None):
         stack = ExitStack()
-        values = {"load_capture": self.record, "entry_for": self.entry,
-                  "routes_for": [], "load_review": self.review}
+        stack.enter_context(patch("cody_studio_runner._capture_record", return_value=self.record))
+        values = {"entry_for": self.entry, "routes_for": [], "read_capture_review": self.review}
         for name, value in values.items():
             failure = (failures or {}).get(name)
             stack.enter_context(patch.object(results, name, return_value=value,
                                             side_effect=[failure, value] if failure else None))
+        if capture_error := (failures or {}).get("load_capture_frame"):
+            staged = results.load_capture_frame(self.record.metadata_path)
+            stack.enter_context(patch.object(results, "load_capture_frame", side_effect=[capture_error, staged]))
         stack.enter_context(patch("cody_studio_window.ImageTk.PhotoImage", return_value=object()))
         return stack
 
@@ -71,7 +76,7 @@ class StudioRecoveryTests(CaptureFixture):
         window.mode = Mock(get=Mock(return_value="current"))
         window.opacity = Mock(get=Mock(return_value=0.5))
         window.route_records = {}
-        window.records = []
+        window.records = {}
         window.live_image = None
         window.mode_controls = []
         window.canvas = Mock(winfo_width=Mock(return_value=720), winfo_height=Mock(return_value=540))
@@ -85,7 +90,7 @@ class StudioRecoveryTests(CaptureFixture):
     # self: Recoverable poll tested at capture, catalog, routes and review I/O boundaries.
     # Exceptions: AssertionError if a rejection changes the selection or prevents later adoption.
     def test_failed_adoption_preserves_capture_and_next_scheduled_result_recovers(self):
-        for reader in ("load_capture", "entry_for", "routes_for", "load_review"):
+        for reader in ("load_capture_frame", "entry_for", "routes_for", "read_capture_review"):
             with self.subTest(reader=reader):
                 failure = OSError(f"{reader}: unavailable")
                 window = self.window()
@@ -133,7 +138,7 @@ class StudioRecoveryTests(CaptureFixture):
         retained = window.scenario
         failure = OSError("route review unavailable")
         window.results.put((None, self.record, None, {"kind": "route", "route_id": "display-back"}))
-        with self.evidence_readers({"load_review": failure}):
+        with self.evidence_readers({"read_capture_review": failure}):
             window.poll()
         self.assertIs(window.scenario, retained)
         self.assertEqual(window.route_records, {})
@@ -148,25 +153,25 @@ class StudioRecoveryTests(CaptureFixture):
         failure = OSError("capture disappeared")
         window.error.side_effect = lambda error: setattr(window, "closed", True)
         window.results.put((None, self.record, None, {"kind": "capture"}))
-        with self.evidence_readers({"load_capture": failure}):
+        with self.evidence_readers({"load_capture_frame": failure}):
             window.poll()
         window.error.assert_called_once_with(failure)
         window.root.after.assert_not_called()
 
-    # self: Capture whose PNG changes after its first validation.
+    # self: Capture whose PNG changes after its receipt is recorded.
     # Exceptions: AssertionError if replacement bytes become an adopted result.
     def test_changed_png_rejects_adoption_before_the_view_changes(self):
         window = self.window()
         retained = window.current
         retained_presentation = window.capture_results.current
-        Image.new("RGB", (4, 4), (90, 80, 70)).save(self.record.image_path)
+        Image.new("RGB", (466, 466), (90, 80, 70)).save(self.record.image_path)
         window.results.put((None, self.record, None, {"kind": "capture"}))
         with self.evidence_readers():
             window.poll()
         self.assertIs(window.current, retained)
         self.assertIs(window.capture_results.current, retained_presentation)
         window.draw.assert_not_called()
-        self.assertIn("changed while preparing", str(window.error.call_args.args[0]))
+        self.assertIn("PNG hash mismatch", str(window.error.call_args.args[0]))
         window.root.after.assert_called_once()
 
     # self: The real draw method receiving staged evidence, without a real Tk interpreter.
