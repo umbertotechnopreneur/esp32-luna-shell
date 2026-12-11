@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import queue
 from collections import deque
 from dataclasses import dataclass
 
@@ -27,16 +26,21 @@ from lunashell_style import STATUS_FAULT, STATUS_MISSING, STATUS_READY, STATUS_W
 
 
 class CanonicalLogger:
+    # now_ms: Optional source of elapsed scenario milliseconds.
+    # Exceptions: None.
     def __init__(self, now_ms=None) -> None:
         self.lines: deque[str] = deque(maxlen=32)
-        self.events: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._now_ms = now_ms or (lambda: 0)
 
+    # self: Retains only the lines available to the on-screen log.
+    # tag: Source label written to the log.
+    # message: Text for the on-screen log and console.
+    # at_ms: Explicit scenario timestamp, or None to use the clock.
+    # Exceptions: Console errors propagate.
     def info(self, tag: str, message: str, *, at_ms: int | None = None) -> None:
         timestamp_ms = int(self._now_ms() if at_ms is None else at_ms)
         line = f"I ({timestamp_ms:06d}) {tag}: {message}"
         self.lines.append(line)
-        self.events.put(line)
         print(line, flush=True)
 
     def snapshot(self, count: int = 7, max_chars: int | None = None) -> str:
