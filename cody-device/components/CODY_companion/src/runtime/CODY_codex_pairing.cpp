@@ -5,6 +5,7 @@
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -32,6 +33,7 @@ constexpr char kTokenUrl[] = "https://auth.openai.com/oauth/token";
 constexpr char kUsageUrl[] = "https://chatgpt.com/backend-api/wham/usage";
 constexpr int64_t kPairingDurationUs = 900'000'000;
 constexpr int64_t kUsageIntervalUs = 45'000'000;
+constexpr char kTag[] = "CODY_codex_meter";
 
 std::mutex s_lock;
 TaskHandle_t s_task = nullptr;
@@ -59,17 +61,29 @@ struct DeleteJson {
 };
 using Json = std::unique_ptr<cJSON, DeleteJson>;
 
+struct Credentials {
+    char authorization[8192]{};
+    char refresh[kCodexRefreshCapacity]{};
+    char account[100]{};
+    ~Credentials() { mbedtls_platform_zeroize(this, sizeof(*this)); }
+};
+
 struct Workspace {
+    Credentials &credentials;
     char response[24576]{};
     size_t received = 0;
     bool overflow = false;
     char request[8192]{};
-    char authorization[8192]{};
-    char refresh[kCodexRefreshCapacity]{};
-    char account[100]{};
     char device_id[256]{};
     char code[20]{};
-    ~Workspace() { mbedtls_platform_zeroize(this, sizeof(*this)); }
+
+    ~Workspace()
+    {
+        mbedtls_platform_zeroize(response, sizeof(response));
+        mbedtls_platform_zeroize(request, sizeof(request));
+        mbedtls_platform_zeroize(device_id, sizeof(device_id));
+        mbedtls_platform_zeroize(code, sizeof(code));
+    }
 };
 
 // phase: Latest public pairing state.
@@ -104,6 +118,7 @@ esp_err_t receive(esp_http_client_event_t *event)
 // url: Fixed HTTPS endpoint. Redirects are disabled so credentials cannot leave it.
 // body_type: POST content type, or null for the authenticated usage GET.
 // status: Receives HTTP status after a complete transport operation.
+// Exception: Returns the original HTTP client or response-bound error.
 esp_err_t request(Workspace &work, const char *url, const char *body_type, int &status)
 {
     mbedtls_platform_zeroize(work.response, sizeof(work.response));
@@ -125,9 +140,10 @@ esp_err_t request(Workspace &work, const char *url, const char *body_type, int &
         if (error == ESP_OK) error = esp_http_client_set_header(client, "Content-Type", body_type);
         if (error == ESP_OK) error = esp_http_client_set_post_field(client, work.request, std::strlen(work.request));
     } else {
-        error = esp_http_client_set_header(client, "Authorization", work.authorization);
-        if (error == ESP_OK && work.account[0] != '\0') {
-            error = esp_http_client_set_header(client, "ChatGPT-Account-Id", work.account);
+        const auto &credentials = work.credentials;
+        error = esp_http_client_set_header(client, "Authorization", credentials.authorization);
+        if (error == ESP_OK && credentials.account[0] != '\0') {
+            error = esp_http_client_set_header(client, "ChatGPT-Account-Id", credentials.account);
         }
     }
     if (error == ESP_OK) error = esp_http_client_perform(client);
@@ -159,11 +175,13 @@ bool safe_identifier(const char *value, size_t capacity)
     return std::strspn(value, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._~-") == std::strlen(value);
 }
 
-// token: Trusted HTTPS response token. The payload is decoded solely for optional routing metadata.
-// work: Owns the account ID. Claims do not authorize operations on their own.
+// work: Owns the token decoding buffers and references the account destination.
+// token: Trusted HTTPS response token, decoded solely for optional routing metadata.
+// Exception: None. Missing or invalid claims leave the account unset.
 void set_account(Workspace &work, const char *token)
 {
-    work.account[0] = '\0';
+    auto &account_id = work.credentials.account;
+    account_id[0] = '\0';
     if (token == nullptr) return;
     const char *first = std::strchr(token, '.');
     if (first == nullptr) return;
@@ -184,7 +202,7 @@ void set_account(Workspace &work, const char *token)
         const auto jwt = parse(work.response);
         const auto *claims = cJSON_GetObjectItemCaseSensitive(jwt.get(), "https://api.openai.com/auth");
         const auto *account = text(claims, "chatgpt_account_id");
-        if (safe_identifier(account, sizeof(work.account))) std::strcpy(work.account, account);
+        if (safe_identifier(account, sizeof(account_id))) std::strcpy(account_id, account);
     }
     mbedtls_platform_zeroize(work.request, sizeof(work.request));
     mbedtls_platform_zeroize(work.response, sizeof(work.response));
@@ -193,8 +211,10 @@ void set_account(Workspace &work, const char *token)
 // work: Current refresh credential and buffers for authorization-code or refresh exchange.
 // rotating: True for renewal, which may return the same refresh token or omit a replacement.
 // round: Pending pairing generation, or zero when renewing the linked account.
+// Exception: Returns the original transport, validation or storage error.
 esp_err_t exchange(Workspace &work, bool rotating, uint32_t round = 0)
 {
+    auto &credentials = work.credentials;
     int status = 0;
     const auto error = request(work, kTokenUrl, "application/x-www-form-urlencoded", status);
     if (error != ESP_OK) return error;
@@ -203,19 +223,19 @@ esp_err_t exchange(Workspace &work, bool rotating, uint32_t round = 0)
     const auto reply = parse(work.response);
     const auto *access = text(reply.get(), "access_token");
     const auto *refresh = text(reply.get(), "refresh_token");
-    if (!safe_identifier(access, sizeof(work.authorization) - 7) ||
-        (refresh != nullptr && !safe_identifier(refresh, sizeof(work.refresh))) ||
-        (refresh == nullptr && (!rotating || work.refresh[0] == '\0'))) return ESP_ERR_INVALID_RESPONSE;
+    if (!safe_identifier(access, sizeof(credentials.authorization) - 7) ||
+        (refresh != nullptr && !safe_identifier(refresh, sizeof(credentials.refresh))) ||
+        (refresh == nullptr && (!rotating || credentials.refresh[0] == '\0'))) return ESP_ERR_INVALID_RESPONSE;
     if (round != 0 && s_round.load() != round) return ESP_ERR_INVALID_STATE;
-    if (refresh != nullptr && std::strcmp(work.refresh, refresh) != 0) {
+    if (refresh != nullptr && std::strcmp(credentials.refresh, refresh) != 0) {
         char candidate[kCodexRefreshCapacity]{};
         std::strcpy(candidate, refresh);
         const auto store_error = store_codex_refresh(candidate);
-        if (store_error == ESP_OK) std::memcpy(work.refresh, candidate, sizeof(work.refresh));
+        if (store_error == ESP_OK) std::memcpy(credentials.refresh, candidate, sizeof(credentials.refresh));
         mbedtls_platform_zeroize(candidate, sizeof(candidate));
         if (store_error != ESP_OK) return store_error;
     }
-    std::snprintf(work.authorization, sizeof(work.authorization), "Bearer %s", access);
+    std::snprintf(credentials.authorization, sizeof(credentials.authorization), "Bearer %s", access);
     set_account(work, text(reply.get(), "id_token") != nullptr ? text(reply.get(), "id_token") : access);
     return ESP_OK;
 }
@@ -331,51 +351,77 @@ esp_err_t fetch_usage(Workspace &work)
     return LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter(weekly, account);
 }
 
-// unused: No caller-owned payload crosses into this persistent worker.
-void worker(void *)
+// context: Credentials whose ownership transfers to this persistent worker.
+// Exception: Publishes pairing failures and retries quota allocation at the next deadline.
+void worker(void *context)
 {
-    auto work = std::unique_ptr<Workspace>(new (std::nothrow) Workspace{});
-    if (!work) {
-        publish(CodexPairingPhase::Error, ESP_ERR_NO_MEM);
-        for (;;) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    }
-    const auto load_error = read_codex_refresh(work->refresh);
+    const std::unique_ptr<Credentials> credentials(static_cast<Credentials *>(context));
+    const auto load_error = read_codex_refresh(credentials->refresh);
     if (load_error != ESP_OK && load_error != ESP_ERR_NVS_NOT_FOUND) publish(CodexPairingPhase::Error, load_error);
     int64_t next_read = 0;
     for (;;) {
-        if (s_requested.exchange(false)) {
-            const auto round = s_round.load();
-            const auto error = authorize(*work, round);
-            if (s_round.load() == round) publish(error == ESP_OK ? CodexPairingPhase::Linked : CodexPairingPhase::Error, error);
-            next_read = 0;
-        }
-        if (work->refresh[0] != '\0' && esp_timer_get_time() >= next_read) {
-            auto error = work->authorization[0] == '\0' ? ESP_ERR_NOT_ALLOWED : fetch_usage(*work);
-            if (error == ESP_ERR_NOT_ALLOWED) {
-                std::snprintf(work->request, sizeof(work->request),
-                    "grant_type=refresh_token&client_id=%s&refresh_token=%s", kClient, work->refresh);
-                error = exchange(*work, true);
-                if (error == ESP_OK) error = fetch_usage(*work);
+        const bool pairing_requested = s_requested.exchange(false);
+        const bool meter_due = credentials->refresh[0] != '\0' && esp_timer_get_time() >= next_read;
+        if (pairing_requested || meter_due) {
+            const std::unique_ptr<Workspace> work(new (std::nothrow) Workspace{*credentials});
+            if (pairing_requested) {
+                const auto round = s_round.load();
+                const auto error = work ? authorize(*work, round) : ESP_ERR_NO_MEM;
+                if (s_round.load() == round)
+                    publish(error == ESP_OK ? CodexPairingPhase::Linked : CodexPairingPhase::Error, error);
             }
-            if (error == ESP_OK) publish(CodexPairingPhase::Linked);
-            if (error == ESP_ERR_NOT_ALLOWED) {
-                mbedtls_platform_zeroize(work->refresh, sizeof(work->refresh));
-                mbedtls_platform_zeroize(work->authorization, sizeof(work->authorization));
-                (void)LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
-                publish(CodexPairingPhase::Error, error);
+            if (credentials->refresh[0] != '\0') {
+                auto error = ESP_ERR_NO_MEM;
+                if (work) {
+                    error = credentials->authorization[0] == '\0' ? ESP_ERR_NOT_ALLOWED : fetch_usage(*work);
+                    if (error == ESP_ERR_NOT_ALLOWED) {
+                        std::snprintf(work->request, sizeof(work->request),
+                            "grant_type=refresh_token&client_id=%s&refresh_token=%s", kClient, credentials->refresh);
+                        error = exchange(*work, true);
+                        if (error == ESP_OK) error = fetch_usage(*work);
+                    }
+                }
+                if (error == ESP_OK) publish(CodexPairingPhase::Linked);
+                if (error == ESP_ERR_NOT_ALLOWED) {
+                    mbedtls_platform_zeroize(credentials->refresh, sizeof(credentials->refresh));
+                    mbedtls_platform_zeroize(credentials->authorization, sizeof(credentials->authorization));
+                    (void)LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
+                    publish(CodexPairingPhase::Error, error);
+                }
+                if (error != ESP_OK)
+                    ESP_LOGW(kTag, "Quota refresh failed (%s)", esp_err_to_name(error));
+                next_read = esp_timer_get_time() + kUsageIntervalUs;
             }
-            next_read = esp_timer_get_time() + kUsageIntervalUs;
         }
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+
+        if (credentials->refresh[0] == '\0') {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        } else {
+            const auto remaining_us = next_read - esp_timer_get_time();
+            if (remaining_us > 0) {
+                const auto ticks = pdMS_TO_TICKS((remaining_us + 999) / 1000);
+                ulTaskNotifyTake(pdTRUE, ticks > 0 ? ticks : 1);
+            }
+        }
     }
 }
 } // namespace
 
+// No parameters. Start the sole worker after reserving its persistent credentials.
+// Exception: An allocation failure leaves the starter available for retry.
 esp_err_t start_codex_meter()
 {
     std::lock_guard lock(s_lock);
     if (s_task != nullptr) return ESP_OK;
-    return xTaskCreate(worker, "CODY_codex_meter", 12288, nullptr, 2, &s_task) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    auto *credentials = new (std::nothrow) Credentials{};
+    if (!credentials) return ESP_ERR_NO_MEM;
+    TaskHandle_t task = nullptr;
+    if (xTaskCreate(worker, "CODY_codex_meter", 12288, credentials, 2, &task) != pdPASS) {
+        delete credentials;
+        return ESP_ERR_NO_MEM;
+    }
+    s_task = task;
+    return ESP_OK;
 }
 
 esp_err_t start_codex_pairing()
