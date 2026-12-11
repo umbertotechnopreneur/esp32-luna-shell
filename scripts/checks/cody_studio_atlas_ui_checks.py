@@ -68,7 +68,7 @@ def suite(base_class):
             self.assertEqual(self.device.read_snapshot(), snapshot)
             self.assertEqual(nvs_path.read_bytes(), nvs)
             self.assertEqual((baseline.image_path.read_bytes(), baseline.metadata_path.read_bytes()), retained)
-            automatic = [record for record in window.records if record is not current]
+            automatic = [path for path in window.records if path != current.metadata_path]
             self.assertEqual(len(automatic), 1)
             self.assertEqual(window.atlas_export_button.cget('state'), 'normal')
             self.assertIn('P04: captured', window.atlas_log.get('1.0', 'end'))

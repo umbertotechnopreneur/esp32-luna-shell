@@ -19,8 +19,9 @@ from cody_native_runtime import ROOT
 from cody_semantic_palette import studio_hex
 from cody_studio_catalog import inventory_label, entry_for, load_catalog, resolve_source, routes_for, scenario_contract_for
 from cody_studio_atlas import AtlasJob, BuildWatcher, latest_atlas_path, load_atlas, verify_contract_inputs
-from cody_studio_runner import StudioRunner, load_capture, verify_current_build
-from cody_studio_comparison import compare_captures, load_review, preserve_baseline, save_review
+from cody_studio_runner import CaptureRecord, StudioRunner, load_capture, load_capture_frame, verify_current_build
+from cody_studio_comparison import (compare_captures, compare_verified_captures, load_review,
+                                    preserve_baseline, save_review)
 from cody_studio_scenario import default_scenario, load_scenario, save_scenario, validate_scenario
 from cody_studio_timeline import (source_timeline_scenario, timeline_capture, timeline_plan,
                                   worker_timeline_scenario)
@@ -69,7 +70,8 @@ class StudioWindow:
         self.baseline = None
         self.baseline_error = None
         self.unavailable_baseline = None
-        self.records, self.sections, self.photos = [], {}, []
+        self.records, self.latest_records = {}, {}
+        self.sections, self.photos = {}, []
         self.thumbnail_controls = []
         self.thumbnail_records = []
         self.busy = self.closed = False
@@ -759,7 +761,7 @@ class StudioWindow:
             freshness += ' · catalog/scenarios changed or unavailable'
         self.atlas_status.set(f'Published atlas · {summary} · {freshness}')
         self.atlas_case_status.set('Choose a thumbnail to inspect it. Baseline and interactive scenario are preserved.')
-        self.refresh_evidence_filter()
+        self.refresh_evidence_filter(refresh_thumbnails=False)
         self.draw()
 
     # No parameters: start or stop watching the native build inputs, never atlas output files.
@@ -889,14 +891,12 @@ class StudioWindow:
 
     # args: Ignored Tk trace metadata.
     # Maintained source identities remain visible when their contracts are unsupported.
+    # Exceptions: Initial catalog and Tk errors propagate before rebuilding the tree.
     def catalog(self, *args):
         entries = load_catalog()
         selected = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         groups = {}
-        latest = {}
-        for record in reversed(self.records):
-            latest.setdefault(record.metadata['id'], record)
         availability_modes = {'Runtime full': 'runtime-full', 'Presenter isolated': 'presenter-isolated',
                               'Profile conditional': 'profile-conditional', 'Unsupported': 'unsupported',
                               'Not applicable': 'not-applicable'}
@@ -916,7 +916,7 @@ class StudioWindow:
             if mode in availability_modes and item['availability'] != availability_modes[mode]:
                 continue
             if mode in ('Changed', 'Needs review'):
-                record = latest.get(item['id'])
+                record = self.latest_records.get(item['id'])
                 if record is None:
                     continue
                 try:
@@ -948,15 +948,26 @@ class StudioWindow:
         else:
             self.baseline_warning_label.pack_forget()
 
-    # No parameters: refresh evidence filters after a capture, baseline or review changes.
+    # refresh_thumbnails: Recompare visible thumbnails when the baseline changes.
     # Exceptions: Unavailable catalog evidence is reported without losing the prior view.
-    def refresh_evidence_filter(self):
-        for control, record in zip(self.thumbnail_controls, self.thumbnail_records):
+    def refresh_evidence_filter(self, *, refresh_thumbnails=True):
+        if refresh_thumbnails and self.thumbnail_records:
+            baseline_frame = None
             try:
-                difference = compare_captures(self.baseline, record).status if self.baseline else 'not compared'
+                if self.baseline is not None:
+                    baseline_frame = load_capture_frame(self.baseline.metadata_path)
             except (OSError, ValueError, RuntimeError):
-                difference = 'not comparable'
-            control.configure(text=f"{inventory_label(record.metadata)} · {difference}")
+                pass
+            for control, record in zip(self.thumbnail_controls, self.thumbnail_records):
+                difference = 'not compared' if self.baseline is None else 'not comparable'
+                if baseline_frame is not None:
+                    try:
+                        comparison, _ = compare_verified_captures(baseline_frame,
+                                                                  load_capture_frame(record.metadata_path))
+                        difference = comparison.status
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+                control.configure(text=f"{inventory_label(record.metadata)} · {difference}")
         if self.filter.get() in ('Changed', 'Needs review'):
             try:
                 self.catalog()
@@ -1679,7 +1690,7 @@ class StudioWindow:
     def prepare_capture_photos(self, presentation):
         frame_photo = self.prepare_frame_photo(presentation)
         thumbnail_photo = None
-        if all(item.metadata_path != presentation.record.metadata_path for item in self.records):
+        if presentation.record.metadata_path not in self.records:
             thumbnail_photo = ImageTk.PhotoImage(presentation.image.resize((72, 72), Image.Resampling.NEAREST))
         return frame_photo, thumbnail_photo
 
@@ -1696,7 +1707,8 @@ class StudioWindow:
         if isinstance(route_evidence, dict):
             route_id = route_evidence.get('receipt', {}).get('route_id')
             if route_id:
-                self.route_records[route_id] = dict(record.metadata)
+                self.route_records[route_id] = {name: record.metadata[name]
+                                                for name in ('capture_id', 'scenario_revision')}
         self.frame_title.set(f"{inventory_label(entry)} — {entry['title']}")
         sample = record.metadata['frame_identity'].get('source_animation_sample_ms', 0)
         timing = f" · source animation {sample} ms" if sample else ''
@@ -1706,8 +1718,8 @@ class StudioWindow:
         if self.tree.exists(record.metadata['id']):
             self.tree.selection_set(record.metadata['id'])
         self.describe_entry(entry, presentation.routes)
-        self.add_capture_record(record, presentation.image, thumbnail_photo)
-        self.refresh_evidence_filter()
+        self.add_capture_record(record, presentation.image, thumbnail_photo, comparison=presentation.comparison)
+        self.refresh_evidence_filter(refresh_thumbnails=False)
         self.note.delete('1.0', 'end')
         self.note.insert('1.0', review['note'])
         self.review.set(review['status'])
@@ -1718,35 +1730,44 @@ class StudioWindow:
     # record: Hash-checked saved capture added to the atlas without selecting it or touching native state.
     # image: Optional verified native pixels already staged for a result adoption.
     # photo: Optional Tk thumbnail already allocated before selection changes.
+    # comparison: Optional comparison already computed for the same baseline and capture.
     # Exceptions: Image/Tk failures propagate; a duplicate immutable capture is ignored.
-    def add_capture_record(self, record, image=None, photo=None):
-        if all(item.metadata_path != record.metadata_path for item in self.records):
+    def add_capture_record(self, record, image=None, photo=None, *, comparison=None):
+        if record.metadata_path not in self.records:
             if photo is None:
                 if image is None:
                     with Image.open(record.image_path) as source:
                         image = source.copy()
                 photo = ImageTk.PhotoImage(image.resize((72, 72), Image.Resampling.NEAREST))
             difference = 'not compared'
-            if self.baseline is not None:
+            if comparison is not None:
+                difference = comparison.status
+            elif self.baseline is not None:
                 try:
                     difference = compare_captures(self.baseline, record).status
                 except (OSError, ValueError, RuntimeError):
                     difference = 'not comparable'
+            # The index owns labels and paths. Display, export and comparison
+            # reload the authoritative receipt when they need more evidence.
+            summary = CaptureRecord(record.image_path, record.metadata_path, {
+                name: record.metadata.get(name) for name in ('id', 'inventory_id', 'inventory_family_id')
+            })
             control = action(self.thumbnails, f"{inventory_label(record.metadata)} · acquired",
-                             lambda chosen=record: self.select_capture(chosen))
+                             lambda chosen=summary: self.select_capture(chosen))
             control.configure(image=photo, compound='top', font=('TkDefaultFont', 9))
             control.configure(text=f"{inventory_label(record.metadata)} · {difference}")
-            self.records.append(record)
+            self.records[summary.metadata_path] = summary
+            self.latest_records[summary.metadata['id']] = summary
             self.photos.append(photo)
             self.thumbnail_controls.append(control)
-            self.thumbnail_records.append(record)
+            self.thumbnail_records.append(summary)
             if len(self.thumbnail_controls) > 40:
                 self.thumbnail_controls.pop(0).destroy()
                 self.photos.pop(0)
                 self.thumbnail_records.pop(0)
             for position, thumbnail in enumerate(self.thumbnail_controls):
                 thumbnail.grid(row=position // 4, column=position % 4, sticky='nw', padx=(0, 7))
-        screens = len({item.metadata['id'] for item in self.records})
+        screens = len(self.latest_records)
         visible = f' · latest {len(self.thumbnail_controls)} shown' if len(self.records) > 40 else ''
         self.refresh_section('Atlas', f'Atlas · {screens} screens / {len(self.records)} captures{visible}')
 
@@ -1936,7 +1957,7 @@ class StudioWindow:
                 save_review(self.current, note, self.review.get())
                 review = load_review(self.current)
                 self.refresh_section('Review notes', f"Review notes · {review['count']} · {review['status']}")
-                self.refresh_evidence_filter()
+                self.refresh_evidence_filter(refresh_thumbnails=False)
                 self.draw()
                 self.status.set('Review saved for the selected capture.')
             except (OSError, ValueError) as error:
