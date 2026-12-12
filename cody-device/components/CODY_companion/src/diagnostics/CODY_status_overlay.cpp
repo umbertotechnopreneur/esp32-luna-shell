@@ -49,6 +49,9 @@ constexpr uint16_t kBatteryLabelLeft = 205;
 constexpr uint16_t kBatteryLabelTop = 42;
 constexpr uint16_t kWifiLeft = kShowPcStatus ? 221 : 264;
 constexpr uint16_t kWifiTop = 39;
+constexpr uint16_t kWifiWidth = 24;
+constexpr uint16_t kWifiHeight = 20;
+constexpr uint8_t kBatteryExtraWidth = kShowPcStatus ? 0 : 3;
 constexpr uint16_t kCodexLeft = 267;
 constexpr uint16_t kCodexTop = 38;
 constexpr uint16_t kLinkMarkLeft = kCodexLeft + 18;
@@ -68,13 +71,22 @@ struct IconGlyph {
     uint32_t rows[20];
 };
 
-constexpr IconGlyph kBatteryGlyph = {
-    28, 18, {
+constexpr auto kBatteryGlyph = [] {
+    IconGlyph glyph{28, 18, {
         0x07FFFFC, 0x0FFFFFE, 0x1800003, 0x1800003, 0x1800003, 0x1800003, 0xF800003, 0xF800003,
         0xF800003, 0xF800003, 0xF800003, 0xF800003, 0x1800003, 0x1800003, 0x1800003, 0x1800003,
         0x0FFFFFE, 0x07FFFFC,
-    },
-};
+    }};
+    constexpr uint8_t insert_at = 12;
+    constexpr uint32_t left_mask = (1UL << insert_at) - 1U;
+    constexpr uint32_t extra_mask = ((1UL << kBatteryExtraWidth) - 1U) << insert_at;
+    glyph.width += kBatteryExtraWidth;
+    for (auto &row : glyph.rows) {
+        const uint32_t extension = row & (1UL << insert_at) ? extra_mask : 0;
+        row = (row & left_mask) | extension | ((row & ~left_mask) << kBatteryExtraWidth);
+    }
+    return glyph;
+}();
 
 constexpr IconGlyph kChargeGlyph = {
     11, 14, {
@@ -115,6 +127,46 @@ constexpr IconGlyph kWifiGlyphs[] = {
     },
 };
 
+using WifiCoverage = std::array<std::array<uint8_t, kWifiWidth>, kWifiHeight>;
+
+constexpr WifiCoverage wifi_coverage(uint8_t bars, bool disconnected = false)
+{
+    WifiCoverage mask{};
+    constexpr unsigned samples_per_axis = 4;
+    constexpr unsigned sample_count = samples_per_axis * samples_per_axis;
+    for (uint16_t y = 0; y < kWifiHeight; ++y) {
+        for (uint16_t x = 0; x < kWifiWidth; ++x) {
+            unsigned covered = 0;
+            for (unsigned sy = 0; sy < samples_per_axis; ++sy) {
+                for (unsigned sx = 0; sx < samples_per_axis; ++sx) {
+                    const float dx = x + (sx + 0.5f) / samples_per_axis - 12.0f;
+                    const float dy = y + (sy + 0.5f) / samples_per_axis - 17.0f;
+                    const float distance_squared = dx * dx + dy * dy;
+                    const bool arc_sector = dy < 0 && dx * dx <= dy * dy;
+                    const bool outer = (bars == 0 || bars == 3) &&
+                        distance_squared >= 14.9f * 14.9f && distance_squared <= 16.9f * 16.9f;
+                    const bool middle = (bars == 0 || bars >= 2) &&
+                        distance_squared >= 9.5f * 9.5f && distance_squared <= 11.4f * 11.4f;
+                    const bool inner = bars != 0 &&
+                        distance_squared >= 4.7f * 4.7f && distance_squared <= 6.6f * 6.6f;
+                    const float dash_x = dx - std::clamp(dx, -1.8f, 1.8f);
+                    const bool mark = bars == 0 ? dash_x * dash_x + dy * dy <= 1.1f * 1.1f :
+                        distance_squared <= 2.5f * 2.5f;
+                    const float slash = dx + dy + 8.0f;
+                    // Count the union so overlapping parts get the same coverage as the arcs.
+                    covered += (arc_sector && (outer || middle || inner)) || mark ||
+                        (disconnected && slash * slash <= 1.7f);
+                }
+            }
+            mask[y][x] = static_cast<uint8_t>((covered * 255U + sample_count / 2U) / sample_count);
+        }
+    }
+    return mask;
+}
+
+constexpr WifiCoverage kWifiCoverage[]{wifi_coverage(0), wifi_coverage(1), wifi_coverage(2), wifi_coverage(3),
+    wifi_coverage(3, true)};
+
 // A cloud encloses the terminal prompt. Its open lower corner leaves clear space for the link mark.
 constexpr IconGlyph kCodexGlyph = {
     26, 19, {
@@ -142,6 +194,9 @@ static_assert(kBatteryLeft >= kStatusOverlayBounds.left &&
     kLinkMarkLeft + kConnectedMark.width == kStatusOverlayBounds.right);
 static_assert(!kShowPcStatus || kWifiLeft - (kBatteryLeft + kBatteryGlyph.width) ==
               kCodexLeft - (kWifiLeft + kWifiGlyphs[3].width));
+static_assert(kShowPcStatus || (kBatteryLeft + kBatteryGlyph.width < kBatteryLabelLeft &&
+    kBatteryLabelLeft + (4 * kCharacterAdvance - 1) * 2 <= kWifiLeft &&
+    kWifiLeft + kWifiWidth <= kStatusOverlayBounds.right && kWifiTop + kWifiHeight <= kStatusOverlayBounds.bottom));
 static_assert((233 - kBatteryLeft) * (233 - kBatteryLeft) +
               (233 - kCodexTop) * (233 - kCodexTop) < 212 * 212,
               "Leave a gap inside both perimeter arcs at the outermost icon corner");
@@ -301,7 +356,7 @@ void draw_battery(const StatusOverlay &overlay, CODY2D::Surface strip,
         strip, first_row, first_column, stored_color
     );
     if (overlay.battery_present && overlay.battery_percent_valid) {
-        constexpr int interior_width = 17;
+        constexpr int interior_width = 17 + kBatteryExtraWidth;
         const int fill_width =
             (overlay.battery_percent * interior_width + 99) / 100;
         for (int y = 4; y <= 13; ++y) {
@@ -313,7 +368,7 @@ void draw_battery(const StatusOverlay &overlay, CODY2D::Surface strip,
     }
     if (overlay.battery_charging) {
         draw_icon_glyph(
-            kChargeGlyph, kBatteryLeft + 7, kBatteryTop + 2,
+            kChargeGlyph, kBatteryLeft + 7 + kBatteryExtraWidth / 2, kBatteryTop + 2,
             strip, first_row, first_column, charge_color
         );
     }
@@ -329,6 +384,25 @@ void draw_wifi(uint8_t bars, bool disconnected, CODY2D::Surface strip, uint16_t 
                uint16_t first_column, uint16_t stored_color)
 {
     const uint8_t visible_bars = disconnected ? 3 : std::min<uint8_t>(bars, 3);
+    if constexpr (!kShowPcStatus) {
+        const auto &coverage = kWifiCoverage[disconnected ? 4 : visible_bars];
+        const int left = std::max<int>(kWifiLeft, first_column);
+        const int right = std::min<int>(kWifiLeft + kWifiWidth, first_column + strip.width);
+        const int top = std::max<int>(kWifiTop, first_row);
+        const int bottom = std::min<int>(kWifiTop + kWifiHeight, first_row + strip.height);
+        const auto color = CODY2D::rgb565_stored_to_native(stored_color, strip.byte_order);
+        for (int y = top; y < bottom; ++y) {
+            auto *row = strip.pixels + (y - first_row) * strip.stride;
+            for (int x = left; x < right; ++x) {
+                const auto alpha = coverage[y - kWifiTop][x - kWifiLeft];
+                if (alpha == 0) continue;
+                auto &pixel = row[x - first_column];
+                const auto background = CODY2D::rgb565_stored_to_native(pixel, strip.byte_order);
+                pixel = CODY2D::rgb565_native_to_stored(CODY2D::blend_rgb565(color, background, alpha), strip.byte_order);
+            }
+        }
+        return;
+    }
     draw_icon_glyph(
         kWifiGlyphs[visible_bars], kWifiLeft, kWifiTop,
         strip, first_row, first_column, stored_color
