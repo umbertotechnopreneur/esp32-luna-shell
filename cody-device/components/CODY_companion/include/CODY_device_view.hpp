@@ -17,7 +17,8 @@
 namespace CODY {
 
 enum class DeviceMessageLayout : uint8_t {
-    Compact, Dashboard, Voice, VoiceCountdown, VoiceDelivered, VoiceFailure, CodexPairingQr, CodexPairingStatus
+    Compact, Dashboard, Voice, VoiceCountdown, VoiceDelivered, VoiceFailure, CodexPairingQr, CodexPairingStatus,
+    CodexPairingIntro, CodexPairingCode, CodexChoice, MeterStatus
 };
 
 // The display owner retains prepared text and controls until its frame retires.
@@ -25,7 +26,7 @@ struct PlainView {
     std::array<std::array<char, 32>, 6> text{};
     StyledTitle title{};
     std::array<CODY2D::TextLine, 3> captions{};
-    std::array<CODY2D::CapsuleControl, 2> actions{};
+    std::array<CODY2D::CapsuleControl, 3> actions{};
     uint32_t revision = 0;
     DeviceMessageLayout layout = DeviceMessageLayout::Compact;
     bool valid = false;

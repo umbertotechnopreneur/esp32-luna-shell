@@ -649,13 +649,10 @@ def main() -> int:
         "DeviceSnapshotService::refresh",
     )
     commit_at = refresh.index("const esp_err_t commit_error = commit_snapshot_stage(")
-    committed_at = refresh.index("summary_available = commit_error == ESP_OK", commit_at)
-    apply_at = refresh.index(
-        "rtc::apply_committed_observation(rtc_latch_observation)",
-        committed_at,
-    )
-    require(
-        commit_at < committed_at < apply_at,
+    require_contains(
+        " ".join(refresh[commit_at:].split()),
+        "committed = commit_error == ESP_OK; if (committed) { "
+        "rtc::apply_committed_observation(rtc_latch_observation);",
         "periodic RTC latch observation must apply only after snapshot commit",
     )
 
@@ -946,9 +943,13 @@ def main() -> int:
     )
     require_contains(
         wifi,
-        "LUNASHELL_time_notify_wifi_online();",
+        "LUNASHELL_time_notify_wifi_online(association_count);",
         "DHCP-to-SNTP wiring",
     )
+    require_contains(wifi, "const auto association_count = s_status.association_count;",
+                     "DHCP association identity")
+    require_contains(time_notify, "s_wifi_time_association_count = association_count;",
+                     "time sync must be scoped to the active Wi-Fi association")
     require_contains(
         gnss_owner,
         "LUNASHELL_time_sync_from_gps(year, month, day, hour, minute, second);",

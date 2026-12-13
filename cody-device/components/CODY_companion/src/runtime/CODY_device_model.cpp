@@ -8,6 +8,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 
 namespace CODY {
 namespace {
@@ -310,6 +311,21 @@ uint16_t device_allowance_ring(const DeviceDashboardData &data)
     return weekly.remaining_basis_points;
 }
 
+uint16_t device_weekly_reset_ring(const DeviceDashboardData &data)
+{
+    const auto &weekly = data.weekly;
+    const auto &clock = data.clock;
+    if (weekly.health != LUNASHELL::DeviceHealth::Ready || !weekly.data_valid ||
+        weekly.data_stale || weekly.last_error != ESP_OK || clock.health != LUNASHELL::DeviceHealth::Ready ||
+        !clock.data_valid || clock.data_stale || clock.last_error != ESP_OK ||
+        clock.utc_epoch_seconds <= 0 || weekly.reset_unix_seconds <= clock.utc_epoch_seconds) return 0;
+
+    // Standalone only imports the weekly (604800-second) limit window.
+    constexpr int64_t week_seconds = 7 * 24 * 60 * 60;
+    const auto seconds_left = std::min(weekly.reset_unix_seconds - clock.utc_epoch_seconds, week_seconds);
+    return static_cast<uint16_t>((seconds_left * 10000 + week_seconds - 1) / week_seconds);
+}
+
 // data: Persistent canonical projections for the dashboard and current turn.
 void update_device_statistics(DeviceDashboardData &data)
 {
@@ -482,13 +498,14 @@ DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiMode
     }
     // Power owns the gesture when shake-to-standby is selected, preventing a
     // single physical shake from also navigating Home.
-    update.shaken = observe_companion_shake(ui.shake, sample, now_us,
+    const int64_t observed_at_us = std::max(now_us, esp_timer_get_time());
+    update.shaken = observe_companion_shake(ui.shake, sample, observed_at_us,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        true);
+        true, true);
 #else
         !LUNASHELL_power_manager_shake_wake_enabled());
 #endif
-    if (update.shaken) ui.navigation.interact(now_us);
+    if (update.shaken) ui.navigation.interact(observed_at_us);
 #endif
     ui.navigation.update(now_us, kNavigationTimeoutUs);
     return update;

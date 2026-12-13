@@ -40,6 +40,7 @@ TaskHandle_t s_task = nullptr;
 CodexPairingView s_view{};
 std::atomic<uint32_t> s_round{0};
 std::atomic<bool> s_requested{false};
+std::atomic<bool> s_refresh_requested{false};
 
 // node: A parsed response. Values may contain temporary authorization credentials.
 void wipe_json_values(cJSON *node)
@@ -89,13 +90,22 @@ struct Workspace {
 // phase: Latest public pairing state.
 // error: Original protocol or local error; no HTTP body is rendered or logged.
 // code: Only the short user code displayed by the pairing screen.
+// Exception: None. Keep the independent meter state across pairing attempts.
 void publish(CodexPairingPhase phase, esp_err_t error = ESP_OK, const char *code = "")
 {
     std::lock_guard lock(s_lock);
-    s_view = {};
     s_view.phase = phase;
     s_view.error = error;
+    std::memset(s_view.code, 0, sizeof(s_view.code));
     std::snprintf(s_view.code, sizeof(s_view.code), "%s", code);
+}
+
+// phase: Usage read state owned by the single network worker.
+// Exception: None. UI readers get the phase without any credentials.
+void set_meter_phase(CodexMeterPhase phase)
+{
+    std::lock_guard lock(s_lock);
+    s_view.meter = phase;
 }
 
 // event: Bounded response chunk owned by esp_http_client for this callback.
@@ -242,13 +252,17 @@ esp_err_t exchange(Workspace &work, bool rotating, uint32_t round = 0)
 
 // work: Private worker buffers for the pending phone login.
 // round: Current generation; cancellation invalidates the pending exchange.
+// Exception: Preserve the transport cause and report HTTP failures without logging any response data.
 esp_err_t authorize(Workspace &work, uint32_t round)
 {
     std::snprintf(work.request, sizeof(work.request), "{\"client_id\":\"%s\"}", kClient);
     int status = 0;
     auto error = request(work, kRequestUrl, "application/json", status);
-    if (error != ESP_OK) return error;
-    if (status != 200) return ESP_ERR_NOT_ALLOWED;
+    if (error != ESP_OK || status != 200) {
+        ESP_LOGW(kTag, "Device code request failed: HTTP %d (%s)", status, esp_err_to_name(error));
+        if (error != ESP_OK) return error;
+        return status == 401 || status == 403 ? ESP_ERR_NOT_ALLOWED : ESP_ERR_INVALID_RESPONSE;
+    }
 
     uint32_t interval = 5;
     {
@@ -269,6 +283,7 @@ esp_err_t authorize(Workspace &work, uint32_t round)
     }
     if (s_round.load() != round) return ESP_ERR_INVALID_STATE;
     publish(CodexPairingPhase::AwaitingPhone, ESP_OK, work.code);
+    ESP_LOGI(kTag, "Device code accepted; waiting for phone approval");
     const auto deadline = esp_timer_get_time() + kPairingDurationUs;
     while (esp_timer_get_time() < deadline && s_round.load() == round) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval * 1000U));
@@ -358,19 +373,31 @@ void worker(void *context)
     const std::unique_ptr<Credentials> credentials(static_cast<Credentials *>(context));
     const auto load_error = read_codex_refresh(credentials->refresh);
     if (load_error != ESP_OK && load_error != ESP_ERR_NVS_NOT_FOUND) publish(CodexPairingPhase::Error, load_error);
+    set_meter_phase(load_error == ESP_OK ? CodexMeterPhase::Loading : CodexMeterPhase::Unlinked);
     int64_t next_read = 0;
     for (;;) {
         const bool pairing_requested = s_requested.exchange(false);
-        const bool meter_due = credentials->refresh[0] != '\0' && esp_timer_get_time() >= next_read;
+        const bool refresh_requested = s_refresh_requested.exchange(false);
+        const bool meter_due = credentials->refresh[0] != '\0' &&
+            (refresh_requested || esp_timer_get_time() >= next_read);
         if (pairing_requested || meter_due) {
             const std::unique_ptr<Workspace> work(new (std::nothrow) Workspace{*credentials});
             if (pairing_requested) {
                 const auto round = s_round.load();
                 const auto error = work ? authorize(*work, round) : ESP_ERR_NO_MEM;
-                if (s_round.load() == round)
+                if (s_round.load() == round) {
+                    if (error == ESP_OK) {
+                        // Never present the former account's allowance while loading the new one.
+                        set_meter_phase(CodexMeterPhase::Loading);
+                        const auto cleared = LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
+                        if (cleared != ESP_OK) ESP_LOGW(kTag, "Meter reset failed (%s)", esp_err_to_name(cleared));
+                    } else ESP_LOGW(kTag, "Phone login failed (%s)", esp_err_to_name(error));
                     publish(error == ESP_OK ? CodexPairingPhase::Linked : CodexPairingPhase::Error, error);
+                }
             }
             if (credentials->refresh[0] != '\0') {
+                if (read_codex_pairing().meter != CodexMeterPhase::Loading)
+                    set_meter_phase(CodexMeterPhase::Refreshing);
                 auto error = ESP_ERR_NO_MEM;
                 if (work) {
                     error = credentials->authorization[0] == '\0' ? ESP_ERR_NOT_ALLOWED : fetch_usage(*work);
@@ -381,12 +408,22 @@ void worker(void *context)
                         if (error == ESP_OK) error = fetch_usage(*work);
                     }
                 }
-                if (error == ESP_OK) publish(CodexPairingPhase::Linked);
                 if (error == ESP_ERR_NOT_ALLOWED) {
                     mbedtls_platform_zeroize(credentials->refresh, sizeof(credentials->refresh));
                     mbedtls_platform_zeroize(credentials->authorization, sizeof(credentials->authorization));
                     (void)LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
-                    publish(CodexPairingPhase::Error, error);
+                }
+                // A usage poll cannot cancel a newer request or hide a failed replacement.
+                {
+                    std::lock_guard lock(s_lock);
+                    s_view.meter = error == ESP_OK ? CodexMeterPhase::Ready :
+                        error == ESP_ERR_NOT_ALLOWED ? CodexMeterPhase::Unlinked : CodexMeterPhase::Failed;
+                    if (!s_view.pairing_pending() && error == ESP_ERR_NOT_ALLOWED) {
+                        s_view.phase = CodexPairingPhase::Error;
+                        s_view.error = error;
+                    } else if (error == ESP_OK && s_view.phase == CodexPairingPhase::Idle) {
+                        s_view.phase = CodexPairingPhase::Linked;
+                    }
                 }
                 if (error != ESP_OK)
                     ESP_LOGW(kTag, "Quota refresh failed (%s)", esp_err_to_name(error));
@@ -421,19 +458,36 @@ esp_err_t start_codex_meter()
         return ESP_ERR_NO_MEM;
     }
     s_task = task;
+    s_view.meter = CodexMeterPhase::Restoring;
     return ESP_OK;
 }
 
-esp_err_t start_codex_pairing()
+// replace_existing: Requires a user decision before replacing a stored login.
+// Exception: Propagates worker startup errors and refuses a second pending login.
+esp_err_t start_codex_pairing(bool replace_existing)
 {
     const auto error = start_codex_meter();
     if (error != ESP_OK) return error;
-    const auto phase = read_codex_pairing().phase;
-    if (s_requested.load() || phase == CodexPairingPhase::AwaitingPhone ||
-        phase == CodexPairingPhase::Requesting) return ESP_ERR_INVALID_STATE;
-    publish(CodexPairingPhase::Requesting);
+    std::lock_guard lock(s_lock);
+    if (s_requested.load() || s_view.pairing_pending() || s_view.meter == CodexMeterPhase::Restoring ||
+        (s_view.has_login() && !replace_existing)) return ESP_ERR_INVALID_STATE;
+    s_view.phase = CodexPairingPhase::Requesting;
+    s_view.error = ESP_OK;
     s_round.fetch_add(1);
     s_requested.store(true);
+    xTaskNotifyGive(s_task);
+    return ESP_OK;
+}
+
+// No parameters. Wake the existing quota reader without starting a login or touching the network on the UI task.
+// Exception: Rejects missing credentials and coalesces requests while a read is active.
+esp_err_t refresh_codex_meter()
+{
+    std::lock_guard lock(s_lock);
+    if (!s_task || !s_view.has_login() || s_view.pairing_pending()) return ESP_ERR_INVALID_STATE;
+    if (s_view.meter == CodexMeterPhase::Loading || s_view.meter == CodexMeterPhase::Refreshing) return ESP_OK;
+    s_view.meter = CodexMeterPhase::Refreshing;
+    s_refresh_requested.store(true);
     xTaskNotifyGive(s_task);
     return ESP_OK;
 }

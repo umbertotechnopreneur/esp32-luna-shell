@@ -180,14 +180,14 @@ Status status()
         conversation_speech_playing(s_mixer_generation)};
 }
 
-// pcm: Borrowed mono PCM16LE. Only the mixer-queue copy can be amplified.
+// pcm: Borrowed mono PCM16LE. Only the mixer-queue copy is scaled.
 // frames: Number of source frames. The caller never blocks on playback.
 // gain_per_mille: Source gain applied before the mixer and the echo reference.
 // Exception: Reports invalid input, task allocation, backpressure or the preserved codec error.
 esp_err_t enqueue(const uint8_t *pcm, size_t frames, uint16_t gain_per_mille)
 {
     if (!pcm || !frames || frames > kBlockFrames ||
-        gain_per_mille < kUnityGain || gain_per_mille > kMaxPlaybackGain) return ESP_ERR_INVALID_ARG;
+        !gain_per_mille || gain_per_mille > kMaxPlaybackGain) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> guard(s_lock);
     if (s_error != ESP_OK) return s_error;
     if (!conversation_speech_reserved.load(std::memory_order_acquire)) return ESP_ERR_INVALID_STATE;

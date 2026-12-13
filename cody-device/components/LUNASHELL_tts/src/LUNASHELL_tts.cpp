@@ -433,7 +433,7 @@ void execute_request()
         finish_request(s_cancelled ? SpeechState::Cancelled : SpeechState::Suppressed, error);
         return;
     }
-    error = LUNASHELL_audio_begin_speech(s_status.sample_rate_hz, s_status.request_id);
+    error = LUNASHELL_audio_begin_speech(s_status.sample_rate_hz, s_status.request_id, s_request.volume_percent);
     if (error != ESP_OK) {
         finish_request(SpeechState::Failed, error);
         return;
@@ -491,7 +491,8 @@ esp_err_t admit_speech(const SpeechRequest &request, uint32_t &request_id, Reque
     request_id = 0;
     esp_err_t error = ESP_OK;
     if (!valid_text(request.text, request.text_bytes) || request.words_per_minute < 80 ||
-        request.words_per_minute > 450 || request.pitch > 100 || request.pitch_range > 100) {
+        request.words_per_minute > 450 || request.pitch > 100 || request.pitch_range > 100 ||
+        !request.volume_percent || request.volume_percent > 100) {
         error = ESP_ERR_INVALID_ARG;
     } else if (voice_path(request.language) == nullptr) {
         error = ESP_ERR_NOT_SUPPORTED;

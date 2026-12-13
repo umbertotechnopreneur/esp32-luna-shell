@@ -3,6 +3,12 @@
 
 #if defined(ESP_PLATFORM) || (defined(CODY_HOST_SIMULATOR) && CONFIG_LUNA_SHELL_CODY_STANDALONE)
 #include "CODY_recorded_voice_client.hpp"
+#include "CODY_audio_mix.hpp"
+#include "CODY_listen_filters.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_audio_test.hpp"
+#include "CODY_pet_audio.hpp"
+#endif
 #include "CODY_live_barge_in.hpp"
 #include "CODY_standalone_profile.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
@@ -64,6 +70,41 @@ int64_t s_live_speech_us = 0;
 esp_err_t s_live_input_error = ESP_OK;
 LiveBargeIn s_barge;
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// This buffer has no path to the network client, draft, or wake-word overlap.
+constexpr unsigned kTestSeconds = 10;
+constexpr size_t kTestFrames = kSampleRate * kTestSeconds;
+AudioTestState s_test;
+int16_t *s_test_audio = nullptr;
+size_t s_test_frames = 0;
+int64_t s_test_deadline = 0;
+bool s_test_stop = false;
+bool s_test_erase = false;
+
+// No parameters. Called under s_lock only when the playback reader has retired.
+// Exception: None. The buffer is never persisted.
+void erase_test_audio()
+{
+    if (s_test_audio) {
+        mbedtls_platform_zeroize(s_test_audio, s_test_frames * sizeof(*s_test_audio));
+        std::free(s_test_audio);
+    }
+    s_test_audio = nullptr;
+    s_test_frames = 0;
+    s_test = {};
+}
+
+// error: Original source failure, or ESP_OK on manual/automatic stop. Caller holds s_lock.
+// Exception: None. Reject an empty or interrupted input instead of offering stale audio.
+void finish_test_capture(esp_err_t error)
+{
+    s_test.phase = AudioTestPhase::Idle;
+    s_test.ready = error == ESP_OK && s_test_frames > 0;
+    s_test.error = !s_test_frames && error == ESP_OK ? ESP_ERR_TIMEOUT : error;
+    if (s_test.ready && !s_test.tenths) s_test.tenths = 1;
+}
+#endif
+
 void cut_live_reply()
 {
     // Caller holds s_lock, so no further block from this socket can enter the mixer.
@@ -123,10 +164,29 @@ void push_ring(int16_t *ring, size_t capacity, size_t head, size_t used,
     if (count > first) std::memcpy(ring, samples + first, (count - first) * sizeof(*samples));
 }
 
+// frames: Borrowed 16 kHz mono AFE block.
+// count: Number of samples in the block.
+// speech: Voice activity flag.
+// Exception: None. Test capture copies only its remaining capacity and skips all other consumers.
 void accept_samples(const int16_t *frames, size_t count, bool speech)
 {
     std::lock_guard<std::mutex> lock(s_lock);
     if (!count) return;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_test.phase != AudioTestPhase::Idle) {
+        if (s_test.phase == AudioTestPhase::Recording) {
+            const bool expired = esp_timer_get_time() >= s_test_deadline;
+            if (!expired) {
+                const auto take = std::min(count, kTestFrames - s_test_frames);
+                std::memcpy(s_test_audio + s_test_frames, frames, take * sizeof(*frames));
+                s_test_frames += take;
+                s_test.tenths = static_cast<uint8_t>(s_test_frames * 10U / kSampleRate);
+            }
+            if (expired || s_test_frames == kTestFrames) finish_test_capture(ESP_OK);
+        }
+        return;
+    }
+#endif
     if (s_wake_armed && s_view.phase == Phase::Idle) {
         const auto take = std::min(count, kWakeOverlap);
         const auto drop = s_wake_frames + take > kWakeOverlap ? s_wake_frames + take - kWakeOverlap : 0;
@@ -157,6 +217,9 @@ void accept_samples(const int16_t *frames, size_t count, bool speech)
 void audio_unavailable()
 {
     std::lock_guard<std::mutex> lock(s_lock);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_test.phase == AudioTestPhase::Recording) finish_test_capture(ESP_ERR_NOT_SUPPORTED);
+#endif
     s_wake_head = s_wake_frames = 0;
     mbedtls_platform_zeroize(s_wake_overlap, sizeof(s_wake_overlap));
     if (s_view.phase == Phase::LiveConnecting || s_view.phase == Phase::Live)
@@ -173,18 +236,31 @@ struct Operation {
     bool muted = false;
     bool preview = false;
     bool played = false;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    bool local_test = false;
+#endif
     uint16_t playback_gain = output::kUnityGain;
 };
 
+// context: Active playback operation.
+// Exception: None. Local tests use a separate stop flag.
 bool cancelled(void *context)
 {
     const auto &op = *static_cast<const Operation *>(context);
     std::lock_guard<std::mutex> lock(s_lock);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (op.local_test) return s_test_stop;
+#endif
     return !current(op.generation) || (op.preview && s_preview_stop);
 }
 
+// op: Active operation.
+// Exception: None. A test cannot change conversation state.
 void publish_playback(const Operation &op)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (op.local_test) return;
+#endif
     if (!output::status().playing) return;
     std::lock_guard<std::mutex> lock(s_lock);
     if (!current(op.generation)) return;
@@ -275,6 +351,9 @@ bool wifi_ready()
         status.wifi.connection_state_valid && status.wifi.connected && status.wifi.ip_acquired;
 }
 
+// op: Current recording owner and cancellation generation.
+// name: User-selected name for the optional local greeting.
+// Exception: Muted or unavailable speech leaves recording usable.
 esp_err_t introduce(Operation &op, const char *name)
 {
 #if CONFIG_LUNASHELL_BUILD_ENABLE_TTS
@@ -287,7 +366,11 @@ esp_err_t introduce(Operation &op, const char *name)
     request.text = cue;
     request.text_bytes = static_cast<size_t>(length);
     uint32_t id = 0;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (request_local_voice(request, id) != ESP_OK) return ESP_OK;
+#else
     if (LUNASHELL::request_speech(request, id) != ESP_OK) return ESP_OK;
+#endif
     auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
     const auto deadline = esp_timer_get_time() + 7500000;
     while (!cancelled(&op) && esp_timer_get_time() < deadline) {
@@ -319,7 +402,9 @@ esp_err_t introduce(Operation &op, const char *name)
 
 // audio: Immutable mono draft held by the current worker.
 // frames: Length of the admitted draft in samples.
-uint16_t draft_playback_gain(const int16_t *audio, size_t frames)
+// maximum: User-selected normalization ceiling, in thousandths.
+// Exception: None. Near-silence and loud drafts stay at unity.
+uint16_t draft_playback_gain(const int16_t *audio, size_t frames, uint16_t maximum)
 {
     constexpr int32_t kTargetPeak = 16384; // -6 dBFS leaves mixer headroom.
     constexpr int32_t kQuietFloor = 96;    // Avoid amplifying near-silent input.
@@ -330,7 +415,7 @@ uint16_t draft_playback_gain(const int16_t *audio, size_t frames)
     }
     if (peak < kQuietFloor || peak >= kTargetPeak) return output::kUnityGain;
     return static_cast<uint16_t>(std::min<int32_t>(
-        output::kMaxPlaybackGain, kTargetPeak * output::kUnityGain / peak));
+        maximum, kTargetPeak * output::kUnityGain / peak));
 }
 
 // op: Current preview operation and cancellation owner.
@@ -340,8 +425,28 @@ uint16_t draft_playback_gain(const int16_t *audio, size_t frames)
 esp_err_t replay_draft(Operation &op, const int16_t *audio, size_t frames)
 {
     op.preview = true;
-    op.playback_gain = draft_playback_gain(audio, frames);
-    const auto error = play(&op, audio, frames);
+    LUNASHELL::CodyAudioMixSnapshot mix{};
+    auto error = read_audio_mix(PreferenceId::ListenLevel, mix);
+    if (error != ESP_OK) return error;
+    const auto filters_error = mix.errors[audio_mix_index(PreferenceId::ListenBoost) / mix.kBankSize];
+    if (filters_error != ESP_OK) return filters_error;
+    const auto level = mix.values[audio_mix_index(PreferenceId::ListenLevel)];
+    if (!level) return kRecordedVoicePlaybackMuted;
+    const auto boost = mix.values[audio_mix_index(PreferenceId::ListenBoost)];
+    const auto maximum = static_cast<uint16_t>(output::kUnityGain << boost);
+    const auto automatic = boost ? draft_playback_gain(audio, frames, maximum) : output::kUnityGain;
+    op.playback_gain = static_cast<uint16_t>(automatic * level / 100U);
+    ListenFilters filters(mix.values[audio_mix_index(PreferenceId::ListenLowCut)],
+        mix.values[audio_mix_index(PreferenceId::ListenPresence)], mix.values[audio_mix_index(PreferenceId::ListenHighCut)]);
+    int16_t copy[160];
+    while (frames && error == ESP_OK && !op.muted) {
+        const auto count = std::min<size_t>(frames, 160);
+        for (size_t i = 0; i < count; ++i) copy[i] = filters.apply(audio[i]);
+        error = play(&op, copy, count);
+        frames -= count;
+        audio += count;
+    }
+    mbedtls_platform_zeroize(copy, sizeof(copy));
     if (op.muted) return kRecordedVoicePlaybackMuted;
     return retire_playback(op, error);
 }
@@ -408,6 +513,8 @@ esp_err_t queue_live(void *context, const uint8_t *pcm, size_t bytes, bool voice
     return ESP_OK;
 }
 
+// context: Current Live operation and its bounded output queue.
+// Exception: Preserves cancellation, capture, transport and playback errors.
 esp_err_t service_live(void *context)
 {
     auto &live = *static_cast<LiveAudio *>(context);
@@ -422,7 +529,7 @@ esp_err_t service_live(void *context)
         speech_us = s_live_speech_us;
     }
     if (live.count && !op.reserved) {
-        if (speaker_muted()) op.muted = true;
+        if (op.muted || speaker_muted()) op.muted = true;
         else {
             const auto error = output::reset();
             if (error == ESP_ERR_NOT_FINISHED) return ESP_OK;
@@ -444,7 +551,7 @@ esp_err_t service_live(void *context)
         if (!status.active) live.draining = false;
         if (live.count && status.writable && !live.draining) {
             const auto bytes = std::min({live.count, live.capacity - live.head, output::kBlockFrames * sizeof(int16_t)});
-            const auto error = output::enqueue(live.pcm + live.head, bytes / sizeof(int16_t));
+            const auto error = output::enqueue(live.pcm + live.head, bytes / sizeof(int16_t), op.playback_gain);
             if (error == ESP_OK) {
                 live.head = (live.head + bytes) % live.capacity;
                 live.count -= bytes;
@@ -547,6 +654,8 @@ void make_live_draft_contiguous()
     s_live_head = 0;
 }
 
+// Unused task argument. The worker captures source levels once per admitted job.
+// Exception: Retains the operation failure and any recoverable draft in the view.
 void worker(void *)
 {
     Operation op{};
@@ -568,6 +677,13 @@ void worker(void *)
     const RecordedVoiceClient::Callbacks callbacks{&op, cancelled, play};
     StandaloneProfile profile{};
     (void)read_standalone_profile(profile);
+    if (job == Job::Live || job == Job::ReplyAudio || job == Job::ReplyText) {
+        const auto id = job == Job::Live ? PreferenceId::LiveLevel : PreferenceId::ReplyLevel;
+        LUNASHELL::CodyAudioMixSnapshot mix{};
+        const auto settings_error = read_audio_mix(id, mix);
+        op.playback_gain = settings_error == ESP_OK ? mix.values[audio_mix_index(id)] * 10U : 0;
+        op.muted = op.playback_gain == 0;
+    }
     if (job == Job::Live) {
         error = run_live(op, profile.name);
     } else if (job == Job::Intro) {
@@ -635,9 +751,13 @@ void worker(void *)
 #endif
 }
 
-// Caller holds the state mutex. No automatic retry can duplicate a user submission.
+// job: User operation to admit under the state mutex.
+// Exception: Reject busy or failed admission. No automatic retry can duplicate a submission.
 esp_err_t queue_job(Job job)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_test.phase != AudioTestPhase::Idle) return ESP_ERR_NOT_FINISHED;
+#endif
     if (s_worker_running) return ESP_ERR_NOT_FINISHED;
     const auto previous = s_view.phase;
     s_job = job;
@@ -702,6 +822,105 @@ static void bind_recording_source()
     s_source_bound = true;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// Unused task parameter. The state lock pins the test clip until this worker exits.
+// Exception: Reports mixer and policy failures through the isolated test snapshot.
+static void play_audio_test(void *)
+{
+    Operation op{};
+    op.local_test = true;
+    bool chime;
+    const int16_t *audio;
+    size_t frames;
+    {
+        std::lock_guard<std::mutex> lock(s_lock);
+        chime = s_test.phase == AudioTestPhase::Chime;
+        audio = s_test_audio;
+        frames = s_test_frames;
+    }
+    esp_err_t error;
+    if (chime) {
+        PetAudioClip clip{};
+        error = pet_audio_clip(PetCue::BootDing, clip);
+        if (error == ESP_OK) error = play(&op, clip.samples, clip.sample_count);
+        error = retire_playback(op, error);
+    } else {
+        error = replay_draft(op, audio, frames);
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_lock);
+        s_test.phase = AudioTestPhase::Idle;
+        s_test.error = s_test_stop ? ESP_OK : op.muted ? kRecordedVoicePlaybackMuted : error;
+        if (s_test_erase) erase_test_audio();
+        s_test_erase = s_test_stop = false;
+    }
+#ifdef ESP_PLATFORM
+    vTaskDelete(nullptr);
+#endif
+}
+
+// No parameters. Exception: None. Stop even when the last source block never arrived.
+AudioTestState read_audio_test()
+{
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (s_test.phase == AudioTestPhase::Recording && esp_timer_get_time() >= s_test_deadline)
+        finish_test_capture(ESP_OK);
+    return s_test;
+}
+
+// phase: Requested local audio operation.
+// Exception: Reports admission errors to the view.
+void start_audio_test(AudioTestPhase phase)
+{
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (s_test.phase != AudioTestPhase::Idle || phase == AudioTestPhase::Idle) return;
+    if (s_worker_running || (s_view.phase != Phase::Idle && s_view.phase != Phase::Draft &&
+        s_view.phase != Phase::Transcript && s_view.phase != Phase::Answer && s_view.phase != Phase::Error)) {
+        s_test.error = ESP_ERR_NOT_FINISHED;
+        return;
+    }
+    if (phase == AudioTestPhase::Recording) {
+        bind_recording_source();
+        if (!LUNASHELL::recorded_voice::source_available()) {
+            s_test.error = ESP_ERR_NOT_SUPPORTED;
+            return;
+        }
+        if (!s_test_audio) s_test_audio = static_cast<int16_t *>(heap_caps_malloc(
+            kTestFrames * sizeof(*s_test_audio), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_test_audio) {
+            s_test.error = ESP_ERR_NO_MEM;
+            return;
+        }
+        mbedtls_platform_zeroize(s_test_audio, s_test_frames * sizeof(*s_test_audio));
+        s_test_frames = 0;
+        s_test_deadline = esp_timer_get_time() + kTestSeconds * 1000000LL;
+        s_test = {};
+        s_test.phase = phase;
+        return;
+    }
+    if (phase == AudioTestPhase::Playing && !s_test.ready) return;
+    s_test.phase = phase;
+    s_test.error = ESP_OK;
+    if (xTaskCreate(play_audio_test, "CODY_test", 6144, nullptr, 3, nullptr) != pdPASS) {
+        s_test.phase = AudioTestPhase::Idle;
+        s_test.error = ESP_ERR_NO_MEM;
+    }
+}
+
+// erase: Clear the clip on standby once the last playback reader has stopped.
+// Exception: None. The normal draft and review worker are independent.
+void stop_audio_test(bool erase)
+{
+    std::lock_guard<std::mutex> lock(s_lock);
+    if (s_test.phase == AudioTestPhase::Recording) finish_test_capture(ESP_OK);
+    if (s_test.phase != AudioTestPhase::Idle) {
+        s_test_stop = true;
+        s_test_erase |= erase;
+    } else if (erase) erase_test_audio();
+    else s_test.error = ESP_OK;
+}
+#endif
+
 void arm_recorded_voice_wake(bool enabled)
 {
     std::lock_guard<std::mutex> lock(s_lock);
@@ -713,9 +932,15 @@ void arm_recorded_voice_wake(bool enabled)
     s_wake_armed = enabled;
 }
 
+// mode: Conversation mode chosen on Home.
+// after_wake_word: Include the armed overlap in the first live block.
+// Exception: Reject overlapping local tests and preserve source and allocation errors.
 esp_err_t begin_recorded_voice(RecordedVoiceMode mode, bool after_wake_word)
 {
     std::lock_guard<std::mutex> lock(s_lock);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_test.phase != AudioTestPhase::Idle) return ESP_ERR_NOT_FINISHED;
+#endif
     if (s_worker_running || (s_view.phase != Phase::Idle && s_view.phase != Phase::Answer &&
         s_view.phase != Phase::Error)) return ESP_ERR_NOT_FINISHED;
     bind_recording_source();

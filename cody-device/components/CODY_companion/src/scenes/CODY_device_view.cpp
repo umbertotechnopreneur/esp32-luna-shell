@@ -25,6 +25,8 @@ namespace {
 constexpr char kTag[] = "CODY_device_view";
 constexpr DamageRect kMessageBounds{73, 84, 393, 382};
 constexpr CODY2D::Rect kPairingQrBounds{73, 73, 320, 320};
+constexpr CODY2D::Rect kPairingTimer{143, 397, 180, 30};
+static_assert(kPairingTimer.y >= kPairingQrBounds.y + kPairingQrBounds.height);
 constexpr CODY2D::Rect kHeading{73, 88, 320, 58};
 constexpr CODY2D::Rect kStatus{73, 155, 320, 40};
 constexpr CODY2D::Rect kDetail{73, 202, 320, 28};
@@ -95,8 +97,10 @@ esp_err_t prepare_action(const char *text, CODY2D::Rect bounds, UI::ButtonTone t
     }
     action.bounds = bounds;
     action.corner_radius = bounds.height < 34 ? bounds.height / 2U : 17;
-    UI::style_raised_button(action, tone);
-    return prepare_line(text, SceneData::body_font, bounds, UI::raised_button_ink(tone), action.caption);
+    const auto accent = standalone_ui_accent();
+    UI::style_themed_button(action, tone, accent);
+    return prepare_line(text, SceneData::body_font, bounds,
+        accent ? UI::ElectricBlue::ink : UI::raised_button_ink(tone), action.caption);
 }
 
 // state: Immutable message presentation borrowed until the frame retires.
@@ -112,8 +116,10 @@ esp_err_t draw_message_rows(const void *state, CODY2D::Surface strip, uint16_t f
     const auto &plain = *static_cast<const PlainView *>(state);
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    if (plain.layout == DeviceMessageLayout::CodexPairingQr)
-        return draw_codex_pairing_qr(kPairingQrBounds, strip, first_row, first_column);
+    if (plain.layout == DeviceMessageLayout::CodexPairingQr && first_row < kPairingTimer.y) {
+        const auto error = draw_codex_pairing_qr(kPairingQrBounds, strip, first_row, first_column);
+        if (error != ESP_OK) return error;
+    }
 #endif
     for (const auto &line : plain.captions) {
         if (line.valid) {
@@ -136,14 +142,48 @@ esp_err_t draw_message_rows(const void *state, CODY2D::Surface strip, uint16_t f
 
 // plain: Prepared owner storage whose lifetime covers rendering.
 // frame: Receives the borrowed message renderer and damage bounds.
+// Exception: None.
 void attach_message(const PlainView &plain, DeviceFrameContent &frame)
 {
-    frame.content.bounds = plain.layout == DeviceMessageLayout::CodexPairingQr ?
+    const bool qr = plain.layout == DeviceMessageLayout::CodexPairingQr;
+    frame.content.bounds = qr ?
         DamageRect{kPairingQrBounds.x, kPairingQrBounds.y, 393, 393} : kMessageBounds;
+    if (qr) frame.content.bottom_action_bounds = {kPairingTimer.x, kPairingTimer.y,
+        kPairingTimer.x + kPairingTimer.width, kPairingTimer.y + kPairingTimer.height};
     frame.content.revision = plain.revision;
     frame.content.state = &plain;
     frame.content.draw_rows = draw_message_rows;
     frame.content.heading = plain.title;
+}
+
+// plain: Retains the original device code, including any separators, until frame retirement.
+// Exception: Preserves the first layout failure. Never truncate the code to fit the display.
+esp_err_t prepare_pairing_step(PlainView &plain)
+{
+    const auto &text = plain.text;
+    if (plain.layout == DeviceMessageLayout::CodexPairingQr) {
+        return UI::prepare_text(Typography::monospace(), text[1].data(), kPairingTimer,
+            UI::ElectricBlue::ink, plain.captions[0], 16);
+    }
+
+    const auto accent = standalone_ui_accent();
+    const bool code = plain.layout == DeviceMessageLayout::CodexPairingCode;
+    const bool second = text[4][0] != '\0';
+    const auto &prominent = code ? Typography::monospace_large() : Typography::system();
+    auto error = UI::prepare_text_with_fallback(prominent, text[1].data(), {73, 149, 320, 50},
+        code ? UI::ElectricBlue::ink : accent, plain.captions[0], 31, &Typography::monospace());
+    if (error == ESP_OK && text[2][0]) error = UI::prepare_text(Typography::secondary(), text[2].data(),
+        {73, 209, 320, 28}, UI::ElectricBlue::ink, plain.captions[1], 31);
+    if (error == ESP_OK && text[5][0]) error = UI::prepare_text(Typography::secondary(), text[5].data(),
+        {73, 237, 320, 28}, UI::ElectricBlue::ink, plain.captions[2], 31);
+    if (error == ESP_OK && text[3][0]) error = UI::prepare_choice(plain.actions[0], Typography::system(), text[3].data(),
+        {103, static_cast<uint16_t>(second ? 276 : 298), 260, 52}, accent, true, true);
+    if (error == ESP_OK && second) error = UI::prepare_choice(plain.actions[1], Typography::system(),
+        text[4].data(), code ? CODY2D::Rect{85, 330, 190, 50} : CODY2D::Rect{123, 330, 220, 50},
+        accent, false, true);
+    if (error == ESP_OK && code) error = UI::prepare_choice(plain.actions[2], Typography::system(),
+        "Menu", {281, 330, 100, 50}, accent, false, true);
+    return error;
 }
 
 // data: Canonical observation whose authenticated app presence is aged by its owner.
@@ -487,8 +527,14 @@ esp_err_t draw_device_power_notice(const DevicePowerNotice &notice, CODY2D::Surf
 {
     using namespace ScreenLayout::BatteryNotice;
     if (notice.sequence == 0 && !notice.charging) return ESP_OK;
-    auto error = fill_overview_rows(strip, first_row, first_column,
-        notice.home ? kHomeArea : kPanel, notice.home ? 0 : Theme::surface_pairing);
+    const bool clear_background =
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        !notice.home;
+#else
+        true;
+#endif
+    auto error = clear_background ? fill_overview_rows(strip, first_row, first_column,
+        notice.home ? kHomeArea : kPanel, notice.home ? 0 : Theme::surface_pairing) : ESP_OK;
     if (error == ESP_OK) error = draw_pixel_avatar_rows(notice.portrait,
         notice.home ? kHomePortrait : kPanelPortrait, strip, first_row, first_column);
     if (error == ESP_OK && notice.level.text.length != 0)
@@ -506,7 +552,7 @@ esp_err_t draw_device_power_notice(const DevicePowerNotice &notice, CODY2D::Surf
 // first: Optional primary action.
 // second: Optional secondary action.
 // extra: Optional third status line.
-// layout: Selects the compact, dashboard or voice presentation slots.
+// layout: Selects compact, dashboard, voice or Codex pairing slots.
 // Exception: Returns the original bounded text or preparation error.
 esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
     const char *heading, const char *status, const char *detail, const char *first, const char *second,
@@ -540,6 +586,7 @@ esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
     plain.title = {};
     plain.captions = {};
     plain.actions = {};
+    for (auto &action : plain.actions) action.enabled = false;
 
     const bool voice_layout = layout == DeviceMessageLayout::Voice || layout == DeviceMessageLayout::VoiceCountdown;
     const bool voice_failure = layout == DeviceMessageLayout::VoiceFailure;
@@ -551,6 +598,16 @@ esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
         error = prepare_styled_title({heading_text, static_cast<uint16_t>(std::strlen(heading_text))},
             pairing_status ? CODY2D::Rect{73, 84, 320, 43} :
             voice_layout || voice_result ? kVoiceHeading : kHeading, plain.title, 3, true);
+    }
+    if (layout == DeviceMessageLayout::CodexPairingIntro || layout == DeviceMessageLayout::CodexPairingCode ||
+        layout == DeviceMessageLayout::CodexPairingQr || layout == DeviceMessageLayout::CodexChoice ||
+        layout == DeviceMessageLayout::MeterStatus) {
+        if (error == ESP_OK) error = prepare_pairing_step(plain);
+        if (error != ESP_OK) return error;
+        ++plain.revision;
+        plain.valid = true;
+        attach_message(plain, frame);
+        return ESP_OK;
     }
     if (error == ESP_OK) {
         error = prepare_line(plain.text[1].data(), SceneData::body_font,

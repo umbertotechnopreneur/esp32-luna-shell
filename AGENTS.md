@@ -1,6 +1,6 @@
 > **File name** `AGENTS.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\AGENTS.md`<br>
-> **Path relative to the repository or workspace root (E:\Cody\esp32-luna-shell)** `AGENTS.md`
+> **Full path** `E:\Cody\worktrees\codi-standalone\AGENTS.md`<br>
+> **Path relative to the repository root (E:\Cody\worktrees\codi-standalone)** `AGENTS.md`
 
 # Repository working agreements
 
@@ -27,6 +27,11 @@ Create a branch, worktree or PR only when explicitly requested.
   exact commands before running them; avoid unnecessary or repeated checks.
   Obtain separate authorization for scans, installation and physical device
   operations (serial, flash, erase, recovery, capture or monitoring).
+- When Umberto requests a firmware flash, run only the flash command and
+  report its result. Keep the tool's built-in write checks and normal reset.
+  Run separate checks, tests, serial monitoring, log capture or device
+  verification only when Umberto explicitly requests them. Do not prompt
+  him to add verification to a flash.
 - Complete integration and static review before final validation. Avoid interim
   configure/build/size passes. Allow at least 240 seconds and up to eight jobs
   per build. After cancellation confirm Ninja and Xtensa have stopped. Fix
@@ -174,5 +179,5 @@ Treat their geometry, routes and interaction behavior as contracts.
   instructional pages without appendices.
 
 > **File name** `AGENTS.md`<br>
-> **Full path** `E:\Cody\esp32-luna-shell\AGENTS.md`<br>
-> **Path relative to the repository or workspace root (E:\Cody\esp32-luna-shell)** `AGENTS.md`
+> **Full path** `E:\Cody\worktrees\codi-standalone\AGENTS.md`<br>
+> **Path relative to the repository root (E:\Cody\worktrees\codi-standalone)** `AGENTS.md`

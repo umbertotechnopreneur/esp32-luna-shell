@@ -6,13 +6,17 @@
 namespace CODY {
 
 // A bounded read projection. It never owns or writes the confirmed preferences.
-enum class SettingsDomain : uint8_t { Options = 1, Idle = 2, Events = 4, Parallax = 8, Theme = 16, Clock = 32 };
+enum class SettingsDomain : uint8_t { Options = 1, Idle = 2, Events = 4, Parallax = 8, Theme = 16, Clock = 32, Mix = 64 };
 using SettingsDomains = uint8_t;
 
 // domain: One canonical source required by a visible setting.
 constexpr SettingsDomains settings_domain(SettingsDomain domain) { return static_cast<SettingsDomains>(domain); }
 
 struct SettingsView {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    LUNASHELL::CodyAudioMixSnapshot mix{};
+    esp_err_t mix_error = ESP_ERR_INVALID_STATE;
+#endif
     LUNASHELL::CodyOptionsObservation options{};
     LUNASHELL::CodyIdleObservation idle{};
     LUNASHELL::CodyEventVisualObservation events{};

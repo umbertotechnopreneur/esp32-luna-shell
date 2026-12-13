@@ -15,6 +15,7 @@
 #include "LUNASHELL_clock.hpp"
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 #include "LUNASHELL_settings.hpp"
+#include "CODY_listen_filters.hpp"
 #endif
 extern "C" esp_err_t cody_host_audio_test_playback(CodyHostAudioPlaybackProbe *, std::size_t);
 #endif
@@ -47,6 +48,7 @@ bool s_wifi_scan_available = false;
 // These are canonical host service observations, matching the production owner's
 // separate bounded account/allowance storage rather than consumer-side caches.
 LUNASHELL::CodexWeeklyLimitSnapshot s_studio_weekly{};
+LUNASHELL::CodexWeeklyLimitSnapshot s_standalone_weekly_fixture{};
 LUNASHELL::CodexAccountSnapshot s_studio_account{};
 bool s_studio_statistics = false;
 // A scenario-owned service read failure, retired on every subsequent publication.
@@ -873,6 +875,35 @@ static esp_err_t seed_stopped_host_voice()
 }
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// values: Host-only destination for the production settings projection, in stable preference order.
+// capacity: Exact number of bytes expected by the calling simulator.
+// Exception: Rejects uninitialized snapshots and any bank with a storage error.
+CODY_HOST_SENSOR_API esp_err_t cody_host_audio_mix_read(uint8_t *values, size_t capacity)
+{
+    LUNASHELL::CodyAudioMixSnapshot mix{};
+    if (!values || capacity != sizeof(mix.values)) return ESP_ERR_INVALID_ARG;
+    const auto error = LUNASHELL::DeviceSnapshotService::instance().readCodyAudioMix(mix);
+    if (error != ESP_OK) return error;
+    for (auto bank : mix.errors) if (bank != ESP_OK) return bank;
+    std::memcpy(values, mix.values, capacity);
+    return ESP_OK;
+}
+
+// samples: Synthetic host-only PCM, transformed in place by the production Listen filters.
+// count: Bounded input sample count.
+// low: Low-cut selector.
+// presence: Shelf selector.
+// high: High-cut selector.
+// Exception: Rejects invalid buffers, durations or control positions.
+CODY_HOST_SENSOR_API esp_err_t cody_host_audio_filter_probe(int16_t *samples, size_t count,
+    uint8_t low, uint8_t presence, uint8_t high)
+{
+    if (!samples || count > 16000 || low > 3 || presence > 3 || high > 3) return ESP_ERR_INVALID_ARG;
+    CODY::ListenFilters filters(low, presence, high);
+    for (size_t i = 0; i < count; ++i) samples[i] = filters.apply(samples[i]);
+    return ESP_OK;
+}
+
 // No parameters: seed an existing Companion installation in the host-only settings store.
 // Exception: Returns the original NVS error to the standalone first-boot check.
 CODY_HOST_SENSOR_API esp_err_t cody_host_seed_previous_companion()
@@ -979,21 +1010,58 @@ CODY_HOST_SENSOR_API esp_err_t cody_host_studio_test_microphone_read(
 }
 #endif
 
-// sampled_at_us: Original simulator monotonic time; old and duplicate samples keep their timestamp.
-// angular_z_dps: Simulated rotation around Z in degrees per second with gravity stationary on Z.
-// Exception: Rejects invalid inputs or an unseeded snapshot before changing the IMU observation.
-CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_imu_sample(int64_t sampled_at_us, float angular_z_dps)
+// degrees: Logical orientation used only for synthetic held-tilt tests.
+// Exception: Reject a missing snapshot or a non-cardinal orientation.
+CODY_HOST_SENSOR_API esp_err_t cody_host_motion_rotation(uint16_t degrees)
 {
-    if (sampled_at_us <= 0 || sampled_at_us > esp_timer_get_time() || !std::isfinite(angular_z_dps))
+    if (degrees >= 360 || degrees % 90 != 0) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_seeded) return ESP_ERR_NOT_FOUND;
+    s_snapshot.ui.orientation.rendering_rotation_degrees = degrees;
+    ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// Publishes the same acceleration fields consumed by presentation and shake on physical hardware.
+CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_motion_sample(int64_t sampled_at_us,
+    float x, float y, float z, float angular_z_dps)
+{
+    if (sampled_at_us <= 0 || sampled_at_us > esp_timer_get_time() || !std::isfinite(angular_z_dps) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
         return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_mutex);
     if (!s_seeded) return ESP_ERR_NOT_FOUND;
     auto &imu = s_snapshot.imu;
     imu = {};
     LUNASHELL::snapshot_detail::mark_sample_success(imu, sampled_at_us);
-    imu.acceleration_mps2[2] = 9.80665f;
+    imu.acceleration_mps2[0] = imu.gesture_acceleration_mps2[0] = x;
+    imu.acceleration_mps2[1] = imu.gesture_acceleration_mps2[1] = y;
+    imu.acceleration_mps2[2] = imu.gesture_acceleration_mps2[2] = z;
+    imu.gesture_sampled_at_us = sampled_at_us;
+    imu.gesture_acceleration_valid = true;
     imu.angular_velocity_dps[2] = angular_z_dps;
     ++s_snapshot.sequence;
+    return ESP_OK;
+}
+
+// Standalone rotation fixture with gravity stationary on Z.
+CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_imu_sample(int64_t sampled_at_us, float angular_z_dps)
+{
+    return cody_host_simulated_motion_sample(sampled_at_us, 0.f, 0.f, 9.80665f, angular_z_dps);
+}
+
+// Read-only usage fixture for the native menu journey. A zero epoch retires it.
+CODY_HOST_SENSOR_API esp_err_t cody_host_simulated_weekly_reset(int64_t reset_epoch, uint16_t remaining_basis_points)
+{
+    if (reset_epoch < 0 || remaining_basis_points > 10000) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_seeded) return ESP_ERR_NOT_FOUND;
+    s_standalone_weekly_fixture = {};
+    if (reset_epoch > 0) {
+        LUNASHELL::snapshot_detail::mark_sample_success(s_standalone_weekly_fixture, esp_timer_get_time());
+        s_standalone_weekly_fixture.reset_unix_seconds = reset_epoch;
+        s_standalone_weekly_fixture.remaining_basis_points = remaining_basis_points;
+    }
     return ESP_OK;
 }
 
@@ -1093,6 +1161,11 @@ esp_err_t DeviceSnapshotService::readAssistantStatuses(AssistantCatalog &) const
 esp_err_t DeviceSnapshotService::readCodexWeeklyLimit(CodexWeeklyLimitSnapshot &limit) const
 {
     std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_seeded && s_standalone_weekly_fixture.data_valid) {
+        limit = s_standalone_weekly_fixture;
+        age_measured_sample(limit, esp_timer_get_time(), 90000000);
+        return ESP_OK;
+    }
     if (!s_seeded || !s_studio_statistics) return ESP_ERR_NOT_SUPPORTED;
     auto current = s_studio_weekly;
     const auto now = esp_timer_get_time();
@@ -1375,6 +1448,9 @@ CODY_HOST_SNAPSHOT_READ(readCodexInboxObservation, CodexInboxSnapshot,
 CODY_HOST_SNAPSHOT_READ(readDisplayFrameObservation, DisplayFrameSnapshot, s_snapshot.ui.rendering)
 CODY_HOST_SNAPSHOT_READ(readPowerState, PowerManagementSnapshot, s_snapshot.power)
 CODY_HOST_SNAPSHOT_READ(readCodyIdleObservation, CodyIdleObservation, s_snapshot.cody_idle)
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+CODY_HOST_SNAPSHOT_READ(readCodyAudioMix, CodyAudioMixSnapshot, s_snapshot.cody_audio_mix)
+#endif
 CODY_HOST_SNAPSHOT_READ(readCodyEventVisualObservation, CodyEventVisualObservation,
     (s_notice_source_active ? CodyEventVisualObservation{true, true, ESP_OK} : s_snapshot.cody_event_visual))
 CODY_HOST_SNAPSHOT_READ(readCodyParallaxObservation, CodyParallaxObservation, s_snapshot.cody_parallax)

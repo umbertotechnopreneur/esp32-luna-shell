@@ -17,6 +17,10 @@ esp_err_t configure_wifi_scan(const LUNASHELL::WifiScanSnapshot &result);
 // Exception: Rejects an invalid connected scenario without changing the previous one.
 esp_err_t configure_wifi_connection(const LUNASHELL::WifiSnapshot &result, esp_err_t error);
 
+// association_count: Identity of the simulated station that just received a lease.
+// Exception: Returns the time owner's admission result. No real network is contacted.
+esp_err_t start_simulated_network_time(uint32_t association_count);
+
 } // namespace CODY::host_onboarding
 
 #if defined(_WIN32)

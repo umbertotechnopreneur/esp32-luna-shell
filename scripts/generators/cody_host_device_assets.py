@@ -17,7 +17,7 @@ IMAGES = (
     ("cody_surprise_vietnam", "cody-device/assets/cody/surprise/generated/vietnam.indexed565", 217668),
     ("cody_surprise_italy", "cody-device/assets/cody/surprise/generated/italy.indexed565", 217668),
     *((f"_binary_cody_oobe_{name}", f"cody-device/assets/cody/onboarding/generated/oobe-{name}.rgb565", 54801)
-      for name in ("controls", "personalize", "wifi", "codex")),
+      for name in ("controls", "tilt", "personalize", "wifi", "codex")),
     ("_binary_cody_oobe_lounge", "cody-device/assets/cody/audio/onboarding/generated/oobe-lounge.pcm16le", 438858),
 )
 

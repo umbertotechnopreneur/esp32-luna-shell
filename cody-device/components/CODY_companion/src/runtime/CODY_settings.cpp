@@ -61,6 +61,11 @@ constexpr char kSetupProgressKey[] = "cody_setup";
 constexpr char kShakeKey[] = "cody_shake";
 constexpr char kSoundsKey[] = "cody_sounds";
 constexpr char kScreensaverKey[] = "cody_saver";
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+constexpr char kDeskModeKey[] = "pet_desk";
+constexpr char kSideButtonsKey[] = "pet_arrows";
+constexpr char kBatteryDimKey[] = "pet_bat_dim";
+#endif
 constexpr char kScreensaverClockKey[] = "cody_sav_clock";
 constexpr char kScreensaverDelayKey[] = "cody_sav_delay";
 constexpr char kCounterPinKey[] = "cody_ctr_pin";
@@ -458,6 +463,72 @@ bool valid_audio_preference(PreferenceId preference, uint32_t value)
         preference == PreferenceId::MicrophoneGain && value <= 30U && value % 3U == 0;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+using MixSnapshot = LUNASHELL::CodyAudioMixSnapshot;
+constexpr const char *kMixKeys[]{"cody_voice_v1", "cody_fx_v1", "cody_listen_v1", "cody_tune_v1"};
+// Preserve authored gains and the original 8x maximum automatic preview boost.
+constexpr uint32_t kMixDefaults[]{0x64646464U, 0x64646464U, 0x00000003U, 0x64142891U};
+static_assert(std::size(kMixKeys) == MixSnapshot::kBanks && std::size(kMixDefaults) == MixSnapshot::kBanks);
+static_assert(audio_mix_index(PreferenceId::KeyLevel) + 1U == MixSnapshot::kBanks * MixSnapshot::kBankSize);
+
+// bank: Stable voice, effects or preview bank.
+// mix: Receives only validated values and the independent status of this bank.
+// storage_error: Original initialization failure, if any.
+// Exception: Retains storage errors and invalid records without repairing them.
+void load_mix_bank(unsigned bank, MixSnapshot &mix, esp_err_t storage_error)
+{
+    const char *key = kMixKeys[bank];
+    uint32_t word = 0;
+    auto &error = mix.errors[bank];
+    error = storage_error == ESP_OK ? LUNASHELL::UserSettingsService::instance().getUInt32(key, &word) : storage_error;
+    if (error == ESP_ERR_NVS_NOT_FOUND && storage_error == ESP_OK) {
+        word = kMixDefaults[bank];
+        ESP_LOGI(kTag, "First boot: key '%s' absent; persisting default=0x%08lx", key, static_cast<unsigned long>(word));
+        error = save_preference_uint32(key, word);
+    }
+    for (unsigned i = 0; error == ESP_OK && i < mix.kBankSize; ++i) {
+        const unsigned index = bank * mix.kBankSize + i;
+        const auto id = static_cast<PreferenceId>(static_cast<unsigned>(PreferenceId::LocalVoiceLevel) + index);
+        const auto value = static_cast<uint8_t>(word >> (8U * i));
+        if (value < audio_mix_min(id) || value > audio_mix_max(id)) error = ESP_ERR_INVALID_RESPONSE;
+        else mix.values[index] = value;
+    }
+    if (error != ESP_OK) ESP_LOGE(kTag, "Mixer '%s' unavailable (%s)", key, esp_err_to_name(error));
+}
+
+// id: Admitted audio mix identity.
+// value: Absolute percentage or filter position selected on the device.
+// Exception: Returns the first snapshot, validation, verified storage or publication error.
+esp_err_t persist_mix_setting(PreferenceId id, uint32_t value)
+{
+    if (!is_audio_mix(id) || value < audio_mix_min(id) || value > audio_mix_max(id)) {
+        ESP_LOGE(kTag, "Rejected mix control %u value %lu", static_cast<unsigned>(id), static_cast<unsigned long>(value));
+        return ESP_ERR_INVALID_ARG;
+    }
+    std::lock_guard<std::mutex> guard(s_preferences_mutex);
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    MixSnapshot mix{};
+    auto error = snapshots.readCodyAudioMix(mix);
+    if (error != ESP_OK) return error;
+    const auto index = audio_mix_index(id);
+    const auto bank = index / mix.kBankSize;
+    // Re-read sibling bytes under the owner lock, including after a failed publication.
+    load_mix_bank(bank, mix, ESP_OK);
+    error = mix.errors[bank];
+    if (error == ESP_OK && mix.values[index] != value) {
+        mix.values[index] = static_cast<uint8_t>(value);
+        uint32_t word = 0;
+        for (unsigned i = 0; i < mix.kBankSize; ++i)
+            word |= static_cast<uint32_t>(mix.values[bank * mix.kBankSize + i]) << (8U * i);
+        error = save_preference_uint32(kMixKeys[bank], word);
+        mix.errors[bank] = error;
+    }
+    const auto publication = snapshots.reportCodyAudioMix(mix);
+    if (publication != ESP_OK) ESP_LOGE(kTag, "Mixer publication failed (%s)", esp_err_to_name(publication));
+    return error != ESP_OK ? error : publication;
+}
+#endif
+
 // preference: Playback volume or shared microphone gain.
 // value: Receives a strictly validated NVS value, including verified first-boot default.
 // Exception: Returns the original storage/readback error or invalid-record error.
@@ -629,7 +700,10 @@ esp_err_t persist_counter_mode(uint32_t value)
     const auto error = save_preference_uint32(kCounterModeKey, value);
     observed.preferences.counter_mode_valid = error == ESP_OK;
     observed.preferences.counter_mode_error = error;
-    if (error == ESP_OK) observed.preferences.counter_mode_enabled = value == 1U;
+    if (error == ESP_OK) {
+        observed.preferences.counter_mode_enabled = value == 1U;
+        observed.preferences.clock_mode_enabled = value == 2U;
+    }
     const auto publication_error = snapshots.reportCodyPreferences(observed.preferences);
     if (publication_error != ESP_OK) ESP_LOGE(kTag, "Counter mode publication failed (%s)", esp_err_to_name(publication_error));
     return error != ESP_OK ? error : publication_error;
@@ -802,14 +876,49 @@ static esp_err_t load_companion_preferences_locked()
     preferences.screensaver_error = storage_error == ESP_OK
         ? load_switch(kScreensaverKey, false, preferences.screensaver_enabled) : storage_error;
     preferences.screensaver_valid = preferences.screensaver_error == ESP_OK;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    MixSnapshot mix{};
+    for (unsigned bank = 0; bank < MixSnapshot::kBanks; ++bank)
+        load_mix_bank(bank, mix, storage_error);
+    const auto mix_error = LUNASHELL::DeviceSnapshotService::instance().reportCodyAudioMix(mix);
+    if (mix_error != ESP_OK) ESP_LOGE(kTag, "Optional mixer unavailable (%s)", esp_err_to_name(mix_error));
+    bool desk = false;
+    bool dim = false;
+    bool side_buttons = false;
+    preferences.side_buttons_valid = storage_error == ESP_OK &&
+        load_switch(kSideButtonsKey, false, side_buttons) == ESP_OK;
+    preferences.side_buttons_enabled = preferences.side_buttons_valid && side_buttons;
+    const auto desk_error = storage_error == ESP_OK ? load_switch(kDeskModeKey, false, desk) : storage_error;
+    const auto dim_error = storage_error == ESP_OK ? load_switch(kBatteryDimKey, false, dim) : storage_error;
+    if (desk_error == ESP_OK && dim_error == ESP_OK) {
+        preferences.standalone_power = LUNASHELL::kStandalonePowerValid |
+            (desk ? LUNASHELL::kStandaloneDeskMode : 0) | (dim ? LUNASHELL::kStandaloneBatteryDim : 0);
+    } else {
+        ESP_LOGE(kTag, "Standalone power settings unavailable: desk=%s dim=%s",
+            esp_err_to_name(desk_error), esp_err_to_name(dim_error));
+    }
+#endif
     preferences.screensaver_clock_error = storage_error == ESP_OK
         ? load_switch(kScreensaverClockKey, true, preferences.screensaver_clock_enabled) : storage_error;
     preferences.screensaver_clock_valid = preferences.screensaver_clock_error == ESP_OK;
     preferences.screensaver_delay_error = storage_error == ESP_OK
         ? load_screensaver_delay(preferences.screensaver_delay_seconds) : storage_error;
     preferences.screensaver_delay_valid = preferences.screensaver_delay_error == ESP_OK;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    uint32_t home_mode = kCounterModeDefault;
+    preferences.counter_mode_error = storage_error == ESP_OK ?
+        LUNASHELL::UserSettingsService::instance().getUInt32(kCounterModeKey, &home_mode) : storage_error;
+    if (preferences.counter_mode_error == ESP_ERR_NVS_NOT_FOUND && storage_error == ESP_OK) {
+        home_mode = kCounterModeDefault;
+        preferences.counter_mode_error = save_preference_uint32(kCounterModeKey, home_mode);
+    }
+    if (preferences.counter_mode_error == ESP_OK && home_mode > 2U) preferences.counter_mode_error = ESP_ERR_INVALID_ARG;
+    preferences.counter_mode_enabled = preferences.counter_mode_error == ESP_OK && home_mode == 1U;
+    preferences.clock_mode_enabled = preferences.counter_mode_error == ESP_OK && home_mode == 2U;
+#else
     preferences.counter_mode_error = storage_error == ESP_OK
         ? load_switch(kCounterModeKey, kCounterModeDefault, preferences.counter_mode_enabled) : storage_error;
+#endif
     preferences.counter_mode_valid = preferences.counter_mode_error == ESP_OK;
     preferences.counter_pin_error = storage_error == ESP_OK ? load_counter_pin(preferences.counter_pin) : storage_error;
     if (preferences.counter_pin_error != ESP_OK)
@@ -975,6 +1084,14 @@ static esp_err_t reconcile_audio_preferences_locked(AudioReconcileSelection sele
     const auto publication_error = snapshots.reportCodyPreferences(observed.preferences);
     if (publication_error != ESP_OK) ESP_LOGE(kTag, "Audio reconciliation publication failed (%s)", esp_err_to_name(publication_error));
     const auto output_error = observed.preferences.playback_volume_error;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (publication_error == ESP_OK && observed.preferences.playback_volume_valid &&
+        observed.preferences.microphone_gain_valid) {
+        ESP_LOGI(kTag, "Driver audio levels confirmed: speaker=%u%% microphone=%u dB",
+            static_cast<unsigned>(observed.preferences.playback_volume_percent),
+            static_cast<unsigned>(observed.preferences.microphone_gain_db));
+    }
+#endif
     LUNASHELL_audio_update_cody_output_policy(output_error != ESP_OK ? output_error : publication_error);
     return first_error != ESP_OK ? first_error : publication_error;
 }
@@ -1021,6 +1138,9 @@ esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value)
         return ESP_ERR_NOT_SUPPORTED;
 #endif
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (is_audio_mix(preference)) return persist_mix_setting(preference, value);
+#endif
     if (preference == PreferenceId::PlaybackVolume || preference == PreferenceId::MicrophoneGain) {
         if (!valid_audio_preference(preference, value)) {
             ESP_LOGE(kTag, "Audio preference %u rejected value=%lu (%s)", static_cast<unsigned>(preference),
@@ -1086,7 +1206,11 @@ esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value)
         return persist_ring_preference(preference, value);
     }
     if (preference == PreferenceId::CounterMode) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (value > 2U) return ESP_ERR_INVALID_ARG;
+#else
         if (value > 1U) return ESP_ERR_INVALID_ARG;
+#endif
         return persist_counter_mode(value);
     }
     if (preference == PreferenceId::CounterPin) {
@@ -1117,6 +1241,26 @@ esp_err_t persist_companion_preference(PreferenceId preference, uint32_t value)
         }
         return persist_screensaver_preference(preference, value);
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (preference == PreferenceId::DeskMode || preference == PreferenceId::BatteryDim ||
+        preference == PreferenceId::SideButtons) {
+        if (value > 1U) return ESP_ERR_INVALID_ARG;
+        std::lock_guard<std::mutex> guard(s_preferences_mutex);
+        const auto *key = preference == PreferenceId::SideButtons ? kSideButtonsKey :
+            preference == PreferenceId::DeskMode ? kDeskModeKey : kBatteryDimKey;
+        const auto error = save_preference_uint32(key, value);
+        return error == ESP_OK ? load_companion_preferences_locked() : error;
+    }
+    if (preference == PreferenceId::TimeZone) {
+        if (value >= sizeof(kLocalTimeZoneOffsets) / sizeof(kLocalTimeZoneOffsets[0])) return ESP_ERR_INVALID_ARG;
+        LUNASHELL::ClockPreferences clock{};
+        const auto error = LUNASHELL::read_clock_preferences(clock);
+        if (error != ESP_OK) return error;
+        clock.pc_offset_active = true;
+        clock.pc_offset_minutes = kLocalTimeZoneOffsets[value];
+        return LUNASHELL::configure_clock_preferences(clock);
+    }
+#endif
     if (preference == PreferenceId::Brightness) {
         return LUNASHELL_display_set_brightness_percent(value);
     }

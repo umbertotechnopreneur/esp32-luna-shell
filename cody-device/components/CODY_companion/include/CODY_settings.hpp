@@ -28,7 +28,46 @@ enum class PreferenceId : uint8_t {
     QuietEnabled = 14, QuietStart = 17, QuietEnd = 18,
     Sofia = 19, CounterMode = 20, WeeklyAlarm = 21, IdleMode = 22, IdleDelay = 23, EventCody = 24, Parallax = 25, CharacterTheme = 26,
     CounterPin = 27, ScreensaverClock = 28, ScreensaverDelaySeconds = 29,
+    DeskMode = 30, BatteryDim = 31, TimeZone = 32,
+    // Stable NVS order, four bytes per word. Keep display order independent.
+    LocalVoiceLevel = 33, ReplyLevel = 34, LiveLevel = 35, ListenLevel = 36,
+    MuseLevel = 37, AlertLevel = 38, TouchLevel = 39, TourLevel = 40,
+    ListenBoost = 41, ListenLowCut = 42, ListenPresence = 43, ListenHighCut = 44,
+    SpeechRate = 45, SpeechPitch = 46, SpeechRange = 47, KeyLevel = 48,
+    SideButtons = 49,
 };
+
+// id: Stable setting identity from the settings owner.
+// Exception: None. Unrelated identities are rejected.
+constexpr bool is_audio_mix(PreferenceId id)
+{
+    return id >= PreferenceId::LocalVoiceLevel && id <= PreferenceId::KeyLevel;
+}
+
+// id: Audio setting previously checked by is_audio_mix.
+// Exception: None. The offset maps to a fixed byte in the corresponding NVS word.
+constexpr unsigned audio_mix_index(PreferenceId id)
+{
+    return static_cast<unsigned>(id) - static_cast<unsigned>(PreferenceId::LocalVoiceLevel);
+}
+
+// id: Audio level, speech parameter or Listen-only processing setting.
+// Exception: None. Processing options have four selectable positions each.
+constexpr unsigned audio_mix_max(PreferenceId id)
+{
+    if (id == PreferenceId::SpeechRate) return 240U;
+    return id >= PreferenceId::ListenBoost && id <= PreferenceId::ListenHighCut ? 3U : 100U;
+}
+
+// id: Audio setting selected by its stable identity.
+// Exception: None. The local voice engine requires at least 80 words per minute.
+constexpr unsigned audio_mix_min(PreferenceId id)
+{
+    return id == PreferenceId::SpeechRate ? 80U : 0U;
+}
+
+inline constexpr int16_t kLocalTimeZoneOffsets[]{0, 60, 120, 420};
+inline constexpr const char *kLocalTimeZoneLabels[]{"UTC", "UTC+01:00", "UTC+02:00", "UTC+07:00"};
 
 inline constexpr uint16_t kScreensaverDefaultDelaySeconds = 15;
 inline constexpr uint16_t kScreensaverMinDelaySeconds = 5;

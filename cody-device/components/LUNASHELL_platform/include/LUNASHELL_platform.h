@@ -196,8 +196,9 @@ bool LUNASHELL_time_is_initialized(void);
 // No parameters: acquisition-owner hook; publishes a real system-clock observation.
 esp_err_t LUNASHELL_time_refresh_snapshot(void);
 
-/** Start SNTP after DHCP has supplied an IP address. */
-esp_err_t LUNASHELL_time_notify_wifi_online(void);
+// association_count: Station association that obtained the DHCP lease.
+// Exception: Returns the original time service or SNTP start failure.
+esp_err_t LUNASHELL_time_notify_wifi_online(uint32_t association_count);
 
 // enabled: Apply the already persisted automatic network-time preference.
 // Exception: Returns the original initialization, snapshot, or start error.
@@ -502,6 +503,8 @@ typedef enum {
 
 /** Apply a transient display power mode without changing persisted brightness. */
 esp_err_t LUNASHELL_display_set_power_mode(LUNASHELL_display_power_mode_t mode);
+// enabled: Temporary battery dimming for active brightness. The saved preset is retained.
+void LUNASHELL_display_set_battery_dimming(bool enabled);
 
 /** Fade to a transient display power mode without changing saved brightness. */
 esp_err_t LUNASHELL_display_fade_to_power_mode(
@@ -540,8 +543,9 @@ uint8_t LUNASHELL_audio_input_channel_count(void);
 #if LUNASHELL_AUDIO_HAS_SPEECH_STREAM
 // source_rate_hz: Actual mono PCM16 input rate; output preserves the current codec clock.
 // request_id: Exact nonzero speech request identity retained through the session.
+// volume_percent: Source attenuation before the master volume and echo reference.
 // Exception: Returns busy, lifecycle, volume or codec failures; success reserves one mixer voice.
-esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint32_t request_id);
+esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint32_t request_id, uint8_t volume_percent);
 // samples: Borrowed signed mono PCM16, consumed before return.
 // sample_count: Exact PCM buffer length.
 // request_id: Must match the session owned by the calling task.

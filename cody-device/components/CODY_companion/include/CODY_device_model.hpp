@@ -104,6 +104,7 @@ void update_device_battery(DeviceModel &model, DeviceUiModel &ui, int64_t now_us
 
 // Projects the currently valid perimeter fill, in basis points.
 uint16_t device_allowance_ring(const DeviceDashboardData &data);
+uint16_t device_weekly_reset_ring(const DeviceDashboardData &data);
 
 // data: Persistent canonical projections for the dashboard and current turn.
 void update_device_statistics(DeviceDashboardData &data);

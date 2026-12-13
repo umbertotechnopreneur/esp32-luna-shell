@@ -3,6 +3,10 @@
 #include "CODY_title_style.hpp"
 #include "CODY_typography.hpp"
 #include "CODY_ui_components.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_onboarding.hpp"
+#include "CODY_recorded_voice.hpp"
+#endif
 #include "LUNASHELL_audio_controls.h"
 #include "home_dashboard_fonts.hpp"
 
@@ -29,9 +33,10 @@ constexpr CODY2D::Rect kClose{113, 321, 240, 60};
 constexpr std::array<CODY2D::Rect, 3> kBars{{{143, 183, 180, 14}, {143, 233, 180, 14}, {143, 283, 180, 14}}};
 constexpr std::array<CODY2D::Rect, 4> kAdjustments{{{93, 174, 40, 40}, {333, 174, 40, 40},
     {93, 224, 40, 40}, {333, 224, 40, 40}}};
-constexpr std::array<CODY2D::Rect, 5> kSplitButtons{{
+constexpr std::array<CODY2D::Rect, 7> kSplitButtons{{
     {83, 135, 139, 50}, {230, 135, 153, 50},
-    {89, 328, 78, 60}, {176, 328, 114, 60}, {299, 328, 78, 60}}};
+    {89, 328, 56, 56}, {306, 195, 72, 44}, {321, 328, 56, 56},
+    {152, 328, 77, 56}, {237, 328, 77, 56}}};
 constexpr std::array<CODY2D::Rect, 3> kSplitBars{{
     {153, 291, 180, 10}, {153, 277, 180, 10}, {153, 303, 180, 10}}};
 constexpr DamageRect kSplitBounds{73, 90, 393, 391};
@@ -147,35 +152,41 @@ bool same_level(const AudioView::Level &first, const AudioView::Level &second)
         first.mean_percent == second.mean_percent && first.peak_percent == second.peak_percent;
 }
 
-// strip: Borrowed RGB565 tile in logical orientation.
-// first_row: Tile's logical y origin.
-// first_column: Tile's logical x origin.
-// bounds: Complete logical rectangle, clipped only to the borrowed tile.
-// color: Native RGB565 fill color.
-// Exception: Returns the original surface failure.
-esp_err_t fill_rows(CODY2D::Surface strip, uint16_t first_row, uint16_t first_column,
-    CODY2D::Rect bounds, uint16_t color)
-{
-    const int left = std::max<int>(bounds.x, first_column);
-    const int top = std::max<int>(bounds.y, first_row);
-    const int right = std::min<int>(bounds.x + bounds.width, first_column + strip.width);
-    const int bottom = std::min<int>(bounds.y + bounds.height, first_row + strip.height);
-    if (left >= right || top >= bottom) return ESP_OK;
-    return CODY2D::fill_rect(strip,
-        {static_cast<uint16_t>(left - first_column), static_cast<uint16_t>(top - first_row),
-         static_cast<uint16_t>(right - left), static_cast<uint16_t>(bottom - top)}, color);
-}
+using UI::fill_rows;
 
 // view: Retired audio view; the same controls drive drawing and hit testing.
 // index: Internal slot within kSplitButtons.
+// Exception: None. Hidden controls have empty geometry and reject touch.
 CODY2D::CapsuleControl split_control(const AudioView &view, size_t index)
 {
     const bool mic = view.page == AudioPage::Microphone;
-    const std::array<uint8_t, 5> masks{0U, 0U, 1U, 2U, 2U};
-    const uint8_t mask = static_cast<uint8_t>(masks[index] << (mic ? 2U : 0U));
-    CODY2D::CapsuleControl button{kSplitButtons[index]};
-    button.corner_radius = UI::kKeyboardActionRadius;
-    button.enabled = mask == 0 || (view.enabled_controls & mask) != 0;
+    auto bounds = kSplitButtons[index];
+    const auto accent = view.captions[1].color;
+    const auto mask = static_cast<uint8_t>((index == 2 ? 1U : 2U) << (mic ? 2U : 0U));
+    bool enabled = index < 2 || (view.enabled_controls & mask) != 0;
+    bool selected = index == (mic ? 1U : 0U);
+    uint16_t color = index == 3 ? kAmber : accent;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const auto phase = view.test.phase;
+    if (index == 5) {
+        if (!mic) bounds.width = 162;
+        enabled = phase == AudioTestPhase::Recording || phase == AudioTestPhase::Chime ||
+            (phase == AudioTestPhase::Idle && !view.settings_pending);
+        selected = enabled;
+        if (mic) color = UI::ElectricBlue::rgb565(0xff7588);
+    } else if (index == 6) {
+        if (!mic) return {};
+        enabled = phase == AudioTestPhase::Playing ||
+            (phase == AudioTestPhase::Idle && view.test.ready && !view.settings_pending);
+        selected = enabled;
+    } else if (index >= 2 && phase != AudioTestPhase::Idle) enabled = false;
+#else
+    if (index >= 5) return {};
+    if (index == 3) bounds = {176, 328, 114, 56};
+#endif
+    if (index == 2 || index == 4) return UI::adjustment_button(bounds, accent, enabled);
+    auto button = UI::ElectricBlue::menu_tile(bounds, color, selected);
+    button.enabled = enabled;
     return button;
 }
 
@@ -193,7 +204,7 @@ esp_err_t draw_split_rows(const AudioView &view, CODY2D::Surface strip, uint16_t
         const auto error = CODY2D::draw_text_rows(line, line.text.length, strip, first_row, first_column);
         if (error != ESP_OK) return error;
     }
-    const uint16_t accent = mic ? kMint : kCyan;
+    const uint16_t accent = view.captions[1].color;
     for (size_t channel = mic ? 1 : 0; channel < (mic ? 3 : 1); ++channel) {
         const auto &level = view.levels[channel];
         const auto &bar = kSplitBars[channel];
@@ -213,19 +224,55 @@ esp_err_t draw_split_rows(const AudioView &view, CODY2D::Surface strip, uint16_t
         error = CODY2D::draw_text_rows(status, status.text.length, strip, first_row, first_column);
         if (error != ESP_OK) return error;
     }
-    constexpr std::array labels{"Speaker", "Microphone", "-", "Max", "+"};
-    const std::array tones{mic ? UI::ButtonTone::Primary : UI::ButtonTone::Positive,
-        mic ? UI::ButtonTone::Positive : UI::ButtonTone::Primary,
-        UI::ButtonTone::Secondary, UI::ButtonTone::Attention, UI::ButtonTone::Secondary};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    using Icon = CODY2D::ActionIcon;
+    const auto phase = view.test.phase;
+    const bool stopping = phase == AudioTestPhase::Recording || phase == AudioTestPhase::Chime;
+    const std::array icons{Icon::Sound, Icon::Microphone, Icon::None, Icon::None, Icon::None,
+        stopping ? Icon::Stop : mic ? Icon::Dot : Icon::Play,
+        phase == AudioTestPhase::Playing ? Icon::Stop : Icon::Play};
+#else
+    constexpr std::array labels{"Speaker", "Microphone", "", "Max", "", "", ""};
+#endif
     for (size_t i = 0; i < kSplitButtons.size(); ++i) {
-        const auto &bounds = kSplitButtons[i];
+        auto button = split_control(view, i);
+        const auto &bounds = button.bounds;
         if (first_row >= bounds.y + bounds.height || first_row + strip.height <= bounds.y ||
             first_column >= bounds.x + bounds.width || first_column + strip.width <= bounds.x) continue;
-        const auto &font = i == 1 ? Typography::secondary() : Typography::system();
-        CODY2D::CapsuleControl button{};
-        auto error = UI::prepare_keyboard_action(button, font, labels[i], bounds, tones[i], 12);
-        button.enabled = split_control(view, i).enabled;
+        if (i == 2 || i == 4) {
+            const auto error = UI::draw_adjustment_button(button, i == 4, strip, first_row, first_column);
+            if (error != ESP_OK) return error;
+            continue;
+        }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (!bounds.width) continue;
+        const bool selected = i == (mic ? 1U : 0U);
+        const bool active = selected || i == 5 || i == 6;
+        const auto ink = !button.enabled ? UI::ElectricBlue::tint(accent, 90) :
+            i == 5 && mic ? UI::ElectricBlue::rgb565(0xff647d) :
+            active ? accent : UI::ElectricBlue::muted;
+        if (i == 3) {
+            if (!button.enabled) continue;
+            auto error = UI::prepare_text(Typography::secondary(), "Max", bounds, ink, button.caption, 3);
+            if (error == ESP_OK) error = CODY2D::draw_text_rows(button.caption, 3, strip, first_row, first_column);
+            if (error != ESP_OK) return error;
+            continue;
+        }
+        const auto cx = static_cast<int16_t>(bounds.x + bounds.width / 2);
+        const auto cy = static_cast<int16_t>(bounds.y + bounds.height / 2);
+        button.icon = icons[i];
+        button.icon_center = {cx, cy};
+        button.icon_color = ink;
+        auto error = UI::draw_action_icon(button, strip, first_row, first_column, i < 2 ? 32 : 36);
+        if (error == ESP_OK && selected)
+            error = fill_rows(strip, first_row, first_column,
+                {static_cast<uint16_t>(cx - 18), static_cast<uint16_t>(cy + 21), 36, 3}, accent);
+#else
+        const auto &font = i == 0 ? Typography::system() : Typography::secondary();
+        auto error = UI::prepare_text(font, labels[i], bounds,
+            button.enabled ? UI::ElectricBlue::ink : UI::ElectricBlue::muted, button.caption, 12);
         if (error == ESP_OK) error = UI::draw_text_action(button, strip, first_row, first_column);
+#endif
         if (error != ESP_OK) return error;
     }
     return ESP_OK;
@@ -242,7 +289,11 @@ esp_err_t prepare_split_audio(AudioView &view, AudioPage page, uint8_t value, bo
     esp_err_t settings_error, const std::array<AudioView::Level, 3> &levels)
 {
     const bool mic = page == AudioPage::Microphone;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const auto accent = CODY2D::blend_rgb565(UI::ElectricBlue::ink, standalone_ui_accent(), 66);
+#else
     const auto accent = mic ? kMint : kCyan;
+#endif
     auto &number = view.labels[0];
     if (available) std::snprintf(number.data(), number.size(), "%u", static_cast<unsigned>(value));
     const auto &font = available ? HomeFonts::value_font : Typography::monospace_large();
@@ -251,13 +302,38 @@ esp_err_t prepare_split_audio(AudioView &view, AudioPage page, uint8_t value, bo
     const char *detail = missing ? (mic ? "Microphone unavailable" : "Speaker unavailable") :
         settings_error != ESP_OK ? "Could not apply setting" :
         !available ? "Setting unavailable" : mic ? "Gain (dB)" : "Volume (%)";
+    uint16_t detail_color = settings_error == ESP_OK || missing ? kMuted : kAmber;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const auto &test = view.test;
+    if (test.error != ESP_OK) {
+        detail = test.error == kRecordedVoicePlaybackMuted ? "Sound muted" :
+            test.error == ESP_ERR_NOT_SUPPORTED ? "Input unavailable" :
+            test.error == ESP_ERR_NOT_FINISHED ? "Audio busy" :
+            test.error == ESP_ERR_NO_MEM ? "Low memory" :
+            test.error == ESP_ERR_TIMEOUT ? "Audio timeout" : "Audio test failed";
+        detail_color = kAmber;
+    } else if (test.phase == AudioTestPhase::Chime || test.phase == AudioTestPhase::Playing) {
+        detail = "Playing...";
+        detail_color = accent;
+    } else if (mic && (test.phase == AudioTestPhase::Recording || (test.ready && settings_error == ESP_OK))) {
+        const bool recording = test.phase == AudioTestPhase::Recording;
+        std::snprintf(view.legend.data(), view.legend.size(), recording ? "Rec  %u.%u / 10 s" : "Gain (dB)  %u.%u s",
+            unsigned(test.tenths / 10), unsigned(test.tenths % 10));
+        detail = view.legend.data();
+        detail_color = recording ? UI::ElectricBlue::rgb565(0xff7588) : accent;
+    }
+#endif
     if (error == ESP_OK) error = prepare_line(Typography::secondary(), detail, {73, 244, 320, 22},
-        settings_error == ESP_OK || missing ? kMuted : kAmber, view.captions[2]);
+        detail_color, view.captions[2]);
 
     for (size_t channel = mic ? 1 : 0; error == ESP_OK && channel < (mic ? 3 : 1); ++channel) {
         const auto &level = levels[channel];
         const auto &bar = kSplitBars[channel];
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        constexpr std::array labels{"Level", "1", "2"};
+#else
         constexpr std::array labels{"Signal", "Mic 1", "Mic 2"};
+#endif
         const CODY2D::Rect label_bounds{88, static_cast<uint16_t>(bar.y - 5U), 65, 20};
         error = UI::prepare_text(Typography::secondary(), labels[channel], label_bounds, kMuted,
             view.captions[channel == 2 ? 4 : 3], 6);
@@ -313,16 +389,8 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     }
     for (size_t index = 0; index < kAdjustments.size(); ++index) {
         const auto &bounds = kAdjustments[index];
-        CODY2D::CapsuleControl button{bounds};
-        button.enabled = (view->enabled_controls & (1U << index)) != 0;
-        constexpr auto tone = UI::ButtonTone::Secondary;
-        UI::style_raised_button(button, tone);
-        auto error = CODY2D::draw_capsule_rows(button, strip, first_row, first_column);
-        const uint16_t color = UI::raised_button_ink(tone);
-        if (error == ESP_OK) error = fill_rows(strip, first_row, first_column,
-            {static_cast<uint16_t>(bounds.x + 12), static_cast<uint16_t>(bounds.y + 18), 16, 3}, color);
-        if (error == ESP_OK && (index & 1U) != 0) error = fill_rows(strip, first_row, first_column,
-            {static_cast<uint16_t>(bounds.x + 18), static_cast<uint16_t>(bounds.y + 12), 3, 16}, color);
+        const auto button = UI::adjustment_button(bounds, kCyan, (view->enabled_controls & (1U << index)) != 0);
+        const auto error = UI::draw_adjustment_button(button, (index & 1U) != 0, strip, first_row, first_column);
         if (error != ESP_OK) return result("draw audio adjustment", error);
     }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -395,6 +463,11 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
     const bool output_unchanged = page == AudioPage::Microphone || same_level(levels[0], view.levels[0]);
     const bool input_unchanged = page == AudioPage::Speaker ||
         (same_level(levels[1], view.levels[1]) && same_level(levels[2], view.levels[2]));
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const auto test = read_audio_test();
+    if (!(view.test == test)) view.valid = false;
+    view.test = test;
+#endif
     if (view.valid && view.page == page && output_unchanged && input_unchanged &&
         view.playback_volume == volume && view.microphone_gain == gain && view.enabled_controls == controls &&
         view.playback_volume_valid == volume_valid && view.microphone_gain_valid == gain_valid &&
@@ -520,11 +593,17 @@ AudioAdjustment audio_adjustment_at(const AudioView &view, CODY2D::Point point)
     if (!view.valid) return AudioAdjustment::None;
     if (view.page != AudioPage::Combined) {
         const bool mic = view.page == AudioPage::Microphone;
-        const std::array actions{mic ? AudioAdjustment::ShowSpeaker : AudioAdjustment::None,
+        std::array actions{mic ? AudioAdjustment::ShowSpeaker : AudioAdjustment::None,
             mic ? AudioAdjustment::None : AudioAdjustment::ShowMicrophone,
             mic ? AudioAdjustment::GainDown : AudioAdjustment::VolumeDown,
             mic ? AudioAdjustment::GainMax : AudioAdjustment::VolumeMax,
-            mic ? AudioAdjustment::GainUp : AudioAdjustment::VolumeUp};
+            mic ? AudioAdjustment::GainUp : AudioAdjustment::VolumeUp,
+            mic ? AudioAdjustment::Record : AudioAdjustment::TestSound, AudioAdjustment::Play};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (view.test.phase == AudioTestPhase::Recording || view.test.phase == AudioTestPhase::Chime)
+            actions[5] = AudioAdjustment::Stop;
+        if (view.test.phase == AudioTestPhase::Playing) actions[6] = AudioAdjustment::Stop;
+#endif
         for (size_t i = 0; i < kSplitButtons.size(); ++i) {
             if (CODY2D::capsule_contains(split_control(view, i), point)) return actions[i];
         }
@@ -532,8 +611,8 @@ AudioAdjustment audio_adjustment_at(const AudioView &view, CODY2D::Point point)
     }
     for (size_t index = 0; index < kAdjustments.size(); ++index) {
         const auto &bounds = kAdjustments[index];
-        if ((view.enabled_controls & (1U << index)) != 0 && point.x >= bounds.x && point.y >= bounds.y &&
-            point.x < bounds.x + bounds.width && point.y < bounds.y + bounds.height)
+        const auto button = UI::adjustment_button(bounds, kCyan, (view.enabled_controls & (1U << index)) != 0);
+        if (CODY2D::capsule_contains(button, point))
             return static_cast<AudioAdjustment>(index + 1U);
     }
     return AudioAdjustment::None;

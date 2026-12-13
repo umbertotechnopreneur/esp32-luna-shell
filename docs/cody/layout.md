@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-04 · **Revision:** 1.5
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-12 · **Revision:** 1.6
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -23,7 +23,7 @@ describe the current 466 x 466 adapter; they are not requirements of every futur
 Software standby blanks the display while the UI model retains the current
 route. Logical placement, clipping and wake use the selected orientation.
 
-The onboarding guide places the animated Muse at (153,113), with a 160 x 160
+The Companion onboarding guide places the animated Muse at (153,113), with a 160 x 160
 viewport on the dark canvas. A fixed multicolor perimeter, violet titles and
 cyan accents give the first-run, guide, waiting and character-led failure views
 a shared visual language. The perimeter is decorative, not a progress measure;
@@ -54,13 +54,26 @@ viewport above its y=223 caption on the Codex choice screen. Wi-Fi setup and off
 sound cue are requested on entry to a failure presentation, subject to audio
 and quiet-hour policy, never on repaint.
 
-A failed local Wi-Fi attempt shows a character-led failure view even when a
-previous scan contains networks. The original list is retained; Show networks
-returns to it, while Scan for networks requests a new scan. Hidden network rows
-have neither active hit targets nor swipe paging. The password keyboard uses the
-wide middle chords for individual character keys. The compact version of the
-shared Back control sits at the left of the mode row so the middle chords remain
-available for typing. QR pages retain their dedicated quiet-zone geometry.
+On Standalone, press **BOOT** and choose **Wi-Fi**. Select **Choose a network**
+for local entry or **Use Bluetooth** for phone setup. BOOT closes the password
+keyboard. The local connection screen tracks the selected access point for up
+to 20 seconds. Muse thinks while the station joins and waits for an address.
+
+| Station event | Display and action |
+| --- | --- |
+| Protected network rejects authentication | **Login failed** with **Check your password**. Tap **Re-enter password** to open an empty keyboard for the same scan selection, or **Show networks** to choose another network. |
+| Security handshake times out | **Login timed out**. Check the signal or password. The same two actions remain available while the selection is current. |
+| Associated without a lease | **Waiting for IP address**. If the deadline expires here, Cody reports **No IP address received**. |
+| Valid IP | Muse celebrates above the IP and the time status. **Continue** works throughout synchronization. |
+
+Failure pages hide the list and its touch targets. If a new scan replaces
+the selected network, choose it again before entering a password. Standalone
+uses a 144 x 144 Muse on the local failure page and a 180 x 180 Muse on the
+connected page. The IP and clock lines occupy y=299–322 and y=323–346.
+**Time synced** requires a confirmed network sample for this association.
+After 30 seconds without a reply, **Time sync delayed** leaves the service
+running. A failed sample leaves Wi-Fi connected, and **Auto time off** respects
+the setting under **Settings > Cody > Time**.
 
 The saved-setup Connecting/Reconnecting scene has its centered title at y=82,
 phase caption at y=130 and optional offline hint at y=158. Cody's existing
@@ -593,6 +606,112 @@ the screensaver. Dimming and standby
 remain owned by the existing power policy.
 The later Settings page is expected to expose on/off, brightness and the idle
 delay; brightness and delay controls are not implemented here.
+
+## Standalone navigation
+
+Press **BOOT** for Settings and Wi-Fi on the top row, a central **Mode**
+selector, then About and Pairing. Each round icon is 64 pixels across with
+its label below. The mode icon and value share a 248 x 64 capsule. Both
+rows of icons retain their 151 x 97 touch areas and the mode selector
+retains its 318 x 97 touch area. Standalone has no inbox.
+**About** shows the product, firmware version and publisher on a single page.
+Open **Settings > Cody > Time and zone** for clock settings.
+Open **Settings > Cody > Display > Side buttons** to enable both edge
+chevrons. They start off and have no touch targets while hidden. A swipe
+right returns to the parent from a first list page. In the color and Wi-Fi
+setup steps it returns to the preceding step. Use **BOOT** to leave the name,
+password or transcript keyboard. The four shortcuts for case, numbers,
+symbols and delete each use 87 pixels, with six pixels between adjacent keys.
+
+Swipe left in **Settings** to reach **Device & help**. **Quick guide**
+has six short lessons. Tap to advance, swipe in either direction or tilt
+to turn a page. **Close guide** on the shake lesson returns to **Device &
+help**. **Reset setup** opens two choices.
+
+- **Replay tour** opens the five first-run illustrations with the same
+  music when sounds are enabled. Meet Cody, try tilting, personalize Muse,
+  connect Wi-Fi and link Codex. Tap or swipe left to advance. Swipe right
+  to go back. Skip or finish to return to **Reset setup**. Replay leaves
+  the stored tour position and profile unchanged.
+- **Restart setup** restarts Cody at the beginning of the tour, followed
+  by the Muse greeting and setup steps. The saved name and appearance
+  remain editable. Wi-Fi, Codex credentials and device preferences are
+  retained. If the power request fails after setup has been scheduled,
+  choose **Retry restart** or restart later.
+
+For a page turn, steady the device, then hold a lateral tilt for 650 ms.
+The growing arrow shows which page will open. Level the device before
+turning again. The illustrated tour reserves a slot below the title for
+the arrow and always hides side buttons. Tilt can turn a page but cannot
+skip or finish the tour. Quick guide, Settings, themes, mixer pages,
+Speaker and Microphone, Meter and Clock also support tilt.
+
+**Pairing** requests a device code over Wi-Fi. Tap **Show QR** and scan
+with the phone camera. The timer below the QR counts down from 30 seconds.
+Tap Cody or swipe right to see the device code immediately. Enter the full
+code on the phone and approve access. Tap **Done** to see Muse thinking
+while Cody waits for confirmation. Tap Muse to see the same code again.
+**Show QR again** restarts the display timer within the same authorization.
+**Menu** leaves the request pending. Reopening Pairing resumes the active
+request. Muse dances on success and looks sad on failure.
+
+With an existing login, **Keep current** returns to Menu. **Pair again**
+requests a new code. Cody replaces the previous login only when the new
+credentials have been accepted and stored.
+
+Choosing **Meter** without a login offers **Pair now** and **Later**.
+Later keeps the current home mode. If Wi-Fi is missing, **Set up Wi-Fi**
+opens network setup and a successful connection resumes pairing. Tap the
+success screen to open Meter. If an existing Meter loses its login,
+**Change mode** lets you leave Meter without pairing.
+
+Meter shows **Getting usage...** during the initial read. Tap **Refresh**
+under the reset countdown for a new reading. A tap elsewhere switches
+between reset and credits when the balance is positive. Without a network,
+the footer offers Wi-Fi setup. If pairing is pending, it resumes the request.
+
+The analog clock keeps a static dial and a copy with the current hands in
+display-owned PSRAM. Both are prepared before opening the panel transfer.
+
+## Standalone audio
+
+Press **BOOT**, then open **Settings > Audio**. Tap a round minus or plus button
+to change one setting. The center label and the corners outside the circle
+have no action. Quiet hours uses the same buttons. Swipe between mixer pages
+or use the side buttons. A failed write offers a retry.
+
+| Page | Controls | Range and effect |
+| --- | --- | --- |
+| Speaker & mic | Speaker, Microphone | Speaker 0 to 100% in steps of 5. Shared input gain 0 to 30 dB in steps of 3. The two meters show separate input peaks when available. |
+| Mixer 1 | Local voice, Replies, Live, Listen | Each source has its own 0 to 100% level in steps of 5. Listen controls local draft playback. |
+| Mixer 2 | Muse, Alerts, Touch, Keyboard | Independent levels for character sounds, notices, interaction cues and keystrokes. |
+| Mixer 3 | Auto boost, Low cut, Presence, High cut | Only the Listen copy changes. The original recording remains available to Send and Transcribe. |
+| Local voice | Speed, Pitch, Pitch range, Say hello | 80 to 240 words per minute, pitch and variation 0 to 100. Test the greeting with Sounds enabled, an audible local voice and speaker, and outside quiet hours. |
+| Sounds & hours | Sounds, Tour music, Quiet hours | The tutorial loop has its own 0 to 100% trim. Existing sound and schedule policies still apply. |
+
+Source trims start at 100% of the authored levels. The speaker sets the overall
+output. A zero trim silences that source. Local synthesis starts at 145 words
+per minute, pitch 40 and pitch range 20. Live and recorded replies use their
+own voices. A level change applies to the next playback or Live call.
+
+Open **Speaker & mic**. A short line marks the selected speaker or microphone
+icon. In the speaker tab, tap the triangle for a 1.2 second local chime.
+In the microphone tab, tap the red circle, speak, then tap the square or
+wait up to 10 seconds. Tap the triangle to listen and the square to stop.
+The two numbered meters show the individual inputs. The test clip
+contains the processed mono signal at 16 kHz. Playback follows Sounds, quiet
+hours and the speaker level. Voice playback also uses the Listen level.
+
+Leaving the page stops recording or playback. The sample stays in RAM while
+you change Listen filters and return for another comparison. Recording again
+replaces it. Standby or a restart clears it. This test has no network request
+and shares no audio with the conversation draft.
+
+For a listening comparison, use the same short phrase and speaker setting.
+Start with **Auto boost** off to hear the captured level, or cap its automatic
+gain at 2x, 4x or the original 8x. **Low cut** reduces rumble below 80, 120 or
+180 Hz. **Presence** adds 2, 4 or 6 dB above 2 kHz. **High cut** softens treble
+at 6, 4.5 or 3.2 kHz. These three filters start off. Try one change at a time.
 
 ## Voice recording
 

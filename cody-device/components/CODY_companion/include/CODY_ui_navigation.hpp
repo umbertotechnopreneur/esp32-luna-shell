@@ -18,7 +18,15 @@ inline constexpr CODY2D::Rect kForwardBounds{396, 203, 60, 60};
 inline constexpr int kWingWidth = 68;
 inline constexpr int kPanelSize = 466;
 inline constexpr int kPanelCenter = kPanelSize / 2;
+inline constexpr int kWingOuterDiameter = 430; // Leave clearance inside both perimeter rings.
 enum class NavigationDirection : uint8_t { Previous, Next };
+
+// Display-owner state shared by drawing and hit testing. Gesture admission stays route-owned.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+inline bool side_buttons_visible = false;
+#else
+inline constexpr bool side_buttons_visible = true;
+#endif
 
 struct NavigationButton {
     CODY2D::Rect bounds; // The full touch target also bounds the narrower painted capsule.
@@ -32,11 +40,12 @@ struct NavigationButton {
     bool contains(CODY2D::Point point) const
     {
         if (wing) {
+            if (!side_buttons_visible) return false;
             const int x = direction == NavigationDirection::Previous ? point.x : kPanelSize - 1 - point.x;
             const int dx = 2 * x + 1 - kPanelSize;
             const int dy = 2 * point.y + 1 - kPanelSize;
             return enabled && x >= 0 && x < kWingWidth && point.y >= 0 && point.y < kPanelSize &&
-                dx * dx + dy * dy < kPanelSize * kPanelSize;
+                dx * dx + dy * dy < kWingOuterDiameter * kWingOuterDiameter;
         }
         CODY2D::CapsuleControl shape{bounds};
         shape.enabled = enabled;
@@ -60,12 +69,23 @@ inline constexpr NavigationButton lateral_navigation_button(NavigationDirection 
 }
 
 // direction: Side of the existing circular lateral navigation slot.
-// Exception: None. The damage rectangle covers the complete control.
+// Exception: None. The rectangular control bounds fit inside the panel chord.
 inline constexpr DamageRect lateral_navigation_bounds(NavigationDirection direction)
 {
     const auto bounds = lateral_navigation_button(direction).bounds;
     return {bounds.x, bounds.y, static_cast<uint16_t>(bounds.x + bounds.width),
         static_cast<uint16_t>(bounds.y + bounds.height)};
+}
+
+// The raster itself clips the curved wing against the panel perimeter.
+inline constexpr DamageRect lateral_navigation_raster_bounds(NavigationDirection direction)
+{
+    const auto button = lateral_navigation_button(direction);
+    if (button.wing) {
+        const uint16_t left = direction == NavigationDirection::Previous ? 0 : kPanelSize - kWingWidth;
+        return {left, kWingWidth, static_cast<uint16_t>(left + kWingWidth), kPanelSize - kWingWidth};
+    }
+    return lateral_navigation_bounds(direction);
 }
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
@@ -78,9 +98,10 @@ constexpr auto wing_shades()
         int edge = 0;
         while (edge < kWingWidth) {
             const int dx = 2 * edge + 1 - kPanelSize;
-            if (dx * dx + dy * dy < kPanelSize * kPanelSize) break;
+            if (dx * dx + dy * dy < kWingOuterDiameter * kWingOuterDiameter) break;
             ++edge;
         }
+        edge += 3;
         const int width = kWingWidth - edge;
         const int shoulder = 255 - (kPanelCenter - 1 - y) * 143 / (kPanelCenter - kWingWidth);
         for (int x = edge; x < kWingWidth; ++x) {
@@ -88,9 +109,7 @@ constexpr auto wing_shades()
             const int rolloff = (width - depth) * 86 / width;
             const int lip_depth = std::max(0, 12 - (depth < 3 ? 3 - depth : depth - 3));
             const int highlight = lip_depth * lip_depth * 139 / 144;
-            int shade = 18 + (rolloff + highlight) * shoulder / 255;
-            // The straight chord is a solid divider beside the recessed edge.
-            if (x >= kWingWidth - 4) shade = x == kWingWidth - 1 ? 147 : 5;
+            const int shade = 18 + (rolloff + highlight) * shoulder / 255;
             shades[y][x] = static_cast<uint8_t>(shade);
         }
     }
@@ -98,6 +117,19 @@ constexpr auto wing_shades()
 }
 
 inline constexpr auto kWingShades = wing_shades();
+
+constexpr auto wing_inner_coverage()
+{
+    std::array<uint8_t, kWingWidth> coverage{};
+    constexpr int feather = 18;
+    for (int x = 0; x < kWingWidth; ++x) {
+        const int t = std::clamp(kWingWidth - 1 - x - 3, 0, feather);
+        coverage[x] = static_cast<uint8_t>(255 * t * t * (3 * feather - 2 * t) / (feather * feather * feather));
+    }
+    return coverage;
+}
+
+inline constexpr auto kWingInnerCoverage = wing_inner_coverage();
 
 struct WingPalette {
     uint16_t accent = 0;
@@ -112,13 +144,14 @@ inline esp_err_t paint_navigation_wing(CODY2D::Surface strip, const WingPalette 
         auto *pixels = strip.pixels + (y - kWingWidth) * strip.stride;
         for (int x = 0; x < kWingWidth; ++x) pixels[x] = shades[x] ? palette.shades[shades[x]] : 0;
     }
-    const uint16_t colors[] = {ElectricBlue::canvas, palette.shades[205], ElectricBlue::ink};
-    const float widths[] = {13.f, 10.f, 7.f};
+    const uint16_t colors[] = {ElectricBlue::canvas, palette.shades[183],
+        CODY2D::blend_rgb565(palette.shades[230], ElectricBlue::ink, 34)};
+    const float widths[] = {11.f, 8.f, 5.5f};
     for (size_t layer = 0; layer < 3; ++layer) {
         const float offset = layer == 0 ? -1.f : layer == 1 ? 1.f : 0.f;
-        const CODY2D::Vec2 upper{48.f, 215.f + offset};
+        const CODY2D::Vec2 upper{48.f, 217.f + offset};
         const CODY2D::Vec2 tip{28.f, 233.f + offset};
-        const CODY2D::Vec2 lower{48.f, 251.f + offset};
+        const CODY2D::Vec2 lower{48.f, 249.f + offset};
         auto error = CODY2D::stroke_rows(strip, kWingWidth, upper, tip, widths[layer], colors[layer], 0);
         if (error == ESP_OK) error = CODY2D::stroke_rows(strip, kWingWidth, tip, lower, widths[layer], colors[layer], 0);
         if (error != ESP_OK) return error;
@@ -147,6 +180,7 @@ inline esp_err_t prepare_wing_palette(WingPalette &palette, uint16_t accent)
 inline esp_err_t draw_navigation_wing(const NavigationButton &button, CODY2D::Surface strip,
     uint16_t row, uint16_t column, uint8_t opacity, const WingPalette &palette)
 {
+    if (!side_buttons_visible) return ESP_OK;
     const bool left = button.direction == NavigationDirection::Previous;
     const int edge = left ? 0 : kPanelSize - kWingWidth;
     const int x0 = std::max<int>(column, edge);
@@ -159,11 +193,14 @@ inline esp_err_t draw_navigation_wing(const NavigationButton &button, CODY2D::Su
         const auto *raster = palette.raster.data() + (y - kWingWidth) * kWingWidth;
         auto *pixels = strip.pixels + (y - row) * strip.stride;
         for (int x = x0; x < x1; ++x) {
-            const auto ink = raster[left ? x : kPanelSize - 1 - x];
-            if (ink == 0) continue;
+            const int wing_x = left ? x : kPanelSize - 1 - x;
+            const auto ink = raster[wing_x];
+            const auto coverage = kWingInnerCoverage[wing_x];
+            if (ink == 0 || coverage == 0) continue;
+            const auto alpha = static_cast<uint8_t>((coverage * opacity + 127U) / 255U);
             auto &pixel = pixels[x - column];
-            pixel = CODY2D::rgb565_native_to_stored(opacity == 255 ? ink : CODY2D::blend_rgb565(ink,
-                CODY2D::rgb565_stored_to_native(pixel, strip.byte_order), opacity), strip.byte_order);
+            pixel = CODY2D::rgb565_native_to_stored(alpha == 255 ? ink : CODY2D::blend_rgb565(ink,
+                CODY2D::rgb565_stored_to_native(pixel, strip.byte_order), alpha), strip.byte_order);
         }
     }
     return ESP_OK;
@@ -223,6 +260,7 @@ inline void paint_navigation_capsule(CODY2D::Rect bounds, CODY2D::Surface strip,
 inline esp_err_t draw_navigation_button(const NavigationButton &button, CODY2D::Surface strip,
     uint16_t first_row, uint16_t first_column, uint8_t opacity, uint16_t background, uint16_t accent = 0)
 {
+    if (button.wing && !side_buttons_visible) return ESP_OK;
     const auto &bounds = button.bounds;
     if (opacity == 0 || first_row >= bounds.y + bounds.height || first_row + strip.height <= bounds.y ||
         first_column >= bounds.x + bounds.width || first_column + strip.width <= bounds.x) {

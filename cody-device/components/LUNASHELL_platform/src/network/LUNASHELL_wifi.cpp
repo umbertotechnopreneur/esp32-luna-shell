@@ -373,6 +373,21 @@ void fail_scan_locked(esp_err_t error)
     ++s_scan_snapshot.revision;
 }
 
+// reason: Native station disconnect event. A timeout alone cannot establish a wrong password.
+// Exception: None. Preserve the raw reason alongside this portable classification.
+LUNASHELL::WifiDisconnectCause disconnect_cause(uint16_t reason)
+{
+    using Cause = LUNASHELL::WifiDisconnectCause;
+    switch (reason) {
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_802_1X_AUTH_FAILED: return Cause::Authentication;
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return Cause::HandshakeTimeout;
+    case WIFI_REASON_NO_AP_FOUND: return Cause::NetworkMissing;
+    default: return Cause::Other;
+    }
+}
+
 // No parameters: copy the network owner under its state lock, then publish without it.
 // Exception: Returns and logs the original canonical publication error.
 esp_err_t publish_snapshot()
@@ -402,12 +417,14 @@ esp_err_t publish_snapshot()
     snapshot.rssi_sampled_at_us = status.rssi_sampled_at_us;
     snapshot.channel = status.channel;
     snapshot.last_disconnect_reason = status.last_disconnect_reason;
+    snapshot.disconnect_cause = disconnect_cause(status.last_disconnect_reason);
     snapshot.event_sequence = status.event_sequence;
     snapshot.connect_attempt_count = status.connect_attempt_count;
     snapshot.association_count = status.association_count;
     snapshot.reconnect_attempt_count = status.reconnect_attempt_count;
     snapshot.disconnect_count = status.disconnect_count;
-    snapshot.bssid_valid = status.bssid_valid && status.connected && status.ip_acquired;
+    // STA_CONNECTED identifies the AP before DHCP supplies an address.
+    snapshot.bssid_valid = status.bssid_valid && status.connected;
     std::memcpy(snapshot.bssid, status.bssid, sizeof(snapshot.bssid));
     strlcpy(snapshot.ssid, status.ssid, sizeof(snapshot.ssid));
     strlcpy(snapshot.ip_address, status.ip_address, sizeof(snapshot.ip_address));
@@ -1068,7 +1085,9 @@ void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id
                 static_cast<int>(access_point.rssi), esp_err_to_name(signal_error));
         }
         const bool has_ipv4 = got_ip != nullptr && got_ip->ip_info.ip.addr != 0;
-        esp_err_t event_error = has_ipv4 ? access_point_error : ESP_ERR_INVALID_RESPONSE;
+        // The association event already supplies the BSSID. Signal sampling is
+        // independent of the DHCP lease and must preserve its own error.
+        esp_err_t event_error = has_ipv4 ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
         const esp_err_t cancel_error = !kCodyWifiRetry || has_ipv4
             ? cancel_reconnect(false, false) : ESP_OK;
         if (event_error == ESP_OK && cancel_error != ESP_OK) {
@@ -1134,6 +1153,7 @@ void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id
             );
         }
         ++s_status.event_sequence;
+        const auto association_count = s_status.association_count;
         s_consecutive_disconnects = 0;
         wifi_unlock();
         publish_snapshot();
@@ -1152,14 +1172,8 @@ void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id
                 esp_err_to_name(link_error));
         }
 #endif
-        ESP_LOGI(
-            TAG,
-            "Online: SSID=%s IP=%s RSSI=%d dBm",
-            s_status.ssid,
-            s_status.ip_address,
-            s_status.rssi
-        );
-        const esp_err_t time_error = LUNASHELL_time_notify_wifi_online();
+        ESP_LOGI(TAG, "Online: SSID=%s IP=%s", s_status.ssid, s_status.ip_address);
+        const esp_err_t time_error = LUNASHELL_time_notify_wifi_online(association_count);
         if (time_error != ESP_OK) {
             ESP_LOGE(
                 TAG,
@@ -1711,6 +1725,7 @@ static esp_err_t wifi_connect_impl(
     s_status.connected = false;
     s_status.ip_acquired = false;
     s_status.bssid_valid = false;
+    s_status.last_disconnect_reason = 0;
     strlcpy(s_status.ssid, ssid, sizeof(s_status.ssid));
     ++s_status.connect_attempt_count;
     s_status.last_error = ESP_OK;

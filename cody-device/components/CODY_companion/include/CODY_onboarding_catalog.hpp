@@ -13,7 +13,9 @@ enum class OptionsPage : uint8_t {
     QuietHours = 15, QuietEdit = 16, RestartConfirm = 17, RestartPending = 18,
     ResetConfirm = 19, ResetPending = 20, ResetFailed = 21,
     GuideButtons = 22, GuideTouch = 23, GuideOffline = 24, SynthVoice = 25,
-    GuideSofia = 26, GuideProject = 27, GuideThanks = 28, None = 255
+    GuideSofia = 26, GuideProject = 27, GuideThanks = 28, Power = 29,
+    Audio = 30, VoiceMix = 31, EffectsMix = 32, ListenFilters = 33, SoundOptions = 34,
+    SetupReset = 35, None = 255
 };
 
 struct OptionsPageDefinition {
@@ -30,6 +32,13 @@ inline constexpr OptionsPageDefinition kOptionsPages[]{
     {OptionsPage::MenuMore, "Device & help", OptionsPage::Menu, OptionsPage::MenuMaintenance},
     {OptionsPage::MenuMaintenance, "Extras", OptionsPage::MenuMore, OptionsPage::None},
     {OptionsPage::Display, "Display", OptionsPage::Menu, OptionsPage::DisplayRings},
+    {OptionsPage::Power, "Power", OptionsPage::MenuMore, OptionsPage::None},
+    {OptionsPage::SetupReset, "Reset setup", OptionsPage::MenuMore, OptionsPage::None},
+    {OptionsPage::Audio, "Audio", OptionsPage::Menu, OptionsPage::None},
+    {OptionsPage::VoiceMix, "Voice levels", OptionsPage::Audio, OptionsPage::EffectsMix},
+    {OptionsPage::EffectsMix, "Sound levels", OptionsPage::VoiceMix, OptionsPage::ListenFilters},
+    {OptionsPage::ListenFilters, "Listen filters", OptionsPage::EffectsMix, OptionsPage::None},
+    {OptionsPage::SoundOptions, "Sounds", OptionsPage::Audio, OptionsPage::None},
     {OptionsPage::DisplayRings, "Display & time", OptionsPage::Display, OptionsPage::Time},
     {OptionsPage::Time, "Time", OptionsPage::DisplayRings, OptionsPage::None},
     {OptionsPage::Behavior, "Behavior", OptionsPage::Menu, OptionsPage::BehaviorMore},

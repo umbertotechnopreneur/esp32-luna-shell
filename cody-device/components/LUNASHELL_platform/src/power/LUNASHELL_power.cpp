@@ -129,6 +129,12 @@ std::atomic<SpeechShutdown> s_speech_shutdown{nullptr};
 portMUX_TYPE s_shutdown_admission_mux = portMUX_INITIALIZER_UNLOCKED;
 bool s_shutdown_admission_closed = false; // Protected by the admission mux.
 bool s_shutdown_in_progress = false; // Power-task-owned resource policy.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+bool s_desk_power_key_only = false;
+bool s_desk_keep_events = false;
+bool s_desk_retained_radios = false;
+bool s_battery_dimmed = false;
+#endif
 esp_err_t s_shutdown_error = ESP_OK;
 std::atomic<uint32_t> s_ui_quiescence_requested_sequence{0};
 std::atomic<uint32_t> s_ui_quiescence_acknowledged_sequence{0};
@@ -384,7 +390,11 @@ bool audio_standby_target(bool standby)
     constexpr bool voice_listening = false;
 #endif
     return LUNASHELL::power_policy::select_standby_audio(
-        standby, voice_listening && !s_shutdown_in_progress);
+        standby, voice_listening && !s_shutdown_in_progress
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            && !s_desk_power_key_only
+#endif
+        );
 }
 
 // reason: Typed cause of the most recent power transition.
@@ -1000,6 +1010,17 @@ bool s_standby_retains_codex_wireless = false;
 // Exception: Canonical read or hardware teardown failures block standby; budget failures remain published.
 esp_err_t set_standalone_wireless_standby(bool standby)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (!standby && s_desk_retained_radios) {
+        s_desk_retained_radios = false;
+        return ESP_OK;
+    }
+    if (standby && s_desk_keep_events && !s_shutdown_in_progress && s_standby_resources.wireless.consistent) {
+        s_desk_retained_radios = true;
+        return ESP_OK;
+    }
+    if (standby) s_desk_retained_radios = false;
+#endif
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION && CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX
     if (!standby && s_standby_retains_codex_wireless) {
         // These radios never stopped. A second initialization would erase live
@@ -1503,6 +1524,9 @@ bool active_display_snapshot_diverged()
 
     const uint32_t applied = display.brightness_percent;
     const uint32_t configured =
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        s_battery_dimmed ? (display.configured_brightness_percent * 85U + 50U) / 100U :
+#endif
         display.configured_brightness_percent;
     const bool brightness_differs =
         applied + 1U < configured || applied > configured + 1U;
@@ -1954,6 +1978,10 @@ esp_err_t set_standby(
     }
     const bool currently_standby =
         s_state == LUNASHELL::DeviceOperatingState::Standby;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (!standby && currently_standby && s_desk_power_key_only &&
+        reason != LUNASHELL::DeviceStateReason::PowerButton) return ESP_OK;
+#endif
     const bool promote_offline_standby = standby && currently_standby &&
         reason == LUNASHELL::DeviceStateReason::CodexOffline && !s_codex_offline_standby;
     if (standby == currently_standby && !promote_offline_standby) {
@@ -2982,6 +3010,67 @@ esp_err_t request_power_off()
     return error;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// flags: Canonical readback of the two Standalone power preferences.
+// Optional resource changes use the same owners as a full standby transition.
+void update_standalone_power_policy(uint8_t flags)
+{
+    using namespace LUNASHELL;
+    const bool desk = (flags & (kStandalonePowerValid | kStandaloneDeskMode)) ==
+        (kStandalonePowerValid | kStandaloneDeskMode);
+    const bool dim = (flags & (kStandalonePowerValid | kStandaloneBatteryDim)) ==
+        (kStandalonePowerValid | kStandaloneBatteryDim);
+    const bool standby = s_state == DeviceOperatingState::Standby;
+    BatterySnapshot battery{};
+    bool current = false;
+    if (desk || dim) {
+        auto &snapshots = DeviceSnapshotService::instance();
+        static int64_t next_standby_sample_us = 0;
+        const auto now_us = esp_timer_get_time();
+        if (standby && desk && now_us >= next_standby_sample_us) {
+            next_standby_sample_us = now_us + 10000000;
+            (void)snapshots.refreshBatteryForEndurance();
+        }
+        current = snapshots.readBatteryObservation(battery) == ESP_OK && battery.health == DeviceHealth::Ready &&
+            battery.data_valid && !battery.data_stale && battery.last_error == ESP_OK;
+    }
+    const bool external = current && (battery.usb_present || battery.vbus_good);
+    const bool on_battery = current && battery.battery_present && !external;
+    const bool keep_events = desk && (current ? external || (on_battery && battery.level_percent_valid &&
+        battery.level_percent >= 50 && battery.level_percent <= 100) : standby && s_desk_keep_events);
+    const bool pwr_only = desk && !keep_events;
+    const bool dimmed = dim && (current ? on_battery : s_battery_dimmed);
+    if (dimmed != s_battery_dimmed && !standby &&
+        s_display_stage == UiHardwareSnapshot::DisplayPowerMode::Active) {
+        LUNASHELL_display_set_battery_dimming(dimmed);
+        const auto error = LUNASHELL_display_set_power_mode(LUNASHELL_DISPLAY_POWER_ACTIVE);
+        if (error == ESP_OK) s_battery_dimmed = dimmed;
+        else LUNASHELL_display_set_battery_dimming(s_battery_dimmed);
+    }
+    const bool audio_policy_changed = s_desk_power_key_only != pwr_only;
+    const bool radio_policy_changed = s_desk_keep_events != keep_events;
+    s_desk_power_key_only = pwr_only;
+    s_desk_keep_events = keep_events;
+    if (!standby) return;
+    if (audio_policy_changed) {
+        using Step = power_policy::StandbyStep;
+        StandbyExecutionContext context;
+        const Step first = pwr_only ? Step::VoiceAfe : Step::BaseAudio;
+        const Step second = pwr_only ? Step::BaseAudio : Step::VoiceAfe;
+        const auto initial = execute_hardware_standby_step(&context, first, true);
+        if (initial.mandatory == ESP_OK) (void)execute_hardware_standby_step(&context, second, true);
+        refresh_audio_suspend_flag();
+    }
+    if (radio_policy_changed) {
+        if (!keep_events && s_desk_retained_radios) {
+            (void)set_standalone_wireless_standby(true);
+        } else if (keep_events && !s_desk_retained_radios) {
+            s_desk_retained_radios = set_standalone_wireless_standby(false) == ESP_OK;
+        }
+    }
+}
+#endif
+
 // No parameters: only a fresh unambiguous battery-only sample permits automatic standby.
 // Missing/stale/error data inhibits this automatic decision without declaring external power.
 bool battery_allows_automatic_standby()
@@ -3359,6 +3448,9 @@ void power_task(void *argument)
             std::abort();
         }
         reconcile_wireless_resume_error(snapshot.wifi, snapshot.ble);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        update_standalone_power_policy(snapshot.standalone_power);
+#endif
         const auto &key = snapshot.input;
         const int64_t key_now_us = esp_timer_get_time();
         const bool key_current = key.power_button.data_valid && !key.power_button.data_stale &&
@@ -3409,12 +3501,18 @@ void power_task(void *argument)
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
         const int64_t shake_now = esp_timer_get_time();
         const auto shake_policy = read_shake_policy_request();
-        const bool shake_enabled = shake_policy.enabled;
-        if (shake_policy.revision != s_shake_applied_revision) {
+        const bool shake_enabled = shake_policy.enabled
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            && (s_state != LUNASHELL::DeviceOperatingState::Standby || !s_desk_power_key_only)
+#endif
+            ;
+        static bool applied_shake = false;
+        if (shake_policy.revision != s_shake_applied_revision || applied_shake != shake_enabled) {
             // Apply cadence and reset all pre-change peaks on the power task.
             LUNASHELL_hardware_set_standby_shake_sampling(shake_enabled);
             suspend_power_shake(shake_now);
             s_shake_applied_revision = shake_policy.revision;
+            applied_shake = shake_enabled;
         }
         if (s_shake_observed_power_state != s_state) {
             suspend_power_shake(shake_now);

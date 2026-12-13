@@ -1,4 +1,5 @@
 #include "CODY_device_effects.hpp"
+#include "CODY_audio_mix.hpp"
 
 #include <cstring>
 
@@ -892,7 +893,7 @@ esp_err_t play_pet_cue(DeviceEffectsModel &model, PetCue cue, const LUNASHELL::V
         const lunashell_audio_request_t request{clip.samples, clip.sample_count, 16000,
             static_cast<uint32_t>(cue), channel, LUNASHELL_CODEX_CUE_NOTICE,
             1, 0, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
-        error = LUNASHELL_audio_submit(&request, &model.pet_audio_status);
+        error = submit_audio_cue(request, model.pet_audio_status, PreferenceId::MuseLevel);
     } else {
         model.pet_audio_status.state = LUNASHELL_CUE_FAILED;
         model.pet_audio_status.last_error = error;
@@ -920,7 +921,7 @@ void play_device_tap_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapsh
     const lunashell_audio_request_t request{kTapPcm.data(), kTapPcm.size(), kTapRateHz,
         kTapCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
         LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
-    const auto error = LUNASHELL_audio_submit(&request, &status);
+    const auto error = submit_audio_cue(request, status, PreferenceId::TouchLevel);
     if (error != ESP_OK && error != model.tap_audio_error) {
         ESP_LOGW(kTag, "Tap cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -939,7 +940,7 @@ void play_device_preference_cue(DeviceEffectsModel &model, const LUNASHELL::Voic
     const lunashell_audio_request_t request{kPreferencePcm.data(), kPreferencePcm.size(), kTapRateHz,
         kPreferenceCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
         LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
-    const auto error = LUNASHELL_audio_submit(&request, &status);
+    const auto error = submit_audio_cue(request, status, PreferenceId::TouchLevel);
     if (error != ESP_OK && error != model.preference_audio_error) {
         ESP_LOGW(kTag, "Preference cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -1006,7 +1007,7 @@ void play_device_key_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnapsh
     const lunashell_audio_request_t request{kTapPcm.data(), 320, kTapRateHz,
         kKeyCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
         LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
-    const auto error = LUNASHELL_audio_submit(&request, &status);
+    const auto error = submit_audio_cue(request, status, PreferenceId::KeyLevel);
     if (error != ESP_OK && error != model.tap_audio_error) {
         ESP_LOGW(kTag, "Keyboard cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -1025,7 +1026,7 @@ void play_device_wake_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnaps
     const lunashell_audio_request_t request{kWakePcm.data(), kWakePcm.size(), kTapRateHz,
         kWakeCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
         LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
-    const auto error = LUNASHELL_audio_submit(&request, &status);
+    const auto error = submit_audio_cue(request, status, PreferenceId::TouchLevel);
     if (error != ESP_OK && error != model.wake_audio_error) {
         ESP_LOGW(kTag, "Wake cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -1044,7 +1045,7 @@ void play_device_jump_cue(DeviceEffectsModel &model, const LUNASHELL::VoiceSnaps
     const lunashell_audio_request_t request{kJumpPcm.data(), kJumpPcm.size(), kTapRateHz,
         kJumpCue, LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
         LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
-    const auto error = LUNASHELL_audio_submit(&request, &status);
+    const auto error = submit_audio_cue(request, status, PreferenceId::MuseLevel);
     if (error != ESP_OK && error != model.jump_audio_error) {
         ESP_LOGW(kTag, "Jump cue admission failed (%s)", esp_err_to_name(error));
     }
@@ -1062,7 +1063,7 @@ static esp_err_t notify_pet_expression(CodexAudioCue cue, lunashell_audio_cue_st
         const lunashell_audio_request_t request{clip.samples, clip.sample_count, clip.sample_rate_hz,
             static_cast<uint32_t>(cue), LUNASHELL_AUDIO_PET, LUNASHELL_CODEX_CUE_NOTICE,
             1, 0, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_EFFECT};
-        return LUNASHELL_audio_submit(&request, &status);
+        return submit_audio_cue(request, status, PreferenceId::MuseLevel);
     }
     return ESP_ERR_NOT_FOUND;
 }

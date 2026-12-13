@@ -96,11 +96,12 @@ inline void suspend_companion_shake(CompanionShakeState &state, int64_t now_us)
 // active: Whether navigation can operate on an awake, visible companion view.
 // Exception: Rejects invalid, stale, replayed or non-finite measurements without navigation.
 inline bool observe_companion_shake(CompanionShakeState &state,
-    const MotionSample &sample, int64_t now_us, bool active)
+    const MotionSample &sample, int64_t now_us, bool active, bool quick_burst = false)
 {
     const int64_t timestamp = sample.stamp.sampled_at_us;
+    const int64_t freshness_us = quick_burst ? 350000 : 250000;
     if (!active || sample.stamp.health != SampleHealth::Current || timestamp <= 0 ||
-        now_us < timestamp || now_us - timestamp > 250000) {
+        now_us < timestamp || now_us - timestamp > freshness_us) {
         suspend_companion_shake(state, now_us);
         return false;
     }
@@ -108,7 +109,7 @@ inline bool observe_companion_shake(CompanionShakeState &state,
         return false;
     }
     if (timestamp < state.sampled_at_us ||
-        (state.sampled_at_us > 0 && timestamp - state.sampled_at_us > 250000)) {
+        (state.sampled_at_us > 0 && timestamp - state.sampled_at_us > freshness_us)) {
         suspend_companion_shake(state, now_us);
     }
     float acceleration[3] = {sample.acceleration_mps2[Axis::X],
@@ -141,7 +142,7 @@ inline bool observe_companion_shake(CompanionShakeState &state,
         if (state.calm_since_us == 0) {
             state.calm_since_us = timestamp;
         }
-        if (timestamp - state.calm_since_us >= 500000 && now_us >= state.blocked_until_us) {
+        if (timestamp - state.calm_since_us >= (quick_burst ? 320000 : 500000) && now_us >= state.blocked_until_us) {
             state.armed = true;
             state.alternating_peaks = 0;
         }
@@ -151,7 +152,7 @@ inline bool observe_companion_shake(CompanionShakeState &state,
     if (magnitude_squared < 16.f) {
         state.above_threshold = false;
     }
-    if (!state.armed || magnitude_squared < 49.f || now_us < state.blocked_until_us) {
+    if (!state.armed || magnitude_squared < (quick_burst ? 32.f : 49.f) || now_us < state.blocked_until_us) {
         return false;
     }
     bool opposing_peak = false;
@@ -171,7 +172,7 @@ inline bool observe_companion_shake(CompanionShakeState &state,
         return false;
     }
     state.above_threshold = true;
-    if (state.alternating_peaks == 0 || timestamp - state.burst_started_us > 900000) {
+    if (state.alternating_peaks == 0 || timestamp - state.burst_started_us > (quick_burst ? 720000 : 900000)) {
         state.burst_started_us = timestamp;
         state.alternating_peaks = 1;
     } else if (opposing_peak) {
@@ -182,7 +183,7 @@ inline bool observe_companion_shake(CompanionShakeState &state,
     for (uint8_t axis = 0; axis < 3; ++axis) {
         state.previous_peak[axis] = dynamic[axis];
     }
-    if (state.alternating_peaks < 3) {
+    if (state.alternating_peaks < (quick_burst ? 2 : 3)) {
         return false;
     }
     state.armed = false;

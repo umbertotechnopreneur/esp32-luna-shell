@@ -102,8 +102,13 @@ bool onboarding_muse_greeting_active();
 // No parameters. First-run, personalization and the temporary HTTP setup own BOOT and Home until they exit.
 bool onboarding_muse_setup_active();
 uint16_t standalone_ui_accent();
-esp_err_t close_wifi_password_keyboard(SceneFrame &scene, bool &closed);
+// scene: Restored parent of the active name or network editor.
+// closed: True when the editor consumed BOOT.
+// Exception: Returns the native error when rebuilding the parent.
+esp_err_t close_onboarding_keyboard(SceneFrame &scene, bool &closed);
 namespace UI { struct WingPalette; }
+// No parameters. Exception: Returns the startup QR generation result.
+esp_err_t codex_pairing_qr_status();
 // bounds: QR viewport. strip, row and column identify a native display tile.
 esp_err_t draw_codex_pairing_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column);
 
@@ -117,7 +122,7 @@ bool onboarding_muse_appearance_preview(MuseAppearance &appearance);
 #endif
 
 enum class OnboardingArtwork : uint8_t {
-    None = 0, Sofia = 2, OobeControls, OobePersonalize, OobeWifi, OobeCodex
+    None = 0, Sofia = 2, OobeControls, OobePersonalize, OobeWifi, OobeCodex, OobeTilt
 };
 // No parameters. True only while the illustrated Standalone first-run tutorial owns the visible scene.
 bool onboarding_standalone_tutorial_active();
@@ -195,8 +200,9 @@ esp_err_t open_wifi_pairing_from_home(SceneFrame &scene);
 // No parameters: true only while the Home-launched Wi-Fi journey owns the scene.
 bool home_wifi_setup_active();
 
-// No parameters: true while the local Wi-Fi password keyboard is shown.
-bool onboarding_wifi_keyboard_active();
+// No parameters. True while the name or network editor owns the display.
+// Exception: None.
+bool onboarding_keyboard_active();
 
 // No parameters: true while the current setup scene displays a QR code.
 bool onboarding_qr_visible();
@@ -299,6 +305,12 @@ esp_err_t request_counter_pin(LUNASHELL::CodyCounterPin page);
 bool take_counter_pin_result(esp_err_t &error);
 
 enum class LateralNavigation : uint8_t { None, Previous, Next };
+
+// Horizontal sensor paging uses only explicit page routes, never confirmation actions.
+bool onboarding_uses_tilt_paging();
+bool onboarding_tilt_available(LateralNavigation direction);
+esp_err_t handle_onboarding_tilt(SceneFrame &scene, LateralNavigation direction);
+bool onboarding_theme_grid_active();
 
 // point: Acquired logical position on the existing circular lateral targets.
 LateralNavigation lateral_navigation_at(CODY2D::Point point);

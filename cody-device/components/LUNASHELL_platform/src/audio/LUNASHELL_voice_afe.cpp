@@ -58,9 +58,9 @@
 
 namespace LUNASHELL {
 // No parameters: this guard serializes each AFE read with codec gain changes.
-std::mutex &voice_capture_guard()
+std::timed_mutex &voice_capture_guard()
 {
-    static std::mutex guard;
+    static std::timed_mutex guard;
     return guard;
 }
 }
@@ -495,7 +495,7 @@ void voice_feed_task(void *arg)
         }
         esp_err_t capture_error;
         {
-            std::lock_guard<std::mutex> guard(LUNASHELL::voice_capture_guard());
+            std::lock_guard<std::timed_mutex> guard(LUNASHELL::voice_capture_guard());
             capture_error = LUNASHELL_audio_capture_voice_pcm16(
                 microphones,
                 static_cast<size_t>(feed_frames),

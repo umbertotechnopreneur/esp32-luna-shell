@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CODY2D.hpp"
+#include "sdkconfig.h"
 
 namespace CODY::ScreenText {
 
@@ -71,10 +72,17 @@ inline constexpr CODY2D::Rect kPanel{105, 320, 256, 98};
 inline constexpr CODY2D::Rect kPanelPortrait{110, 327, 84, 84};
 inline constexpr CODY2D::Rect kPanelLevel{194, 344, 160, 28};
 inline constexpr CODY2D::Rect kPanelHint{194, 373, 160, 22};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+inline constexpr CODY2D::Rect kHomeArea{73, 73, 320, 280};
+inline constexpr CODY2D::Rect kHomePortrait{125, 90, 216, 216};
+inline constexpr CODY2D::Rect kHomeLevel{103, 307, 260, 21};
+inline constexpr CODY2D::Rect kHomeHint{103, 329, 260, 21};
+#else
 inline constexpr CODY2D::Rect kHomeArea{73, 73, 320, 320};
 inline constexpr CODY2D::Rect kHomePortrait{105, 75, 256, 256};
 inline constexpr CODY2D::Rect kHomeLevel{103, 331, 260, 28};
 inline constexpr CODY2D::Rect kHomeHint{103, 361, 260, 22};
+#endif
 
 } // namespace BatteryNotice
 

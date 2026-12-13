@@ -128,9 +128,14 @@ struct RtcSnapshot : ComponentSnapshot {
     char timezone[40] = "UTC0";
 };
 
+// Only the time owner confirms a network sample for a particular association.
+enum class WifiTimeState : uint8_t { Unknown, Disabled, Pending, Delayed, Applied, Failed };
+
 // Actual system-clock observation by the time owner, not an extrapolated RTC sample.
 struct ClockSnapshot : ComponentSnapshot {
     NetworkTimeSyncState network_sync_state = NetworkTimeSyncState::Idle;
+    WifiTimeState wifi_time_state = WifiTimeState::Unknown;
+    uint32_t wifi_time_association_count = 0;
     esp_err_t network_sync_error = ESP_OK;
     // Independent error restoring periodic network time; not the manual request result.
     esp_err_t network_auto_error = ESP_OK;
@@ -243,6 +248,8 @@ struct VoiceSnapshot : ComponentSnapshot {
     char model_name[32] = {};
 };
 
+enum class WifiDisconnectCause : uint8_t { Other, Authentication, HandshakeTimeout, NetworkMissing };
+
 struct WifiSnapshot : ComponentSnapshot {
     // Connectivity is an event-owned fact even when a reconnect operation fails.
     bool connection_state_valid = false;
@@ -259,6 +266,7 @@ struct WifiSnapshot : ComponentSnapshot {
     int64_t rssi_sampled_at_us = 0;
 
     uint16_t last_disconnect_reason = 0;
+    WifiDisconnectCause disconnect_cause = WifiDisconnectCause::Other;
     uint32_t event_sequence = 0;
     uint32_t connect_attempt_count = 0;
     uint32_t association_count = 0;
@@ -1074,6 +1082,18 @@ struct CodyUserNameSnapshot : ComponentSnapshot {
 
 enum class CodyCounterPin : uint8_t { None = 0, WeeklyReset = 1, Context = 2, Model = 3 };
 
+inline constexpr uint8_t kStandaloneDeskMode = 1U;
+inline constexpr uint8_t kStandaloneBatteryDim = 2U;
+inline constexpr uint8_t kStandalonePowerValid = 128U;
+
+// Each bank is one verified NVS word. A broken filter record cannot disable other banks.
+struct CodyAudioMixSnapshot {
+    static constexpr unsigned kBankSize = 4;
+    static constexpr unsigned kBanks = 4;
+    uint8_t values[kBankSize * kBanks]{};
+    esp_err_t errors[kBanks]{ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_STATE};
+};
+
 struct CodyPreferencesSnapshot : ComponentSnapshot {
     bool shake_to_wake = false;
     bool sounds_enabled = false;
@@ -1092,7 +1112,12 @@ struct CodyPreferencesSnapshot : ComponentSnapshot {
     esp_err_t counter_mode_error = ESP_ERR_INVALID_STATE;
     esp_err_t counter_pin_error = ESP_ERR_INVALID_STATE;
     bool weekly_alarm_enabled = false;
-    bool weekly_alarm_valid = false;
+    // Keep this group in one byte to preserve the display worker's 256-byte snapshot budget.
+    bool weekly_alarm_valid : 1 = false;
+    bool clock_mode_enabled : 1 = false;
+    bool side_buttons_enabled : 1 = false;
+    bool side_buttons_valid : 1 = false;
+    uint8_t standalone_power = 0;
     esp_err_t weekly_alarm_error = ESP_ERR_INVALID_STATE;
     // Both perimeter switches share one aligned group with their independent errors.
     bool assistant_quota_ring_enabled = false;
@@ -1162,6 +1187,9 @@ struct CodyCharacterThemeObservation {
 static_assert(sizeof(CodyCharacterThemeObservation) <= 8, "Character theme must remain compact");
 
 struct DeviceSnapshot {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    CodyAudioMixSnapshot cody_audio_mix{};
+#endif
     CodyIdleObservation cody_idle{};
     CodyEventVisualObservation cody_event_visual{};
     CodyParallaxObservation cody_parallax{};
@@ -1257,6 +1285,7 @@ struct PowerControlObservation {
     InputSnapshot input;
     ImuSnapshot imu;
     VoiceSnapshot voice;
+    uint8_t standalone_power = 0;
 };
 
 // Read again after wake: the earlier control sample predates panel restoration.
@@ -1414,6 +1443,14 @@ public:
     // observation: Coherent, bounded options projection; assigned only after a successful read.
     // Exception: Returns the original snapshot lock/release error.
     esp_err_t readCodyOptionsObservation(CodyOptionsObservation &observation) const;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // mix: Compact per-source settings, never read with the perimeter projection.
+    // Exception: Preserves lock or release errors.
+    esp_err_t readCodyAudioMix(CodyAudioMixSnapshot &mix) const;
+    // mix: Verified settings and independent bank errors from the settings worker.
+    // Exception: Returns the original publication error.
+    esp_err_t reportCodyAudioMix(const CodyAudioMixSnapshot &mix);
+#endif
     // observation: Receives the separately published idle policy under the snapshot lock.
     // Exception: Returns the original synchronization error.
     esp_err_t readCodyIdleObservation(CodyIdleObservation &observation) const;

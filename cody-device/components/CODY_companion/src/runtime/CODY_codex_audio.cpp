@@ -15,6 +15,7 @@
  * VBWR E */
 
 #include "CODY_codex_audio.hpp"
+#include "CODY_audio_mix.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_platform.h"
 #include "esp_log.h"
@@ -94,7 +95,7 @@ esp_err_t notify_codex_audio(CodexAudioCue cue, CodexAudioStatus &status, lunash
     const lunashell_audio_request_t request{selected->samples, selected->sample_count,
         selected->sample_rate_hz, static_cast<uint32_t>(cue), LUNASHELL_AUDIO_CODEX, cue_kind(cue), 1, 0,
         LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0, role};
-    const esp_err_t error = LUNASHELL_audio_submit(&request, &owner);
+    const esp_err_t error = submit_audio_cue(request, owner, PreferenceId::AlertLevel);
     copy_status(owner, status);
     return error;
 }
@@ -130,7 +131,7 @@ esp_err_t notify_codex_audio_sequence(CodexAudioCue cue, uint8_t repetitions,
         selected->sample_rate_hz, static_cast<uint32_t>(cue), LUNASHELL_AUDIO_CODEX,
         LUNASHELL_CODEX_CUE_NOTICE, repetitions, gap_ms, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0,
         false, 0, 0, LUNASHELL_AUDIO_MIX_NOTICE};
-    const auto error = LUNASHELL_audio_submit(&request, &owner);
+    const auto error = submit_audio_cue(request, owner, PreferenceId::AlertLevel);
     copy_status(owner, status);
     return error;
 }

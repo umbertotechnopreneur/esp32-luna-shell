@@ -20,7 +20,6 @@ struct TextEntry {
     TextEntryMode mode = TextEntryMode::Letters;
     uint8_t page = 0;
     bool uppercase = false;
-    bool hide_back = false;
 };
 
 struct TextEntryView {

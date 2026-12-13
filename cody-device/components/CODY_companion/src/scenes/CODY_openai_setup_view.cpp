@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include "CODY_typography.hpp"
+#include "CODY_onboarding.hpp"
 #include "CODY_ui_components.hpp"
 
 namespace CODY {
@@ -190,10 +191,12 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
         break;
     }
     if (error != ESP_OK) return error;
+    const auto accent = standalone_ui_accent();
     for (const Button &button : page_buttons(model.page)) {
         if (button.action == Control::None) continue;
         auto &face = view.buttons[view.button_count];
-        error = UI::prepare_keyboard_action(face, Typography::system(), button.caption, button.bounds, button.tone, 24);
+        error = UI::prepare_choice(face, Typography::system(), button.caption, button.bounds, accent,
+            button.tone == Tone::Primary || button.tone == Tone::Positive, true);
         if (error != ESP_OK) return error;
         ++view.button_count;
     }

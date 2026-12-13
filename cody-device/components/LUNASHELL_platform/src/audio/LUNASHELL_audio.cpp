@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <cmath>
@@ -920,28 +921,17 @@ esp_err_t access_user_audio_control(bool input, bool write, uint8_t requested, u
     if (mutex == nullptr) return ESP_ERR_NO_MEM;
     bool audio_locked = false;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
-    // A single try every few seconds can repeatedly land during an RX read.
-    // Give the settings worker a short window to catch a gap between reads;
-    // never hold the feed guard while waiting for the playback/codec mutex.
-    std::unique_lock<std::mutex> voice_guard(LUNASHELL::voice_capture_guard(), std::defer_lock);
+    // Join the wait queue for the end of a read. Tick polling can miss every
+    // inter-block gap. Never wait for the speaker while holding the RX guard.
+    std::unique_lock<std::timed_mutex> voice_guard(LUNASHELL::voice_capture_guard(), std::defer_lock);
     if (input) {
-        const int64_t deadline_us = esp_timer_get_time() + 40000;
-        do {
-            if (voice_guard.try_lock()) {
-                if (xSemaphoreTake(mutex, 0) == pdTRUE) {
-                    audio_locked = true;
-                    break;
-                }
-                voice_guard.unlock();
-            }
-            vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(1)));
-        } while (esp_timer_get_time() < deadline_us);
-        if (!audio_locked) return ESP_ERR_NOT_FINISHED;
+        if (!voice_guard.try_lock_for(std::chrono::milliseconds(40))) return ESP_ERR_NOT_FINISHED;
+        if (xSemaphoreTake(mutex, 0) != pdTRUE) return ESP_ERR_NOT_FINISHED;
+        audio_locked = true;
     }
 #endif
-    // Settings must not delay startup or a live capture/playback owner. The
-    // caller retains the busy result and can retry when the route is available.
-    if (!audio_locked && xSemaphoreTake(mutex, 0) != pdTRUE) return ESP_ERR_NOT_FINISHED;
+    // Allow a short touch cue to finish. Longer playback keeps the busy result.
+    if (!audio_locked && xSemaphoreTake(mutex, pdMS_TO_TICKS(40)) != pdTRUE) return ESP_ERR_NOT_FINISHED;
     if (s_standby.load(std::memory_order_acquire) || s_audio_state_poisoned.load(std::memory_order_acquire) ||
         (input ? !s_microphone_open : !s_speaker_open)) {
         audio_unlock(mutex);
@@ -1281,7 +1271,7 @@ extern "C" esp_err_t LUNASHELL_audio_capture_pcm16(
         return error;
     }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
-    std::unique_lock<std::mutex> voice_guard(LUNASHELL::voice_capture_guard(), std::try_to_lock);
+    std::unique_lock<std::timed_mutex> voice_guard(LUNASHELL::voice_capture_guard(), std::try_to_lock);
     if (!voice_guard.owns_lock() || LUNASHELL_voice_afe_capture_active()) return ESP_ERR_NOT_FINISHED;
 #endif
     SemaphoreHandle_t mutex = audio_mutex();
@@ -1371,7 +1361,7 @@ static esp_err_t capture_pcm16_channels_owned(
         return error;
     }
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
-    std::unique_lock<std::mutex> voice_guard(LUNASHELL::voice_capture_guard(), std::try_to_lock);
+    std::unique_lock<std::timed_mutex> voice_guard(LUNASHELL::voice_capture_guard(), std::try_to_lock);
     if (!voice_guard.owns_lock() || LUNASHELL_voice_afe_capture_active()) return ESP_ERR_NOT_FINISHED;
 #endif
     SemaphoreHandle_t mutex = audio_mutex();
@@ -2995,10 +2985,11 @@ esp_err_t reap_finished_speech_stream()
 
 // source_rate_hz: Actual mono PCM clock supplied by the producer.
 // request_id: Nonzero identity owned by the speech worker.
+// volume_percent: Per-utterance level from 1 through 100, relative to the speaker master.
 // Exception: Reserves one mixer voice and returns original format, lifecycle or codec errors.
-extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint32_t request_id)
+extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint32_t request_id, uint8_t volume_percent)
 {
-    if (source_rate_hz < 8000 || source_rate_hz > 48000 || request_id == 0)
+    if (source_rate_hz < 8000 || source_rate_hz > 48000 || request_id == 0 || !volume_percent || volume_percent > 100)
         return reject_playback("Speech format", ESP_ERR_INVALID_ARG, source_rate_hz, 0);
     TaskHandle_t expected = nullptr;
     const TaskHandle_t owner = xTaskGetCurrentTaskHandle();
@@ -3031,7 +3022,7 @@ extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint3
         if (error == ESP_OK) {
             s_speech_audio = session;
             s_audio_stream_rate.store(session.transport_rate, std::memory_order_release);
-            s_audio_stream_gain.store(1000, std::memory_order_release);
+            s_audio_stream_gain.store(volume_percent * 10U, std::memory_order_release);
             commit_audio_stream_slot(session.generation);
         }
     }
@@ -3056,7 +3047,8 @@ extern "C" esp_err_t LUNASHELL_audio_begin_speech(uint32_t source_rate_hz, uint3
 // Exception: Returns any normal speech admission failure.
 esp_err_t LUNASHELL::begin_conversation_speech(uint32_t request, uint32_t &generation)
 {
-    const auto error = LUNASHELL_audio_begin_speech(16000, request);
+    // Conversation gain is already applied to the queue copy before admission.
+    const auto error = LUNASHELL_audio_begin_speech(16000, request, 100);
     if (error == ESP_OK) generation = s_speech_audio.generation;
     return error;
 }

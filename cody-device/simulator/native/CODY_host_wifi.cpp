@@ -18,6 +18,7 @@ bool s_connection_configured = false;
 esp_err_t s_connection_error = ESP_ERR_NOT_SUPPORTED;
 LUNASHELL::WifiSnapshot s_connected{};
 bool s_protected = false;
+bool s_defer_dhcp = false;
 }
 
 // result: Explicit terminal synthetic scan, not acquired from host Wi-Fi.
@@ -54,6 +55,7 @@ esp_err_t CODY::host_onboarding::configure_wifi_connection(const LUNASHELL::Wifi
         std::memchr(result.ip_address, '\0', sizeof(result.ip_address)) == nullptr)) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_mutex);
     s_connected = result;
+    s_defer_dhcp = false;
     s_connection_error = error;
     s_connection_configured = true;
     return ESP_OK;
@@ -215,6 +217,31 @@ extern "C" esp_err_t LUNASHELL_wifi_start_scan(void)
     return snapshots.reportWifiScan(terminal);
 }
 
+// defer: 1 to pause a simulated join before DHCP, 0 to deliver the lease and request network time.
+// Exception: Rejects non-scenario observations and preserves the first publication or clock error.
+CODY_HOST_WIFI_API esp_err_t cody_host_wifi_defer_dhcp(int defer)
+{
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_connection_configured || (defer != 0 && defer != 1)) return ESP_ERR_INVALID_ARG;
+    if (defer) {
+        s_defer_dhcp = true;
+        return ESP_OK;
+    }
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    LUNASHELL::HardwareStatus status{};
+    auto error = snapshots.readHardwareStatus(status);
+    if (error != ESP_OK) return error;
+    auto &wifi = status.wifi;
+    if (!s_defer_dhcp || !wifi.connected || wifi.ip_acquired || !wifi.bssid_valid ||
+        std::strcmp(wifi.ssid, s_connected.ssid) != 0 ||
+        std::memcmp(wifi.bssid, s_connected.bssid, sizeof(wifi.bssid)) != 0) return ESP_ERR_INVALID_STATE;
+    s_defer_dhcp = false;
+    wifi.ip_acquired = true;
+    std::memcpy(wifi.ip_address, s_connected.ip_address, sizeof(wifi.ip_address));
+    error = snapshots.reportWifi(wifi);
+    return error == ESP_OK ? CODY::host_onboarding::start_simulated_network_time(wifi.association_count) : error;
+}
+
 // ssid: Explicit synthetic SSID, never forwarded to the host OS.
 // password: Borrowed simulated credential, never logged or persisted.
 // persist: If true, the synthetic profile identity is committed to host-only NVS.
@@ -233,7 +260,6 @@ extern "C" esp_err_t LUNASHELL_wifi_connect_selected(const char *ssid, const cha
         return ESP_ERR_INVALID_STATE;
     if (s_protected) {
         if (selection->security != LUNASHELL_WIFI_SELECTED_WPA2) return ESP_ERR_INVALID_ARG;
-        if (std::strcmp(password, "CodyDemo42") != 0) return ESP_FAIL;
     } else if (selection->security != LUNASHELL_WIFI_SELECTED_OPEN || password[0] != '\0') {
         return ESP_ERR_INVALID_ARG;
     }
@@ -244,6 +270,19 @@ extern "C" esp_err_t LUNASHELL_wifi_connect_selected(const char *ssid, const cha
     if (error != ESP_OK) return error;
     const auto &old = observation.radios.wifi;
     if (old.connect_attempt_count == UINT32_MAX || old.association_count == UINT32_MAX) return ESP_ERR_INVALID_STATE;
+    if (s_protected && std::strcmp(password, "CodyDemo42") != 0) {
+        // Admission succeeded. The later station event reports an authentication failure.
+        LUNASHELL::WifiSnapshot rejected{};
+        rejected.connection_state_valid = rejected.started = rejected.connect_requested = true;
+        rejected.connect_attempt_count = old.connect_attempt_count + 1;
+        rejected.association_count = old.association_count;
+        rejected.disconnect_count = old.disconnect_count + 1;
+        rejected.last_disconnect_reason = 202; // ESP-IDF WIFI_REASON_AUTH_FAIL.
+        rejected.disconnect_cause = LUNASHELL::WifiDisconnectCause::Authentication;
+        rejected.last_error = ESP_FAIL;
+        std::memcpy(rejected.ssid, s_connected.ssid, sizeof(rejected.ssid));
+        return snapshots.reportWifi(rejected);
+    }
     if (persist) {
         nvs_handle_t handle = 0;
         error = nvs_open("CODY_sim_wifi", NVS_READWRITE, &handle);
@@ -258,6 +297,13 @@ extern "C" esp_err_t LUNASHELL_wifi_connect_selected(const char *ssid, const cha
     auto result = s_connected;
     result.connect_attempt_count = old.connect_attempt_count + 1;
     result.association_count = old.association_count + 1;
+    result.connect_requested = true;
+    result.disconnect_count = old.disconnect_count;
+    if (s_defer_dhcp) {
+        result.ip_acquired = false;
+        result.ip_address[0] = '\0';
+        result.rssi_valid = false;
+    }
     result.rssi_sampled_at_us = esp_timer_get_time();
     result.last_attempt_at_us = result.last_success_at_us = result.rssi_sampled_at_us;
     result.credentials_configured = persist;

@@ -3348,6 +3348,7 @@ esp_err_t DeviceSnapshotService::readPowerControlObservation(
         .input = s_snapshot.input,
         .imu = s_snapshot.imu,
         .voice = s_snapshot.voice,
+        .standalone_power = s_snapshot.cody_preferences.standalone_power,
     };
     const int64_t ttl_us = measured_sample_ttl_us(s_snapshot);
     const esp_err_t release_error = give_snapshot_mutex("power control read");
@@ -3664,6 +3665,20 @@ esp_err_t DeviceSnapshotService::readMotionPowerObservation(
     observation = copy;
     return ESP_OK;
 }
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// mix: Receives the settings owner's source trims independently of general preferences.
+// Exception: Preserves snapshot lock and release errors without exposing partial data.
+esp_err_t DeviceSnapshotService::readCodyAudioMix(CodyAudioMixSnapshot &mix) const
+{
+    const auto error = take_snapshot_mutex(kSnapshotMutexTimeoutTicks, "audio mix read");
+    if (error != ESP_OK) return error;
+    const auto copy = s_snapshot.cody_audio_mix;
+    const auto release = give_snapshot_mutex("audio mix read");
+    if (release == ESP_OK) mix = copy;
+    return release;
+}
+#endif
 
 // observation: Receives only the settings owner's compact idle policy.
 // Exception: Returns the original snapshot lock or release failure.

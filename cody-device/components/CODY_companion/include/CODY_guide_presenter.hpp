@@ -2,6 +2,7 @@
 
 #include "CODY_onboarding_catalog.hpp"
 #include "CODY2D_text.hpp"
+#include "sdkconfig.h"
 
 namespace CODY {
 
@@ -16,8 +17,38 @@ struct GuidePresentation {
     GuideFooter footer = GuideFooter::None;
 };
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// Keep stored tour identities stable when inserting the tilt lesson after the welcome.
+struct TutorialSlide {
+    OptionsPage page;
+    const char *title;
+    const char *caption;
+    const char *hint;
+};
+inline constexpr TutorialSlide kTutorial[] = {
+    {OptionsPage::GuideButtons, "Meet Cody", "Press BOOT for Menu", "Tap or swipe to continue"},
+    {OptionsPage::GuideSofia, "Tilt to turn", "Tilt left or right and hold.", "Level Cody after each turn."},
+    {OptionsPage::GuideTouch, "Personalize Cody", "Choose a name and a color", nullptr},
+    {OptionsPage::GuideOffline, "Connect to Wi-Fi", "Choose a network", "You can do it later"},
+    {OptionsPage::GuideThanks, "Link Codex", "Scan the QR code", "Approve on your phone"},
+};
+inline constexpr uint8_t kTutorialCount = sizeof(kTutorial) / sizeof(kTutorial[0]);
+
+// page: Stored page identity. Titles and transitions use the same display order.
+// Exception: None. Returns kTutorialCount for an unknown page.
+constexpr uint8_t tutorial_index(OptionsPage page)
+{
+    for (uint8_t i = 0; i < kTutorialCount; ++i) if (kTutorial[i].page == page) return i;
+    return kTutorialCount;
+}
+
+// page: Stable guide identity shared with the first-run illustrations.
+// Exception: None. Non-guide pages have no manual guide heading.
+const char *standalone_guide_title(OptionsPage page);
+#endif
+
 // page: Explicit catalog identity of the guide page.
-// first_run: Whether skipping/completing the tour has persistent meaning.
+// first_run: Selects the illustrated tour, including a manual replay on Standalone.
 // qr_available: Confirmed availability of the already encoded project QR.
 // save_error: Last actual progress-write result, preserved separately from QR availability.
 // presentation: Caller-owned display scratch; lines borrow immutable literal text and fonts.

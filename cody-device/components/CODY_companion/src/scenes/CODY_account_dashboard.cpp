@@ -1,4 +1,5 @@
 #include "CODY_account_dashboard.hpp"
+#include "CODY_flip_face.hpp"
 #include "CODY_title_style.hpp"
 #include "CODY_typography.hpp"
 #include "CODY_theme_generated.hpp"
@@ -603,7 +604,8 @@ esp_err_t add_credit_tiles(AccountDashboardPresentation &presentation, const cha
         const char digit[]{text[i], '\0'};
         const auto x = static_cast<uint16_t>(left + i * kCreditTileStep);
         const auto error = add_caption(presentation, *presentation.title_font, digit,
-            {x, top, kCreditTileWidth, kCreditTileHeight}, kWhite);
+            {x, top, kCreditTileWidth, kCreditTileHeight},
+            presentation.page == Page::MeterCredits ? FlipFace::kInk : kWhite);
         if (error != ESP_OK) return error;
     }
     presentation.credit_tile_count = count;
@@ -997,8 +999,10 @@ esp_err_t draw_credit_tiles(const AccountDashboardPresentation &presentation,
         face.enabled = true;
         face.top_color = Theme::firmware_reset_countdown_tiletop;
         face.bottom_color = Theme::firmware_reset_countdown_tilebottom;
+        if (presentation.page == Page::MeterCredits) face = FlipFace::plate(face.bounds);
         auto error = CODY2D::draw_capsule_rows(face, strip, first_row, first_column);
         if (error != ESP_OK) return error;
+        if (presentation.page == Page::MeterCredits) continue;
         constexpr auto hinge = Theme::firmware_reset_countdown_hinge;
         draw_bar({{x, static_cast<uint16_t>(top + kCreditTileHeight / 2U), kCreditTileWidth, 1},
             hinge, hinge}, strip, first_row, first_column);
@@ -1052,6 +1056,14 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
         const auto &caption = presentation.captions[index];
         error = index == 0 ? ESP_OK : caption.scale > 1 ? draw_scaled_caption(caption, strip, first_row, first_column) :
             CODY2D::draw_text_rows(caption.line, caption.line.text.length, strip, first_row, first_column);
+    }
+    if (presentation.page == Page::MeterCredits && presentation.credit_tile_count != 0) {
+        const auto left = credit_tiles_left(presentation.credit_tile_count);
+        for (uint8_t i = 0; error == ESP_OK && i < presentation.credit_tile_count; ++i) {
+            const auto x = static_cast<uint16_t>(left + i * kCreditTileStep);
+            error = FlipFace::draw_hinge({x, presentation.credit_tile_top, kCreditTileWidth, kCreditTileHeight},
+                strip, first_row, first_column);
+        }
     }
     if (error == ESP_OK && presentation.context_page) {
         error = draw_chat_title(presentation.chat_title, strip, first_row, first_column);

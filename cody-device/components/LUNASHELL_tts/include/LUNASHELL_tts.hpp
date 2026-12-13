@@ -31,6 +31,7 @@ struct SpeechRequest {
     uint16_t words_per_minute = 145;
     uint8_t pitch = 40;
     uint8_t pitch_range = 20;
+    uint8_t volume_percent = 100;
 };
 
 struct SpeechEventIdentity {

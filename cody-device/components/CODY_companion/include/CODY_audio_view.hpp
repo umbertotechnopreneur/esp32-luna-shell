@@ -5,13 +5,17 @@
 #include "CODY2D_controls.hpp"
 #include "CODY_scene.hpp"
 #include "LUNASHELL_device_snapshot.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_audio_test.hpp"
+#endif
 
 namespace CODY {
 
 enum class MicrophoneLevelState : uint8_t { Unavailable, Waiting, Stale, Failed, Current };
 enum class AudioPage : uint8_t { Combined, Speaker, Microphone };
 enum class AudioAdjustment : uint8_t {
-    None, VolumeDown, VolumeUp, GainDown, GainUp, VolumeMax, GainMax, ShowSpeaker, ShowMicrophone
+    None, VolumeDown, VolumeUp, GainDown, GainUp, VolumeMax, GainMax, ShowSpeaker, ShowMicrophone,
+    TestSound, Record, Stop, Play
 };
 
 // Display-owned projection only; acquisition and freshness belong to the snapshot owner.
@@ -27,9 +31,12 @@ struct AudioView {
     // The first level is the measured speaker mean; the next two are microphone channels.
     std::array<Level, 3> levels{};
     std::array<CODY2D::TextLine, 8> captions{};
-    std::array<std::array<char, 20>, 3> readouts{};
+    std::array<std::array<char, 16>, 3> readouts{};
     std::array<std::array<char, 20>, 3> labels{};
     std::array<char, 24> legend{};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    AudioTestState test{};
+#endif
     CODY2D::CapsuleControl close{};
 #if CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
     CODY2D::TextLine voice_tools{};

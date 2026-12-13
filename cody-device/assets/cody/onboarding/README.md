@@ -26,11 +26,15 @@ The built-in ImageGen prompts for the original images were:
 
 ## Tutorial Standalone
 
-The firmware embeds four opaque 233 × 233 slides, each using 54,801 bytes including its palette. It expands them to the full 466 × 466 panel and draws captions and controls over the art.
+The firmware embeds five opaque 233 × 233 slides, each using 54,801 bytes including its palette. It expands them to the full 466 × 466 panel and draws captions and controls over the art.
 
 The built-in ImageGen prompt set used a square composition for the round panel, a dark background, blue lighting, and dark space for the heading and captions. The subjects were a [touch ripple](source/oobe-controls.png), [color swatches](source/oobe-personalize.png), a [glass Wi-Fi symbol](source/oobe-wifi.png), and a [phone linking to a round device](source/oobe-codex.png).
 
-Regenerate the four slides with `scripts/device.ps1 generate -Generator cody-onboarding-art -ToolArguments @('--standalone')`.
+The second slide uses a dedicated [tilt illustration](source/oobe-tilt.png). The simulator and firmware load the same indexed artwork. The built-in ImageGen prompt for this slide follows.
+
+> Square full-bleed illustration asset for the tilt gesture tutorial of a tiny round-display device. No words, letters, digits, logo, outer UI ring or UI labels. A single elegant circular dark glass puck, viewed from slightly above, visibly tilted to the right like a coin tipping on a table with the right edge lower, subtle violet rim, warm glint and a very simple luminous periwinkle blue right arrow partially filled with cyan on its glass face. 2 slim curved violet motion trails on its high left side show rotation. Restrained premium 3D product icon, subtle purple diffused pool of light behind it on an almost black very dark indigo backdrop #080812. Perfectly horizontal centered composition. The entire single small illuminated object including highlights sits ONLY between 30 percent and 62 percent down the image and between 22 and 78 percent of image width, at image center. Top 28 percent AND bottom 36 percent are empty uninterrupted flat near-black negative space for later type. Clear silhouette at 120 pixels. No straps, no hands, no people, no other objects, no text, no buttons or captions.
+
+Regenerate the five slides with `scripts/device.ps1 generate -Generator cody-onboarding-art -ToolArguments @('--standalone')`.
 
 ---
 

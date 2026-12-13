@@ -15,6 +15,7 @@
  * VBWR E */
 
 #include "CODY_personality_audio.hpp"
+#include "CODY_audio_mix.hpp"
 #include "CODY_personality_config.hpp"
 #include "LUNASHELL_platform.h"
 #include "personality_audio.hpp"
@@ -148,7 +149,7 @@ esp_err_t notify_personality_audio(PersonalityCue cue, PersonalityAudioStatus &s
     const lunashell_audio_request_t request{selected->samples, selected->sample_count,
         selected->sample_rate_hz, static_cast<uint32_t>(cue), LUNASHELL_AUDIO_PERSONALITY,
         LUNASHELL_CODEX_CUE_ACTIVITY, 1, 0, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
-    const esp_err_t error = LUNASHELL_audio_submit(&request, &owner);
+    const esp_err_t error = submit_audio_cue(request, owner, PreferenceId::MuseLevel);
     copy_status(owner, status);
     return error;
 }
@@ -165,7 +166,7 @@ esp_err_t notify_idle_whistle_audio(PersonalityAudioStatus &status)
     const lunashell_audio_request_t request{kIdleWhistle.data(), kIdleWhistle.size(), 16000,
         static_cast<uint32_t>(IdleSceneId::Whistle), LUNASHELL_AUDIO_PERSONALITY,
         LUNASHELL_CODEX_CUE_ACTIVITY, 1, 0, LUNASHELL_AUDIO_WAVE_PCM, 0, 1000, 0, 0, 0, 0, false, 0, 0};
-    const esp_err_t error = LUNASHELL_audio_submit(&request, &owner);
+    const esp_err_t error = submit_audio_cue(request, owner, PreferenceId::MuseLevel);
     copy_status(owner, status);
     return error;
 }

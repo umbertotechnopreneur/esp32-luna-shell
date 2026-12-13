@@ -1,5 +1,6 @@
 #include "sdkconfig.h"
 #include "CODY_reset_countdown.hpp"
+#include "CODY_flip_face.hpp"
 #include "CODY_title_style.hpp"
 #include "CODY_theme_generated.hpp"
 #include "CODY_ui_components.hpp"
@@ -255,6 +256,9 @@ esp_err_t draw_tile(const ResetCountdownPresentation::Tile &tile, uint16_t progr
         error = CODY2D::draw_text_rows(value, value.text.length, strip, first_row, first_column);
     }
     if (error != ESP_OK) { return error; }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    return FlipFace::draw_hinge(face, strip, first_row, first_column);
+#else
     error = fill_clipped(strip, first_row, first_column,
         {static_cast<uint16_t>(face.x + 1U), static_cast<uint16_t>(hinge - 1U),
          static_cast<uint16_t>(face.width - 2U), 2}, 0);
@@ -265,6 +269,7 @@ esp_err_t draw_tile(const ResetCountdownPresentation::Tile &tile, uint16_t progr
     if (error != ESP_OK) { return error; }
     return fill_clipped(strip, first_row, first_column,
         {static_cast<uint16_t>(face.x + face.width - 4U), pin_top, 3, 10}, kHinge);
+#endif
 }
 
 // state: Immutable presentation retained through all native content callbacks.
@@ -347,21 +352,27 @@ esp_err_t prepare_tiles(ResetCountdownPresentation &presentation, const ResetCou
         auto &tile = presentation.tiles[index];
         const uint16_t left = static_cast<uint16_t>(73U + index * 82U);
         const CODY2D::Rect bounds{left, kFaceTop, kFaceWidth, kFaceHeight};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        tile.face = FlipFace::plate(bounds);
+        constexpr auto digit_ink = FlipFace::kInk;
+#else
         tile.face = {};
         tile.face.bounds = bounds;
         tile.face.top_color = kTileTop;
         tile.face.bottom_color = kTileBottom;
         tile.face.corner_radius = 9;
+        constexpr auto digit_ink = kWhite;
+#endif
         tile.previous.line = {};
         char digits[11]{};
         std::snprintf(digits, sizeof(digits), "%02u", current[index]);
         const auto &font = current[index] > 999 ? body_font : title_font;
-        esp_err_t error = prepare_caption(tile.value, font, digits, bounds, kWhite);
+        esp_err_t error = prepare_caption(tile.value, font, digits, bounds, digit_ink);
         if (error != ESP_OK) { return error; }
         if (animate && current[index] != previous[index]) {
             std::snprintf(digits, sizeof(digits), "%02u", previous[index]);
             const auto &old_font = previous[index] > 999 ? body_font : title_font;
-            error = prepare_caption(tile.previous, old_font, digits, bounds, kWhite);
+            error = prepare_caption(tile.previous, old_font, digits, bounds, digit_ink);
             if (error != ESP_OK) { return error; }
         }
         error = add_caption(presentation, body_font, kUnits[index], {left, 252, kFaceWidth, 28}, kMuted);
@@ -457,6 +468,11 @@ bool same_view(const ResetCountdownView &left, const ResetCountdownView &right)
 // angle: Clockwise radians from twelve o'clock, excluding one full revolution.
 uint16_t perimeter_color(float angle)
 {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    constexpr auto violet = UI::ElectricBlue::rgb565(0xc565f0);
+    constexpr auto blue = UI::ElectricBlue::rgb565(0x43a8ff);
+    return CODY2D::blend_rgb565(blue, violet, static_cast<uint8_t>(angle * 255.f / kTau));
+#else
     constexpr uint16_t stops[]{Theme::perimeter_assistant_quota_stops_0, Theme::perimeter_assistant_quota_stops_1,
         Theme::perimeter_assistant_quota_stops_2, Theme::perimeter_assistant_quota_stops_3,
         Theme::perimeter_assistant_quota_stops_4};
@@ -464,6 +480,7 @@ uint16_t perimeter_color(float angle)
     const unsigned index = std::min(static_cast<unsigned>(sample), 3U);
     const auto level = static_cast<uint8_t>((sample - index) * 255.f);
     return CODY2D::blend_rgb565(stops[index + 1U], stops[index], level);
+#endif
 }
 } // namespace
 
@@ -543,6 +560,9 @@ esp_err_t draw_device_perimeter_rows(uint16_t remaining, int8_t battery_percent,
     const float battery_start = kTau * (100 - battery_percent) / 100.f;
     const float outer_edge = remaining > 0 ? kOuterEdge : kBatteryOuterEdge;
     const float inner_edge = show_battery ? kBatteryInnerEdge : kInnerEdge;
+    const float far_x = std::max(std::abs(first_column + .5f - kCenter), std::abs(right - .5f - kCenter));
+    const float far_y = std::max(std::abs(first_row + .5f - kCenter), std::abs(bottom - .5f - kCenter));
+    if (far_x * far_x + far_y * far_y <= inner_edge * inner_edge) return ESP_OK;
     for (int y = first_row; y < bottom; ++y) {
         const float dy = y + .5f - kCenter;
         const float outer_square = outer_edge * outer_edge - dy * dy;
@@ -585,9 +605,16 @@ esp_err_t draw_device_perimeter_rows(uint16_t remaining, int8_t battery_percent,
             } else if (!battery_pixel) {
                 // The erased arc grows clockwise from twelve as allowance is consumed.
                 const float fill = remaining == 10000 ? 1.f : (angle - quota_start) * radius + .5f;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+                const auto color = perimeter_color(angle);
+                const auto track = CODY2D::blend_rgb565(color, UI::ElectricBlue::canvas, 39);
+                foreground = CODY2D::blend_rgb565(color, track,
+                    static_cast<uint8_t>(std::clamp(fill, 0.f, 1.f) * 255.f));
+#else
                 alpha = std::min(alpha, fill);
                 if (alpha <= 0.f) { continue; }
                 foreground = perimeter_color(angle);
+#endif
             }
             auto &pixel = strip.pixels[(y - first_row) * strip.stride + x - first_column];
             const uint16_t background = CODY2D::rgb565_stored_to_native(pixel, strip.byte_order);

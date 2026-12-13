@@ -25,6 +25,7 @@
 #include "LUNASHELL_settings.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "bsp/display.h"
@@ -49,6 +50,13 @@ constexpr uint32_t kDisplayOperationLockTimeoutMs = 1500;
 constexpr uint32_t kDisplayOperationLockTimeoutMs = 1000;
 #endif
 std::mutex s_brightness_mutex;
+std::atomic<bool> s_battery_dimming{false};
+
+// configured: Persisted user brightness in percent.
+uint32_t active_brightness(uint32_t configured)
+{
+    return s_battery_dimming.load(std::memory_order_acquire) ? (configured * 85U + 50U) / 100U : configured;
+}
 
 class DisplayOperationLock {
 public:
@@ -211,7 +219,7 @@ esp_err_t transition_power_mode_locked(
     }
     const uint32_t target_brightness =
         mode == LUNASHELL_DISPLAY_POWER_ACTIVE
-            ? configured_brightness
+            ? active_brightness(configured_brightness)
             : mode == LUNASHELL_DISPLAY_POWER_DIMMED
                 ? configured_brightness *
                       kDimmedBrightnessNumerator /
@@ -368,8 +376,9 @@ extern "C" esp_err_t LUNASHELL_display_set_brightness_percent(uint32_t percent)
         return read_error;
     }
 
+    const uint32_t applied = active_brightness(percent);
     const esp_err_t display_error =
-        bsp_display_brightness_set(static_cast<int>(percent));
+        bsp_display_brightness_set(static_cast<int>(applied));
     if (display_error != ESP_OK) {
         publish_brightness(previous_percent, display_error);
         ESP_LOGE(
@@ -403,7 +412,7 @@ extern "C" esp_err_t LUNASHELL_display_set_brightness_percent(uint32_t percent)
         return persist_error;
     }
 
-    publish_brightness(percent, ESP_OK);
+    publish_brightness(applied, ESP_OK);
     publish_configured_brightness(percent, ESP_OK);
     LUNASHELL::DeviceSnapshotService::instance().reportDisplayPowerMode(
         LUNASHELL::UiHardwareSnapshot::DisplayPowerMode::Active,
@@ -580,6 +589,12 @@ extern "C" esp_err_t LUNASHELL_display_prepare_dark_frame(void)
     LUNASHELL::DeviceSnapshotService::instance().reportDisplayPowerMode(
         LUNASHELL::UiHardwareSnapshot::DisplayPowerMode::DisplayOff, ESP_OK);
     return ESP_OK;
+}
+
+// enabled: Whether the next active brightness application uses the battery adjustment.
+extern "C" void LUNASHELL_display_set_battery_dimming(bool enabled)
+{
+    s_battery_dimming.store(enabled, std::memory_order_release);
 }
 
 extern "C" esp_err_t LUNASHELL_display_set_power_mode(

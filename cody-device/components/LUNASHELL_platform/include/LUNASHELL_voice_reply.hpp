@@ -24,7 +24,7 @@ esp_err_t reset();
 Status status();
 // pcm: Borrowed little-endian mono PCM16 bytes at 16 kHz.
 // frames: Actual decoded frame count, up to kBlockFrames.
-// gain_per_mille: Playback gain from kUnityGain through kMaxPlaybackGain.
+// gain_per_mille: Playback gain from 1 through kMaxPlaybackGain. Muted sources are never queued.
 // Exception: Returns queue or worker admission errors without dropping a block.
 esp_err_t enqueue(const uint8_t *pcm, size_t frames, uint16_t gain_per_mille = kUnityGain);
 // discard: Drop queued network and mixer PCM for this segment. An interrupted

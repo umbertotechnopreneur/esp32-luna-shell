@@ -14,6 +14,13 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 
 ## Standalone 1A on the 1.75C
 
+- Confirm complete lower dial, date, time zone and face changes on all four analog faces. Try both tilt directions with the device upright and with manual rotation at 270 degrees.
+- Confirm Codex phone approval using the physical QR and a real account. Simulator codes only exercise presentation and routing.
+
+- Check **Settings > Audio** on the physical 1.75C. Compare 24 and 30 dB input gain at the same distance and speaker level. Verify both microphone peaks, mute, individual trims and gain readback while wake detection is running.
+- Try **Test sound** and **Rec / Stop / Play** on the physical unit. Check a short clip and the 10 second limit. Compare the same clip before and after a Listen filter change, then confirm standby clears it.
+- Listen to the same local draft with each filter bypassed and enabled. Verify that Send and Transcribe keep the original, that Live interruption works with a low or muted speaker, and that Local voice respects Sounds and quiet hours. [Audio controls](docs/cody/layout.md#standalone-audio)
+
 - With the PC and access point off, verify the first-boot floppy, melody, Muse greeting, release on the portrait, local Home and access to preferences through BOOT.
 - Verify first boot after a Companion installation, retry on a failed meeting write, ordinary restart and explicit replay. Check the speaker with Sounds on and the silent path with Sounds off.
 - Measure free internal RAM, largest internal block and available PSRAM after the first Home frame on the board. Keep runtime measurements separate from the executable and linker section sizes.
@@ -30,6 +37,7 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 - Try a fresh profile and an upgrade from a completed 1A greeting. Accept the default or type a nickname, choose a tint and saturation, then toggle black and white. Check Muse in the preview, on Home and after restart.
 - Interrupt power before and after each confirmation. Check the first unfinished step, retry a failed local write and verify that the owner name and wake cue stay separate from the pet nickname.
 - With the access point and PC off, skip pairing and reach Home. Hear the chosen name with Sounds on and check quiet hours and mute. Later open the supported Wi-Fi and phone provisioning routes, including Back after an unsuccessful connection.
+- Check [Wi-Fi progress](docs/cody/layout.md) on the 1.75C. Retry a rejected password, delay DHCP and test with automatic time both off and on. Keep the IP and Continue visible during an SNTP outage. Confirm a late reply updates only the time caption. Verify the Bluetooth provisioning path separately.
 - Assess the actual rendering and pronunciation on the round display and speaker. Evaluate the Italian resource package separately from the current local English voice.
 
 ## Standalone 1C.1 on the 1.75C

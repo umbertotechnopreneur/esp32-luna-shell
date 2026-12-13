@@ -141,6 +141,15 @@ esp_err_t DeviceSnapshotService::reportCodyPreferences(const CodyPreferencesSnap
     return error;
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// mix: Readback-confirmed values with independent storage errors per bank.
+// Exception: Returns the original snapshot publication error.
+esp_err_t DeviceSnapshotService::reportCodyAudioMix(const CodyAudioMixSnapshot &mix)
+{
+    return update_snapshot([&](DeviceSnapshot &snapshot) { snapshot.cody_audio_mix = mix; });
+}
+#endif
+
 // observation: Exact settings-owner readback or failure, independent of other preferences.
 // Exception: Returns the original snapshot publication error.
 esp_err_t DeviceSnapshotService::reportCodyIdleObservation(const CodyIdleObservation &observation)

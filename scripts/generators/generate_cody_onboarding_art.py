@@ -15,7 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--standalone", action="store_true", help="Generate only the standalone setup slides")
     arguments = parser.parse_args()
-    names = ("oobe-controls", "oobe-personalize", "oobe-wifi", "oobe-codex") if arguments.standalone else ("welcome", "sofia")
+    names = ("oobe-controls", "oobe-tilt", "oobe-personalize", "oobe-wifi", "oobe-codex") if arguments.standalone else ("welcome", "sofia")
     side = SIDE // 2 if arguments.standalone else SIDE
     for name in names:
         with Image.open(ASSETS / "source" / f"{name}.png") as source:

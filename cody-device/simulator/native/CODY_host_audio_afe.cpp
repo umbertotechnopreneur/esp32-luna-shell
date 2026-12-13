@@ -1,5 +1,6 @@
 #include "LUNASHELL_platform.h"
 #include "LUNASHELL_voice_input.hpp"
+#include "../../components/LUNASHELL_platform/src/audio/LUNASHELL_voice_capture_guard.hpp"
 #include <mutex>
 
 // No parameters: the explicit host AFE backend is unavailable, not a physical observation.
@@ -21,9 +22,9 @@ extern "C" esp_err_t LUNASHELL_voice_afe_push_speaker_pcm16(const int16_t *sampl
 
 namespace LUNASHELL {
 // No parameters: the host has one process-lifetime capture exclusion owner.
-std::mutex &voice_capture_guard()
+std::timed_mutex &voice_capture_guard()
 {
-    static std::mutex guard;
+    static std::timed_mutex guard;
     return guard;
 }
 

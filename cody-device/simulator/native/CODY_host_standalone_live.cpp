@@ -2,6 +2,8 @@
 #include "../../components/CODY_companion/src/runtime/CODY_recorded_voice_client.hpp"
 
 #include "CODY_recorded_voice.hpp"
+#include "CODY_audio_test.hpp"
+#include "CODY_codex_pairing.hpp"
 #include "CODY_openai_credential.hpp"
 #include "CODY_settings.hpp"
 #include "CODY_standalone_profile.hpp"
@@ -33,6 +35,9 @@ constexpr size_t kBlock = 320;
 std::mutex s_source_lock;
 LUNASHELL::recorded_voice::Source s_source{};
 std::atomic_bool s_enabled{false};
+std::atomic_bool s_test_mic{false};
+std::atomic_bool s_test_login{false};
+std::atomic<CODY::CodexPairingPhase> s_login_phase{CODY::CodexPairingPhase::Idle};
 std::atomic_uint32_t s_opened{}, s_allowed{}, s_ready{}, s_interrupted{}, s_canceled{}, s_late_rejected{}, s_live_workers{};
 std::array<std::atomic_uint32_t, kSockets> s_markers{};
 constexpr std::array<int16_t, 3> kWakeMarkers{1487, 1879, 2301};
@@ -62,13 +67,53 @@ std::array<uint8_t, kBlock * 2> tone(unsigned socket, unsigned blocks)
 }
 } // namespace
 
+// No parameters. Simulate a previous login only when the test explicitly requests one.
+// Exception: None. No token, physical device or network is used.
+LIVE_HOST_API void cody_host_simulate_existing_login()
+{
+    s_test_login = true;
+    s_login_phase = CODY::CodexPairingPhase::Linked;
+}
+
+namespace CODY {
+// No parameters. Exception: The simulator has no quota transport.
+esp_err_t start_codex_meter() { return ESP_OK; }
+
+// replace_existing: Mirrors the device's explicit replacement confirmation.
+// Exception: A synthetic login requires the explicit host fixture.
+esp_err_t start_codex_pairing(bool replace_existing)
+{
+    if (!s_test_login.load()) return ESP_ERR_NOT_SUPPORTED;
+    if (!replace_existing || s_login_phase == CodexPairingPhase::AwaitingPhone) return ESP_ERR_INVALID_STATE;
+    s_login_phase = CodexPairingPhase::AwaitingPhone;
+    return ESP_OK;
+}
+
+// No parameters. Exception: The offline fixture has no authenticated usage transport.
+esp_err_t refresh_codex_meter() { return ESP_ERR_NOT_SUPPORTED; }
+
+// No parameters. Exception: None. Retire only the simulated request.
+void cancel_codex_pairing() { s_login_phase = CodexPairingPhase::Idle; }
+
+// No parameters. Exception: None. This marker is never a usable authorization code.
+CodexPairingView read_codex_pairing()
+{
+    CodexPairingView view{};
+    view.phase = s_login_phase.load();
+    if (s_test_login.load()) view.meter = CodexMeterPhase::Ready;
+    if (view.phase == CodexPairingPhase::AwaitingPhone) std::strcpy(view.code, "SIMU-LATE");
+    return view;
+}
+} // namespace CODY
+
 namespace LUNASHELL::recorded_voice {
 void bind_source(Source source)
 {
     std::lock_guard<std::mutex> lock(s_source_lock);
     s_source = source;
 }
-bool source_available() { return s_enabled.load(); }
+// No parameters. Exception: None. Synthetic input does not enable the provider.
+bool source_available() { return s_enabled.load() || s_test_mic.load(); }
 } // namespace LUNASHELL::recorded_voice
 
 extern "C" esp_err_t LUNASHELL_wifi_expedite_reconnect(void) { return ESP_ERR_NOT_SUPPORTED; }
@@ -286,6 +331,28 @@ LIVE_HOST_API esp_err_t cody_host_standalone_live_wake_pcm(uint32_t *out, size_t
 {
     if (!out || capacity != s_wake_markers.size()) return ESP_ERR_INVALID_ARG;
     for (size_t i = 0; i < s_wake_markers.size(); ++i) out[i] = s_wake_markers[i].load();
+    return ESP_OK;
+}
+
+// enabled: Permit explicitly injected microphone blocks without linking a provider.
+// Exception: None. Does not open a physical input device or change Wi-Fi.
+LIVE_HOST_API void cody_host_audio_test_mic(bool enabled) { s_test_mic = enabled; }
+
+// out and capacity: Exact test state, retired mixer samples and provider invocation counters.
+// Exception: Reject an invalid output buffer before changing it.
+LIVE_HOST_API esp_err_t cody_host_audio_test_state(uint32_t *out, size_t capacity)
+{
+    if (!out || capacity != 8) return ESP_ERR_INVALID_ARG;
+    const auto test = CODY::read_audio_test();
+    const auto playback = LUNASHELL::voice_reply::status();
+    out[0] = static_cast<uint32_t>(test.phase);
+    out[1] = test.tenths;
+    out[2] = test.ready;
+    out[3] = test.error;
+    out[4] = playback.active;
+    out[5] = playback.retired_frames;
+    out[6] = s_opened.load() + s_transcriptions.load() + s_audio_turns.load() + s_text_turns.load();
+    out[7] = s_review_frames.load();
     return ESP_OK;
 }
 

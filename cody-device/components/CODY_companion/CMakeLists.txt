@@ -102,7 +102,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNA_SHELL_CODY_STANDALONE)
         "src/runtime/CODY_recorded_voice.cpp"
         "src/runtime/CODY_recorded_voice_client.cpp"
         "src/scenes/CODY_openai_setup_view.cpp")
-    foreach(slide IN ITEMS controls personalize wifi codex)
+    foreach(slide IN ITEMS controls tilt personalize wifi codex)
         target_add_binary_data(${COMPONENT_LIB}
             "${PROJECT_DIR}/assets/cody/onboarding/generated/oobe-${slide}.rgb565" BINARY
             RENAME_TO "cody_oobe_${slide}")

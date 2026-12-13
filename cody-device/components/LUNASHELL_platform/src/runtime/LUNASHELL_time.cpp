@@ -53,6 +53,7 @@ std::atomic<bool> s_initialized{false};
 std::mutex s_sntp_request_mutex;
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
 bool s_cody_auto_time_enabled = false;
+esp_err_t s_auto_preference_error = ESP_OK;
 bool s_sntp_configured = false;
 LUNASHELL::ConnectivityObservation s_sntp_connectivity{};
 #endif
@@ -82,6 +83,10 @@ esp_err_t s_clock_preferences_error = ESP_ERR_INVALID_STATE;
 LUNASHELL::NetworkTimeSyncState s_network_sync_state = LUNASHELL::NetworkTimeSyncState::Idle;
 esp_err_t s_network_sync_error = ESP_OK;
 esp_err_t s_network_auto_error = ESP_OK;
+// Owned by s_sync_mutex. A trusted RTC or an older manual sync is not a new SNTP result.
+LUNASHELL::WifiTimeState s_wifi_time_state = LUNASHELL::WifiTimeState::Unknown;
+uint32_t s_wifi_time_association_count = 0;
+int64_t s_wifi_time_started_us = 0;
 int64_t s_network_sync_deadline_us = 0;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WIFI && CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
 // Protected by s_sntp_request_mutex; automatic preference is never changed by a one-shot.
@@ -239,6 +244,11 @@ esp_err_t publish_clock_observation(bool publication_only = false)
     clock.network_sync_state = s_network_sync_state;
     clock.network_sync_error = s_network_sync_error;
     clock.network_auto_error = s_network_auto_error;
+    clock.wifi_time_association_count = s_wifi_time_association_count;
+    clock.wifi_time_state = s_wifi_time_state;
+    // Keep periodic SNTP running even when the first server response is slow.
+    if (s_wifi_time_state == WifiTimeState::Pending && attempted_at_us - s_wifi_time_started_us >= 30000000LL)
+        clock.wifi_time_state = WifiTimeState::Delayed;
     clock.preferences_valid = s_clock_preferences_ready;
     if (s_clock_preferences_ready) {
         clock.timezone = ClockTimezone::FixedOffset;
@@ -682,6 +692,9 @@ void establish_drift_baseline(LUNASHELL::RtcDriftSnapshot &measurement, esp_err_
 // Exception: None; caller owns s_sync_mutex and publishes the resulting clock snapshot.
 void complete_network_sync_locked(esp_err_t outcome)
 {
+    using State = LUNASHELL::WifiTimeState;
+    if (s_wifi_time_state != State::Unknown && s_wifi_time_state != State::Disabled)
+        s_wifi_time_state = outcome == ESP_OK ? State::Applied : State::Failed;
     if (s_network_sync_state != LUNASHELL::NetworkTimeSyncState::Pending) return;
     if (s_network_sync_deadline_us > 0 && esp_timer_get_time() >= s_network_sync_deadline_us)
         outcome = ESP_ERR_TIMEOUT;
@@ -948,6 +961,7 @@ extern "C" esp_err_t LUNASHELL_time_init(const char *timezone)
     if (preference_error != ESP_OK) {
         ESP_LOGE(TAG, "Auto time preference unavailable (%s)", esp_err_to_name(preference_error));
     }
+    s_auto_preference_error = preference_error;
     s_cody_auto_time_enabled = preference_error == ESP_OK && auto_time == 1U;
     const esp_err_t sntp_result = s_cody_auto_time_enabled ? initialize_network_time_service() : ESP_OK;
     s_sntp_configured = s_cody_auto_time_enabled && sntp_result == ESP_OK;
@@ -1008,7 +1022,11 @@ extern "C" esp_err_t LUNASHELL_time_init(const char *timezone)
 void record_automatic_network_time_error(esp_err_t error)
 {
     std::lock_guard<std::mutex> sync_lock(s_sync_mutex);
-    if (s_network_auto_error == error) return;
+    using State = LUNASHELL::WifiTimeState;
+    const auto previous = s_wifi_time_state;
+    if (!s_cody_auto_time_enabled) s_wifi_time_state = State::Disabled;
+    else if (error != ESP_OK) s_wifi_time_state = State::Failed;
+    if (s_network_auto_error == error && previous == s_wifi_time_state) return;
     s_network_auto_error = error;
     const auto publication_error = publish_clock_observation(true);
     if (publication_error != ESP_OK)
@@ -1016,9 +1034,13 @@ void record_automatic_network_time_error(esp_err_t error)
 }
 #endif
 
-// No parameters: Wi-Fi has acquired an IP. The callback confirms synchronization.
-extern "C" esp_err_t LUNASHELL_time_notify_wifi_online(void)
+// association_count: Station identity captured under the Wi-Fi lock at DHCP completion.
+// Exception: Preserve initialization and admission failures. Only the callback confirms a sample.
+extern "C" esp_err_t LUNASHELL_time_notify_wifi_online(uint32_t association_count)
 {
+#if !CONFIG_LUNASHELL_BUILD_ENABLE_WIFI || !CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
+    (void)association_count;
+#endif
 #if !CONFIG_LUNASHELL_BUILD_ENABLE_WIFI
     ESP_LOGE(
         TAG,
@@ -1035,6 +1057,17 @@ extern "C" esp_err_t LUNASHELL_time_notify_wifi_online(void)
             report_time_failure_preserving_valid_clock(ESP_ERR_INVALID_STATE);
             return ESP_ERR_INVALID_STATE;
         }
+#if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
+        using State = LUNASHELL::WifiTimeState;
+        s_wifi_time_association_count = association_count;
+        s_wifi_time_started_us = esp_timer_get_time();
+        s_wifi_time_state = s_auto_preference_error != ESP_OK ? State::Failed :
+            s_cody_auto_time_enabled ? State::Pending : State::Disabled;
+        // Arm before starting the client so a fast callback cannot be overwritten by Pending.
+        const auto publication_error = publish_clock_observation(true);
+        if (publication_error != ESP_OK)
+            ESP_LOGE(TAG, "Wi-Fi clock status publication failed (%s)", esp_err_to_name(publication_error));
+#endif
     }
 #if !CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
     if (s_sntp_started) {
@@ -1042,7 +1075,7 @@ extern "C" esp_err_t LUNASHELL_time_notify_wifi_online(void)
     }
 #endif
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
-    if (!s_cody_auto_time_enabled) return ESP_OK;
+    if (!s_cody_auto_time_enabled) return s_auto_preference_error;
     if (!s_sntp_configured) {
         const auto init_error = initialize_network_time_service();
         if (init_error != ESP_OK) {
@@ -1087,6 +1120,7 @@ extern "C" esp_err_t LUNASHELL_time_apply_auto_sync(bool enabled)
         if (!s_initialized) return ESP_OK; // Startup subsequently loads the persisted value.
     }
     s_cody_auto_time_enabled = enabled;
+    s_auto_preference_error = ESP_OK;
     if (!enabled) {
         record_automatic_network_time_error(ESP_OK);
         {

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -251,10 +252,12 @@ def password_field_matcher():
 def exercise(directory, mode):
     from cody_native_device import NativeDevice
 
-    standalone = mode in ("--standalone-boot", "--standalone-restart")
+    first_standalone_boot = mode in ("--standalone-boot", "--standalone-fresh", "--standalone-tour")
+    reset_boot = mode == "--standalone-reset"
+    standalone = first_standalone_boot or reset_boot or mode == "--standalone-restart"
     if standalone:
         os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
-    log = directory / ("restart.log" if mode == "--standalone-restart" else "native.log")
+    log = directory / ("reset.log" if reset_boot else "restart.log" if mode == "--standalone-restart" else "native.log")
     notice_audio = mode in NOTICE_AUDIO_CASES
     event_audio = mode in EVENT_AUDIO_CASES
     test_voice = mode in VOICE_CASES
@@ -265,7 +268,7 @@ def exercise(directory, mode):
     device = NativeDevice({"reason": "SIMULATED-NAV"},
                           directory / "session.nvs", 80, True, 1,
                           simulated_wifi_scenario="secured",
-                          simulated_pairing=None if standalone else "ready",
+                          simulated_pairing=None if standalone and mode != "--standalone-fresh" else "ready",
                           simulated_codex=None if standalone else "pairing",
                           audio_mode=audio_mode)
     if mode == "--standalone-boot":
@@ -281,11 +284,11 @@ def exercise(directory, mode):
         if error:
             raise RuntimeError(f"Could not resume the simulated tour: {error:#x}")
     device.apply_snapshot({"network": {"connected": False, "ssid": "", "rssi": None},
-                           "battery": {"level_percent": 75},
+                           "battery": {"level_percent": 100 if first_standalone_boot else 75},
                            "clock": {"epoch_seconds": AUDIO_TEST_NOON if standalone or test_voice or touch_voice or event_audio else None,
                                      "utc_offset_minutes": 0 if standalone or test_voice or touch_voice or event_audio else None}})
     device.start()
-    if mode == "--standalone-boot":
+    if first_standalone_boot or reset_boot:
         # Hold through the birth. Only a fresh touch on the visible portrait may open the name editor.
         device.touch(True, 233, 200)
         with ThreadPoolExecutor(max_workers=1) as workers:
@@ -408,9 +411,10 @@ def exercise(directory, mode):
     if standalone:
         from cody_native_display import completed_rgb565_frame
         from cody_native_rgb565 import LOGICAL_FRAME_SIZE, native_rgb565_to_rgb
+        from cody_native_snapshot import checked
 
-        def capture_standalone(name):
-            pixels, revision = completed_rgb565_frame(device.api)
+        def capture_standalone(name, frame=None):
+            pixels, revision = frame if frame is not None else completed_rgb565_frame(device.api)
             if revision == 0:
                 raise AssertionError(f"Incomplete standalone framebuffer: {name}")
             rgb = native_rgb565_to_rgb(pixels)
@@ -419,12 +423,42 @@ def exercise(directory, mode):
                             str(directory / f"{name}.png")], input=rgb, check=True, timeout=15)
             return pixels
 
+        motion_sample = device.api.cody_host_simulated_motion_sample
+        motion_sample.argtypes = [ctypes.c_int64, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        motion_sample.restype = ctypes.c_int
+        slides = ("controls", "tilt", "personalize", "wifi", "codex")
+
+        # seconds: Hold duration.
+        # y: Gravity along the unrotated paging axis.
+        # x: Gravity along the other in-plane axis.
+        # z: Optional depth component for a specified grip.
+        # Raises if the host cannot publish an IMU sample.
+        def hold_motion(seconds, y=0.0, x=0.0, z=None):
+            gravity = (9.80665 ** 2 - y ** 2 - x ** 2) ** 0.5 if z is None else z
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                if motion_sample(device.monotonic_us(), x, y, gravity, 0.0):
+                    raise AssertionError("Could not publish the simulated motion vector")
+                time.sleep(0.055)
+
+        # pixels: Native name or password editor. Both must fill the same four slots.
+        # Raises when a shortcut is missing, off-center or enclosed by a filled key.
+        def check_keyboard(pixels):
+            for left in (50, 143, 236, 329):
+                for y in range(337, 357):
+                    line = pixels[y * 466:(y + 1) * 466]
+                    if line[left + 4] != line[left - 1] or line[left + 82] != line[left + 87]:
+                        raise AssertionError("A shortcut regained a filled key")
+                if not any(pixels[y * 466 + x] != pixels[y * 466 + left + 4]
+                           for y in range(335, 359) for x in range(left + 30, left + 57)):
+                    raise AssertionError("Missing centered keyboard shortcut")
+
         if device.read_snapshot()["network"]["connected"] is not False:
             raise AssertionError("The standalone journey requires an explicitly disconnected Wi-Fi radio")
         lines = log.read_text(encoding="utf-8", errors="replace")
         if "Boot disk animation completed:" not in lines:
             raise AssertionError("No retired floppy animation")
-        if mode == "--standalone-boot":
+        if first_standalone_boot or reset_boot:
             # Each wizard page reuses the greeting scene. Wait for the specific step produced by this tap.
             def advance_setup(point, step):
                 offset = log.stat().st_size
@@ -451,19 +485,22 @@ def exercise(directory, mode):
                 time.sleep(0.05)
             else:
                 raise AssertionError("The illustrated tutorial did not play the lounge cue")
+            # pixels: Retired native frame. Sample only the illustration, independent of the footer.
+            # Raises on an incomplete framebuffer.
             def tutorial_art(pixels):
                 return tuple(pixels[y * 466 + x] for y in range(142, 301, 8) for x in range(110, 356, 8))
 
-            advance_slide = (None, lambda: tap((233, 58)),
-                             lambda: swipe((340, 220), (113, 220)), lambda: tap((233, 220)))
+            advance_slide = (None, lambda: tap((233, 58)), lambda: swipe((340, 220), (113, 220)),
+                             lambda: tap((233, 220)), lambda: tap((233, 220)))
             artwork = []
-            for index, page in enumerate(("controls", "personalize", "wifi", "codex")):
+            for index, page in enumerate(slides):
                 if advance_slide[index]:
                     advance_slide[index]()
                     time.sleep(1.45)
-                pixels = capture_standalone(f"oobe-{index + 1}-{page}")
+                prefix = "reset" if reset_boot else "oobe"
+                pixels = capture_standalone(f"{prefix}-{index + 1}-{page}")
                 art = tutorial_art(pixels)
-                page_marks = [pixels[372 * 466 + x] for x in (192, 219, 246, 273)]
+                page_marks = [pixels[372 * 466 + x] for x in (179, 206, 233, 260, 287)]
                 if (page_marks.count(page_marks[index]) != 1 or page_marks[index] != max(page_marks) or
                         art in artwork or len(set(art)) < 32):
                     raise AssertionError(f"The {page} tutorial artwork was not presented")
@@ -483,6 +520,10 @@ def exercise(directory, mode):
                     if tutorial_art(completed_rgb565_frame(device.api)[0]) != artwork[2]:
                         raise AssertionError("Swiping left did not restore the next tutorial slide")
             navigate((233, 220), "greeting")
+            if reset_boot:
+                capture_standalone("reset-greeting")
+                print("Reset setup restored all five illustrations and the Muse greeting", flush=True)
+                return
             assert_inert((233, 420))
             first_log = log.read_text(encoding="utf-8", errors="replace")
             if "Muse setup step: name" in first_log or "Atlas route entered: companion-idle" in first_log:
@@ -492,7 +533,19 @@ def exercise(directory, mode):
             # Append the native keyboard's first letter to the prefilled nickname.
             tap((66, 174))
             time.sleep(0.45)
-            capture_standalone("standalone-name")
+            name = capture_standalone("standalone-name")
+            check_keyboard(name)
+            tap((64, 345))
+            time.sleep(0.4)
+            if completed_rgb565_frame(device.api)[0][158 * 466:191 * 466] == name[158 * 466:191 * 466]:
+                raise AssertionError("ABC did not respond in the old name editor Back slot")
+            device.boot()
+            time.sleep(1.0)
+            if completed_rgb565_frame(device.api)[0][150 * 466:302 * 466] == name[150 * 466:302 * 466]:
+                raise AssertionError("BOOT did not dismiss the name keyboard")
+            advance_setup((233, 200), "name")
+            tap((66, 174))
+            time.sleep(0.4)
             advance_setup((233, 405), "color")
             tap((326, 312))
             time.sleep(0.45)
@@ -516,19 +569,50 @@ def exercise(directory, mode):
             wait_route("companion-idle")
             if any(marker in lines for marker in ("Muse introduction completed", "Standalone first meeting:", "Muse setup step: name")):
                 raise AssertionError("Restart repeated a completed standalone birth or first meeting")
-        home = capture_standalone("standalone-home" if mode == "--standalone-boot" else "standalone-restart")
-        if not any((home[y * 466 + x] >> 5) & 63 >= 20
-                   for y in range(140, 280) for x in range(150, 316)):
-            raise AssertionError("The mascot viewport on the retired offline Home frame is blank")
+        home = capture_standalone("standalone-home" if first_standalone_boot else "standalone-restart")
+        if first_standalone_boot:
+            if not any((home[y * 466 + x] >> 5) & 63 >= 20
+                       for y in range(140, 280) for x in range(150, 316)):
+                raise AssertionError("The mascot viewport on the retired offline Home frame is blank")
+            charging = device.api.cody_host_simulated_battery_set_charging
+            charging.argtypes, charging.restype = [ctypes.c_int], ctypes.c_int
+            if charging(0):
+                raise AssertionError("Could not establish a discharging battery baseline")
+            time.sleep(0.26)
+            if charging(1):
+                raise AssertionError("Could not publish the charging transition")
+            time.sleep(0.65)
+            charging_home = capture_standalone("standalone-home-charging")
+            if charging_home[311 * 466:323 * 466] == home[311 * 466:323 * 466]:
+                raise AssertionError("The charging notice did not appear above Home controls")
+            if any(charging_home[y * 466 + 82:y * 466 + 110] != home[y * 466 + 82:y * 466 + 110]
+                   for y in range(84, 89)):
+                raise AssertionError("The charging notice interrupted the dial's upper-left highlight")
+            if any(charging_home[y * 466 + x] != home[y * 466 + x]
+                   for y in range(357, 408) for x in range(91, 375)
+                   if (x - 233) ** 2 + (y - 233) ** 2 < 214 ** 2):
+                raise AssertionError("The charging notice covered the Live or Record buttons")
+            if charging(0):
+                raise AssertionError("Could not retire the charging fixture")
+        elif home[210 * 466 + 91] == home[210 * 466 + 73]:
+            raise AssertionError("The selected clock mode was missing after restarting Standalone")
         offset = log.stat().st_size
         device.boot()
         time.sleep(1.35)
-        classic_menu = capture_standalone("standalone-main-menu" if mode == "--standalone-boot" else
+        classic_menu = capture_standalone("standalone-main-menu" if first_standalone_boot else
                                           "standalone-menu-after-restart")
-        if mode == "--standalone-boot":
-            faces = {classic_menu[y * 466 + x] for x in (96, 261) for y in (156, 253, 350)}
-            if len(faces) != 6:
-                raise AssertionError("The six main menu tiles did not have distinct colors")
+        if first_standalone_boot:
+            faces = {classic_menu[y * 466 + x] for x in (122, 289) for y in (139, 333)}
+            mode_fill = classic_menu[248 * 466 + 120]
+            if len(faces | {mode_fill}) != 5 or classic_menu[248 * 466 + 345] != mode_fill:
+                raise AssertionError("Four distinct icon wells and the single Mode selector must be visible")
+            for cx in (149, 316):
+                for cy in (139, 333):
+                    if classic_menu[(cy - 28) * 466 + cx + 28] != classic_menu[(cy - 28) * 466 + cx + 40]:
+                        raise AssertionError("The outer controls must leave their corners open")
+                    if sum((classic_menu[y * 466 + x] >> 11) > 22
+                           for y in range(cy + 35, cy + 61) for x in range(cx - 63, cx + 63)) < 60:
+                        raise AssertionError("A menu caption is missing below the icon")
 
             def status_band(pixels):
                 return tuple(pixels[y * 466 + x] for y in range(38, 61) for x in range(171, 295))
@@ -537,23 +621,42 @@ def exercise(directory, mode):
             time.sleep(0.65)
             hidden = status_band(completed_rgb565_frame(device.api)[0])
             tap((233, 88))
+            released_at = time.monotonic()
             time.sleep(0.15)
             fading_in = status_band(completed_rgb565_frame(device.api)[0])
             time.sleep(0.5)
-            visible = capture_standalone("standalone-menu-status")
+            visible_frame = completed_rgb565_frame(device.api)
+            visible = visible_frame[0]
             full = status_band(visible)
             if fading_in == hidden or fading_in == full or full == hidden:
                 raise AssertionError("A tap did not fade in the battery and Wi-Fi indicators")
-            if all(visible[y * 466 + x] == hidden[(y - 38) * 124 + x - 171]
-                   for y in range(42, 56) for x in range(205, 252)):
-                raise AssertionError("The visible battery indicator was missing its percentage")
-            time.sleep(2.03)
-            fading_out = status_band(completed_rgb565_frame(device.api)[0])
-            if fading_out == full or fading_out == hidden:
+            def status_pixel_changed(x, y):
+                index = (y - 38) * 124 + x - 171
+                return full[index] != hidden[index]
+
+            battery_columns = {x for x in range(171, 205)
+                               if any(status_pixel_changed(x, y) for y in range(40, 58))}
+            if battery_columns != set(range(171, 202)):
+                raise AssertionError("The battery outline did not span 31 native pixels")
+            if not all(any(status_pixel_changed(x, y) for y in range(42, 56) for x in range(left, left + 10))
+                       for left in (205, 217, 229, 241)):
+                raise AssertionError("The full battery indicator did not fit 100%")
+            wifi_colors = {visible[y * 466 + x] for y in range(39, 59) for x in range(264, 288)
+                           if status_pixel_changed(x, y)}
+            if len(wifi_colors) < 4:
+                raise AssertionError("The disconnected Wi-Fi glyph lacked antialiased edges")
+            time.sleep(max(0, released_at + 2.45 - time.monotonic()))
+            while time.monotonic() < released_at + 3.12:
+                fading_out = status_band(completed_rgb565_frame(device.api)[0])
+                if fading_out != full and fading_out != hidden:
+                    break
+                time.sleep(0.025)
+            else:
                 raise AssertionError("The indicators did not fade out near the end of three seconds")
-            time.sleep(0.64)
+            time.sleep(max(0, released_at + 3.35 - time.monotonic()))
             if status_band(completed_rgb565_frame(device.api)[0]) != hidden:
                 raise AssertionError("The indicators remained visible after three seconds")
+            capture_standalone("standalone-menu-status", visible_frame)
             motion = device.api.cody_host_simulated_imu_sample
             motion.argtypes, motion.restype = [ctypes.c_int64, ctypes.c_float], ctypes.c_int
             if motion(device.monotonic_us(), 48):
@@ -561,30 +664,529 @@ def exercise(directory, mode):
             time.sleep(0.63)
             if status_band(completed_rgb565_frame(device.api)[0]) == hidden:
                 raise AssertionError("A marked motion did not reveal the indicators")
+            tap((150, 346))
+            time.sleep(0.85)
+            about = capture_standalone("standalone-about")
+            swipe((315, 211), (142, 211))
+            time.sleep(0.65)
+            if completed_rgb565_frame(device.api)[0][132 * 466:290 * 466] != about[132 * 466:290 * 466]:
+                raise AssertionError("A swipe escaped the single Standalone About screen")
+            tap((38, 233))
+            time.sleep(0.85)
+            if completed_rgb565_frame(device.api)[0][132 * 466:290 * 466] != about[132 * 466:290 * 466]:
+                raise AssertionError("The hidden About arrow captured a tap")
+            swipe((135, 211), (320, 211))
+            time.sleep(0.85)
+            if completed_rgb565_frame(device.api)[0][248 * 466 + 120] != mode_fill:
+                raise AssertionError("About did not return to the five-button menu")
         tap((150, 152))
         wait_route("make-it-yours", offset)
         time.sleep(1.2)
-        capture_standalone("standalone-settings")
-        if mode == "--standalone-boot":
+        settings = capture_standalone("standalone-settings" if first_standalone_boot else "standalone-settings-restart")
+        for left in (24, 407):
+            arrow = any(((settings[y * 466 + x] >> 5) & 63) >= 44
+                        for y in range(218, 248) for x in range(left, left + 35))
+            if arrow == first_standalone_boot:
+                raise AssertionError("Side buttons must default to hidden and retain the user's choice on restart")
+
+        # No arguments. Reach the reset choices through the second Settings page.
+        # Raises if a gesture fails to retire a native display frame.
+        def open_setup_reset():
+            swipe((340, 207), (115, 207))
+            time.sleep(0.8)
+            help_page = capture_standalone("standalone-device-help")
+            if first_standalone_boot:
+                tap((233, 211))
+                time.sleep(0.9)
+
+                # index: One-based manual guide page.
+                # name: Output suffix for visual review.
+                # Raises if a different page or the illustrated tour owns the screen.
+                def guide_page(index, name):
+                    frame = capture_standalone(f"standalone-guide-{index}-{name}")
+                    marks = [frame[372 * 466 + x] for x in (165, 192, 219, 246, 273, 300)]
+                    if marks.count(max(marks)) != 1 or marks[index - 1] != max(marks):
+                        raise AssertionError(f"Quick guide failed to reach page {index} via {name}")
+                    return frame
+
+                guide_page(1, "turn")
+                hold_motion(0.45)
+                hold_motion(1.05, y=4.2)
+                guide_page(2, "buttons")
+                hold_motion(0.45)
+                hold_motion(1.05, y=-4.2)
+                guide_page(1, "return")
+                hold_motion(0.4)
+                for index, page in enumerate(("tap", "voice", "modes", "codex", "home"), 2):
+                    if index == 3:
+                        swipe((340, 210), (123, 210))
+                    else:
+                        tap((233, 205))
+                    time.sleep(0.8)
+                    guide_page(index, page)
+                tap((233, 407))
+                time.sleep(0.55)
+                guide_page(6, "no-old-footer")
+                tap((233, 332))
+                time.sleep(0.85)
+                rows = slice(130 * 466, 358 * 466)
+                if completed_rgb565_frame(device.api)[0][rows] != help_page[rows]:
+                    raise AssertionError("Close guide did not return to Device & help")
+            tap((233, 155))
+            time.sleep(0.85)
+            return capture_standalone("standalone-reset-setup")
+
+        # No arguments. The host declines a real power request after the verified setup writes.
+        # Raises on a missing request, an obscured mascot, or an unreadable restart message.
+        def restart_setup():
+            offset = log.stat().st_size
+            tap((233, 211))
+            deadline = time.monotonic() + 6
+            while b"Setup saved but restart failed" not in log.read_bytes()[offset:]:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Restart setup did not reach the host power adapter")
+                time.sleep(0.1)
+            time.sleep(0.8)
+            retry = capture_standalone("standalone-reset-retry")
+            if any((retry[y * 466 + x] >> 11) > 22 for y in range(196, 228)
+                   for x in (*range(143, 197), *range(269, 323))):
+                raise AssertionError("A restart caption overlaps the mascot")
+            if sum((retry[y * 466 + x] >> 11) > 22 for y in range(232, 258)
+                   for x in range(93, 373)) < 60:
+                raise AssertionError("The restart guidance is missing below the mascot")
+
+        if mode in ("--standalone-fresh", "--standalone-tour"):
+            choices = open_setup_reset()
+            for index, page in enumerate(slides):
+                if index == 2:
+                    hold_motion(0.45)
+                    hold_motion(0.4, y=4.2)
+                    capture_standalone("replay-tilt-charging")
+                    hold_motion(0.75, y=4.2)
+                    hold_motion(0.4)
+                else:
+                    tap((233, 155 if index == 0 else 220))
+                time.sleep(1.1)
+                frame = capture_standalone(f"replay-{index + 1}-{page}")
+                if tutorial_art(frame) != artwork[index]:
+                    raise AssertionError(f"Settings replay differed from the original {page} slide")
+            tap((233, 220))
+            time.sleep(0.9)
+            rows = slice(130 * 466, 245 * 466)
+            if completed_rgb565_frame(device.api)[0][rows] != choices[rows]:
+                raise AssertionError("Finishing a replay did not restore Reset setup")
+            tap((233, 155))
+            time.sleep(0.9)
+            tap((233, 405))
+            time.sleep(0.9)
+            if completed_rgb565_frame(device.api)[0][rows] != choices[rows]:
+                raise AssertionError("Skipping a replay did not restore Reset setup")
+            if mode == "--standalone-tour":
+                restart_setup()
+                return
+            for _ in range(2):
+                swipe((115, 207), (340, 207))
+                time.sleep(0.7)
+
+        # expected: Exact settings in NVS field order. Reject read errors and unrelated changes.
+        def expect_mix(expected):
+            read = device.api.cody_host_audio_mix_read
+            read.argtypes, read.restype = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t], ctypes.c_int
+            fields = (ctypes.c_uint8 * 16)()
+            checked("Audio settings readback", read(fields, len(fields)))
+            if list(fields) != expected:
+                raise AssertionError(f"Incorrect Standalone mix: {list(fields)}, expected {expected}")
+
+        defaults = [100] * 8 + [3, 0, 0, 0, 145, 40, 20, 100]
+        edited = defaults.copy()
+        edited[1], edited[10], edited[12], edited[15] = 95, 1, 150, 95
+        expect_mix(defaults if first_standalone_boot else edited)
+        if first_standalone_boot:
+            probe = device.api.cody_host_audio_filter_probe
+            probe.argtypes = [ctypes.POINTER(ctypes.c_int16), ctypes.c_size_t] + [ctypes.c_uint8] * 3
+            probe.restype = ctypes.c_int
+
+            # hz: Synthetic 16 kHz test tone frequency.
+            # controls: Low cut, presence and high cut positions.
+            # Raises if the native filters reject the signal or change bypassed PCM.
+            def filter_ratio(hz, *controls):
+                wave_in = [round(6000 * math.sin(2 * math.pi * hz * i / 16000)) for i in range(3200)]
+                block = (ctypes.c_int16 * len(wave_in))(*wave_in)
+                checked("Listen filter probe", probe(block, len(block), *controls))
+                if not any(controls) and list(block) != wave_in:
+                    raise AssertionError("Listen bypass altered PCM samples")
+                return math.sqrt(sum(n*n for n in block[1600:]) / sum(n*n for n in wave_in[1600:]))
+
+            if not (filter_ratio(900, 0, 0, 0) == 1 and filter_ratio(30, 3, 0, 0) < 0.25 and
+                    filter_ratio(6000, 0, 3, 0) > 1.8 and filter_ratio(7000, 0, 0, 3) < 0.25):
+                raise AssertionError("Listen filters did not produce the expected attenuation or presence lift")
+
+        # point: A real tap on the retired menu or one of the paired controls.
+        # Raises if the display owner does not retire a complete native frame.
+        def audio_tap(point):
+            tap(point)
+            time.sleep(0.68)
+            return completed_rgb565_frame(device.api)[0]
+
+        # pixels: Native RGB565 frame, excluding theme-dependent ink and the moving status area.
+        # index: Visible mixer row. Count lit glyph pixels so the check survives a theme change.
+        def value_ink(pixels, index):
+            y0 = 156 + index * 58
+            return sum(pixels[y * 466 + x] != pixels[y * 466 + 157]
+                       for y in range(y0, y0 + 24) for x in range(164, 302))
+
+        # No arguments. Exercise the real pager gesture, away from either level button.
+        def audio_back():
+            swipe((180, 221), (322, 221))
+            time.sleep(0.65)
+
+        audio_tap((233, 329))
+        capture_standalone("standalone-audio" if first_standalone_boot else "standalone-audio-restart")
+        levels = audio_tap((233, 213))
+        if first_standalone_boot:
+            capture_standalone("standalone-audio-voices")
+            default = value_ink(levels, 1)
+            if not default or default != value_ink(levels, 2):
+                raise AssertionError("Mixer defaults did not show equal reply and Live levels")
+            audio_tap((95, 191))  # Inside the old square, outside the circular minus.
+            audio_tap((233, 213))
+            expect_mix(defaults)
+            reduced = audio_tap((118, 213))
+            if value_ink(reduced, 1) == default or value_ink(reduced, 2) != default:
+                raise AssertionError("Reply trim did not change independently from Live")
+            restored = audio_tap((348, 213))
+            expect_mix(defaults)
+            if value_ink(restored, 1) != default:
+                raise AssertionError("The plus button did not restore the original reply level")
+            audio_tap((118, 213))
+            capture_standalone("standalone-audio-reduced")
+            swipe((321, 205), (144, 205))
+            time.sleep(0.7)
+            effects = capture_standalone("standalone-audio-effects")
+            if value_ink(audio_tap((118, 328)), 3) == value_ink(effects, 3):
+                raise AssertionError("The keyboard trim did not respond")
+            swipe((321, 205), (144, 205))
+            time.sleep(0.7)
+            filters = capture_standalone("standalone-audio-filters")
+            changed = audio_tap((348, 270))
+            if value_ink(filters, 2) == value_ink(changed, 2):
+                raise AssertionError("Presence did not respond")
+            capture_standalone("standalone-audio-presence")
+            audio_back()
+            audio_back()
+            audio_back()
+            speech = audio_tap((233, 270))
+            capture_standalone("standalone-audio-speech")
+            if value_ink(speech, 0) == value_ink(audio_tap((348, 154)), 0):
+                raise AssertionError("Local speech rate did not respond")
+            expect_mix(edited)
+            speech_status = device.api.cody_host_audio_speech_status
+            speech_status.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 4 + [ctypes.POINTER(ctypes.c_int32)]
+            speech_status.restype = ctypes.c_int
+
+            # No arguments. Return the last complete native speech observation or propagate its error.
+            def local_speech():
+                fields = [ctypes.c_uint32() for _ in range(4)] + [ctypes.c_int32()]
+                checked("Standalone voice observation", speech_status(*(ctypes.byref(field) for field in fields)))
+                return tuple(field.value for field in fields)
+
+            last = local_speech()[0]
+            tap((233, 329))
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                request, state, samples, rate, error = local_speech()
+                if request > last and state >= 6:
+                    break
+                time.sleep(0.04)
+            if request <= last or state != 6 or error or not samples or rate != 22050:
+                raise AssertionError(f"Standalone Say hello did not complete: {local_speech()}")
+            time.sleep(0.35)
+            audio_back()
+            audio_tap((233, 328))
+            capture_standalone("standalone-audio-sounds")
+            audio_tap((233, 270))
+            editor = audio_tap((233, 213))
+            capture_standalone("standalone-audio-hours")
+            # pixels: Only the two middle values, leaving the fading status icons out.
+            def clock_values(pixels):
+                return [pixels[y * 466 + 160:y * 466 + 304] for y in range(155, 239)]
+
+            if clock_values(audio_tap((233, 154))) != clock_values(editor):
+                raise AssertionError("Quiet hour changed on an inert label")
+            if clock_values(audio_tap((118, 154))) == clock_values(editor):
+                raise AssertionError("Quiet hour minus was ignored")
+            if clock_values(audio_tap((348, 154))) != clock_values(editor):
+                raise AssertionError("Quiet hour plus did not reverse minus")
+            audio_back()
+            audio_back()
+            audio_back()
+            audio_tap((233, 154))
+            speaker = capture_standalone("standalone-audio-speaker")
+            corner = audio_tap((92, 331))
+            if corner[194 * 466:240 * 466] != speaker[194 * 466:240 * 466]:
+                raise AssertionError("Speaker minus accepted an invisible corner")
+            quieter = audio_tap((125, 355))
+            if quieter[194 * 466:240 * 466] == speaker[194 * 466:240 * 466]:
+                raise AssertionError("Speaker level did not drop after pressing minus")
+            louder = audio_tap((339, 355))
+            if louder[194 * 466:240 * 466] != speaker[194 * 466:240 * 466]:
+                raise AssertionError("Speaker plus failed to restore the original master level")
+            local_test = device.api.cody_host_audio_test_state
+            local_test.argtypes, local_test.restype = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t], ctypes.c_int
+            test_mic = device.api.cody_host_audio_test_mic
+            test_mic.argtypes, test_mic.restype = [ctypes.c_bool], None
+            feed = device.api.cody_host_standalone_live_feed
+            feed.argtypes, feed.restype = [ctypes.c_int16, ctypes.c_bool, ctypes.c_uint32], ctypes.c_int
+
+            # phase: Expected local operation. Wait for the coordinator and check provider isolation.
+            def wait_test(phase):
+                fields = (ctypes.c_uint32 * 8)()
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline:
+                    checked("Local audio test", local_test(fields, len(fields)))
+                    if fields[3] or fields[6] or fields[7]:
+                        raise AssertionError(f"Audio test error or provider access: {list(fields)}")
+                    if fields[0] == phase and (phase or not fields[4]):
+                        return tuple(fields)
+                    time.sleep(0.025)
+                raise AssertionError(f"Audio test did not reach {phase}: {list(fields)}")
+
+            # blocks: Alternating synthetic 20 ms PCM blocks via the production AFE callback.
+            def feed_mic(blocks):
+                for block in range(blocks):
+                    checked("Local test PCM", feed(3200 if block % 2 else -3200, True, 320))
+
+            tap((233, 356))
+            wait_test(3)
+            if wait_test(0)[5] != 19200:
+                raise AssertionError("Speaker test did not retire the complete boot chime")
+            test_mic(True)
+            audio_tap((308, 158))
+            capture_standalone("standalone-audio-mic")
+            audio_tap((275, 356))  # Empty Play is inert.
+            if wait_test(0)[2]:
+                raise AssertionError("An empty recording was playable")
+            tap((190, 356))
+            wait_test(1)
+            feed_mic(75)
+            time.sleep(0.5)
+            capture_standalone("standalone-audio-recording")
+            audio_tap((190, 356))
+            if wait_test(0)[1:3] != (15, 1):
+                raise AssertionError("Manual Stop changed the 1.5 second clip")
+            capture_standalone("standalone-audio-ready")
+            for _ in range(2):
+                tap((275, 356))
+                wait_test(2)
+                time.sleep(0.38)
+                if wait_test(0)[5] != 24000:
+                    raise AssertionError("Replay did not retire the unchanged clip")
+                time.sleep(0.35)
+            tap((190, 356))
+            wait_test(1)
+            feed_mic(505)
+            if wait_test(0)[1:3] != (100, 1):
+                raise AssertionError("Audio test exceeded its 10 second ceiling")
+            time.sleep(0.5)
+            capture_standalone("standalone-audio-limit")
+            tap((275, 356))
+            wait_test(2)
+            time.sleep(0.5)
+            capture_standalone("standalone-audio-playing")
+            audio_tap((275, 356))
+            if wait_test(0)[1:3] != (100, 1):
+                raise AssertionError("Stopping playback erased the clip")
+            test_mic(False)
+            audio_back()
+            audio_back()
+        else:
+            capture_standalone("standalone-audio-retained")
+            if not value_ink(levels, 1) or value_ink(levels, 1) == value_ink(levels, 2):
+                raise AssertionError("The independent reply trim was lost at restart")
+            audio_back()
+            audio_back()
+            open_setup_reset()
+            restart_setup()
+            expect_mix(edited)
+        if first_standalone_boot:
             tap((233, 154))  # Personalization
             time.sleep(1.1)
+            hidden_buttons = capture_standalone("standalone-no-side-buttons")
+            if hidden_buttons[233 * 466 + 36] != hidden_buttons[233 * 466 + 70]:
+                raise AssertionError("Side buttons were not hidden by default")
+            audio_tap((233, 270))
+            capture_standalone("standalone-display")
+            audio_tap((233, 270))
+            capture_standalone("standalone-side-buttons-on")
+            audio_back()
+            soft_wing = capture_standalone("standalone-personalization")
+            if (soft_wing[200 * 466 + 67] != soft_wing[200 * 466 + 68] or
+                    soft_wing[200 * 466 + 25] == soft_wing[200 * 466 + 59]):
+                raise AssertionError("The lateral wing did not feather into its inner padding")
+            fade_deadline = time.monotonic() + 2.3
+            while time.monotonic() < fade_deadline:
+                wing_during_fade = completed_rgb565_frame(device.api)[0]
+                for y in range(198, 268):
+                    if wing_during_fade[y * 466 + 23:y * 466 + 68] != soft_wing[y * 466 + 23:y * 466 + 68]:
+                        raise AssertionError("The lateral wing changed during the status fade")
+                time.sleep(0.1)
+            if not any((soft_wing[y * 466 + x] & 31) > 16 for y in range(313, 347) for x in range(97, 126)):
+                raise AssertionError("Time row did not show its clock icon")
+            audio_tap((233, 328))
+            capture_standalone("standalone-time-settings")
+            audio_back()
             tap((233, 216))  # Themes
             time.sleep(1.1)
             classic = capture_standalone("standalone-themes-classic")
-            if any(classic[170 * 466 + inner] == classic[170 * 466 + shadow]
-                   for inner, shadow in ((67, 66), (398, 399))):
-                raise AssertionError("A side navigation control lacked its vertical divider")
-            tap((233, 216))  # Lavender
+
+            def verify_theme_grid(pixels):
+                for x in (78, 240):
+                    for y in (126, 242):
+                        swatches = {pixels[(y + 69) * 466 + x + 30 + 29 * index] for index in range(4)}
+                        if len(swatches) != 4:
+                            raise AssertionError("A theme tile was missing its four-color preview")
+
+            verify_theme_grid(classic)
+            for left in (26, 404):
+                if not any(((classic[y * 466 + x] >> 5) & 63) >= 44
+                           for y in range(218, 248) for x in range(left, left + 35)):
+                    raise AssertionError("A theme page was missing a lateral chevron")
+
+            def theme_page(pixels):
+                return 1 if pixels[372 * 466 + 218] > pixels[372 * 466 + 247] else 2
+
+            def vector_pixels(pixels, bright_only=False):
+                return {(x, y) for y in range(400, 426) for x in range(182, 284)
+                        if pixels[y * 466 + x] != classic[y * 466 + x] and
+                        (not bright_only or ((pixels[y * 466 + x] >> 5) & 63) > 17)}
+
+            def shake_home():
+                hold_motion(2.45)
+                offset = log.stat().st_size
+                hold_motion(0.17, x=8.5, z=9.80665)
+                hold_motion(0.17, x=-8.5, z=9.80665)
+                wait_route("companion-idle", offset)
+                time.sleep(0.7)
+
+            hold_motion(0.5)
+            hold_motion(0.92, y=2.4)
+            shallow = completed_rgb565_frame(device.api)[0]
+            hold_motion(0.92, y=4.2, x=4.2)
+            diagonal = completed_rgb565_frame(device.api)[0]
+            if any(theme_page(pixels) != 1 or vector_pixels(pixels) for pixels in (shallow, diagonal)):
+                raise AssertionError("A shallow or diagonal tilt activated horizontal paging")
+            hold_motion(0.35)
+            hold_motion(0.28, y=4.2)
+            early = completed_rgb565_frame(device.api)
+            hold_motion(0.23, y=4.2)
+            later = completed_rgb565_frame(device.api)
+            first_vector = vector_pixels(early[0], bright_only=True)
+            second_vector = vector_pixels(later[0], bright_only=True)
+            if not first_vector or not second_vector or max(x for x, _ in second_vector) <= max(x for x, _ in first_vector):
+                raise AssertionError("The right tilt vector did not grow during the hold")
+            if theme_page(later[0]) != 1:
+                raise AssertionError("Tilt changed page before its hold completed")
+            hold_motion(0.4)
+            aborted = completed_rgb565_frame(device.api)
+            if vector_pixels(aborted[0]) or theme_page(aborted[0]) != 1:
+                raise AssertionError("The tilt vector did not clear on release")
+            hold_motion(0.95, y=4.2)
+            page_two = completed_rgb565_frame(device.api)
+            if theme_page(page_two[0]) != 2 or vector_pixels(page_two[0]):
+                raise AssertionError("A held right tilt did not advance from Classic themes")
+            verify_theme_grid(page_two[0])
+            hold_motion(0.35)
+            hold_motion(0.36, y=-4.2)
+            going_left = completed_rgb565_frame(device.api)
+            if not any(x < 220 for x, _ in vector_pixels(going_left[0])):
+                raise AssertionError("The left tilt vector did not point left")
+            hold_motion(1.3, y=-4.2)
+            if theme_page(completed_rgb565_frame(device.api)[0]) != 1:
+                raise AssertionError("Left tilt did not return one page and stop while held")
+            hold_motion(0.35)
+            capture_standalone("standalone-tilt-right-start", early)
+            capture_standalone("standalone-tilt-right-charged", later)
+            capture_standalone("standalone-tilt-left", going_left)
+            capture_standalone("standalone-tilt-next-page", page_two)
+            rotation = device.api.cody_host_motion_rotation
+            rotation.argtypes, rotation.restype = [ctypes.c_uint16], ctypes.c_int
+            checked("Manual orientation", rotation(270))
+            for baseline, vertical, depth in ((-1.64, -1.55, 9.05), (0.0, 9.3, 2.0)):
+                hold_motion(0.45, x=baseline, y=vertical, z=depth)
+                for direction, expected in ((1, 2), (-1, 1)):
+                    x = baseline - 3.6 * direction
+                    y = 8.7 if vertical > 8 else vertical
+                    z = (9.80665 ** 2 - x*x - y*y) ** 0.5
+                    hold_motion(1.12, x=x, y=y, z=z)
+                    if theme_page(completed_rgb565_frame(device.api)[0]) != expected:
+                        raise AssertionError(f"Tilt at 270 degrees failed: {baseline}, {vertical}, {direction}")
+                    hold_motion(0.5, x=baseline, y=vertical, z=depth)
+                # Separate grips so the next reference comes from a fresh measurement.
+                time.sleep(0.5)
+            checked("Restore orientation", rotation(0))
+            hold_motion(0.4)
+            tap((314, 168))  # Lavender, top-right button.
             time.sleep(1.25)
             lavender = capture_standalone("standalone-themes-lavender")
-            if classic[186 * 466 + 27] == lavender[186 * 466 + 27]:
-                raise AssertionError("The lateral wing kept its old color after a theme change")
+            if classic[2 * 466 + 233] == lavender[2 * 466 + 233]:
+                raise AssertionError("The perimeter kept its old color after a theme change")
+
+            swipe((140, 213), (322, 213))  # Back to Personalization.
+            time.sleep(0.6)
+            tap((233, 265))  # Display rings.
+            time.sleep(0.6)
+            device.refresh_simulated_sensors()
+            weekly_reset = device.api.cody_host_simulated_weekly_reset
+            weekly_reset.argtypes, weekly_reset.restype = [ctypes.c_int64, ctypes.c_uint16], ctypes.c_int
+            if weekly_reset(AUDIO_TEST_NOON + 7 * 86400 * 3 // 4, 0):
+                raise AssertionError("Could not set a weekly reset with zero remaining usage")
+            time.sleep(0.65)
+            both_rings = capture_standalone("standalone-rings-both")
+            reset_pixel = 233 * 466 + 7
+            battery_pixel = 233 * 466 + 14
+            if both_rings[battery_pixel] == both_rings[reset_pixel]:
+                raise AssertionError("The two data rings did not use distinct gradients")
+            tap((233, 151))
+            time.sleep(0.65)
+            reset_only = capture_standalone("standalone-ring-reset-only")
+            if (both_rings[battery_pixel] == reset_only[battery_pixel] or
+                    both_rings[reset_pixel] != reset_only[reset_pixel]):
+                raise AssertionError("The battery ring switch did not independently update its ring")
+            tap((233, 211))
+            time.sleep(0.65)
+            rings_off = capture_standalone("standalone-rings-off")
+            if reset_only[reset_pixel] == rings_off[reset_pixel]:
+                raise AssertionError("The reset ring switch did not remove the countdown")
+            if any(both_rings[y * 466 + 24:y * 466 + 60] != rings_off[y * 466 + 24:y * 466 + 60]
+                   for y in range(219, 248)):
+                raise AssertionError("A perimeter ring changed pixels inside the lateral button")
+            tap((233, 151))
+            time.sleep(0.6)
+            tap((233, 211))
+            time.sleep(0.6)
+            if weekly_reset(0, 0):
+                raise AssertionError("Could not retire the synthetic reset")
+            swipe((130, 205), (327, 205))  # Return from Display rings before BOOT.
+            time.sleep(0.6)
             device.boot()
             time.sleep(1.15)
             themed_menu = capture_standalone("standalone-menu-lavender")
-            if all(themed_menu[108 * 466 + x] == classic_menu[108 * 466 + x]
-                   for x in range(92, 208)):
-                raise AssertionError("The Settings tile border did not change tint with the theme")
+            if all(themed_menu[y * 466 + x] == classic_menu[y * 466 + x]
+                   for x in range(123, 175) for y in range(115, 161)):
+                raise AssertionError("The Settings icon did not change tint with the theme")
+            if mode == "--standalone-fresh":
+                tap((316, 347))  # Open Codex pairing while the simulator is offline.
+                time.sleep(0.65)
+                offline_pairing = capture_standalone("standalone-codex-offline")
+                def settings_tile(pixels):
+                    return tuple(pixels[y * 466 + 92:y * 466 + 209] for y in range(127, 176))
+
+                if settings_tile(offline_pairing) == settings_tile(themed_menu):
+                    raise AssertionError("The offline Pairing entry did not open")
+                tap((233, 347))
+                time.sleep(0.65)
+                if settings_tile(completed_rgb565_frame(device.api)[0]) != settings_tile(themed_menu):
+                    raise AssertionError("The offline Pairing status did not return to Menu")
             navigate((316, 150), "pair-invitation")
             tap((233, 359))
             time.sleep(1.4)
@@ -595,12 +1197,241 @@ def exercise(directory, mode):
             keyboard = capture_standalone("standalone-wifi-keyboard")
             if keyboard[112 * 466 + 80] == keyboard[112 * 466 + 75]:
                 raise AssertionError("The password field did not expose its focus border")
+            check_keyboard(keyboard)
+            tap((64, 345))
+            time.sleep(0.35)
+            uppercase = completed_rgb565_frame(device.api)[0]
+            if uppercase[158 * 466:191 * 466] == keyboard[158 * 466:191 * 466]:
+                raise AssertionError("The expanded ABC key did not respond at its left edge")
             device.boot()
             time.sleep(0.95)
             networks = capture_standalone("standalone-wifi-boot-back")
             if keyboard[110 * 466 + 100] == networks[110 * 466 + 100]:
                 raise AssertionError("BOOT did not close the Standalone password keyboard")
-        print(f"Standalone {mode} reached Home and local Settings with Wi-Fi disconnected", flush=True)
+            if networks[321 * 466 + 233] != networks[321 * 466 + 260]:
+                raise AssertionError("One page of Wi-Fi networks displayed a page indicator")
+            shake_home()
+            shaken_home = capture_standalone("standalone-shake-home")
+            if any(sum(max(shaken_home[y * 466 + x] >> 11, shaken_home[y * 466 + x] & 31,
+                           (shaken_home[y * 466 + x] >> 6) & 31) >= 20
+                       for y in range(367, 400) for x in range(left, right)) < 35
+                   for left, right in ((119, 173), (246, 340))):
+                raise AssertionError("Shake did not restore the visible Mascot Home controls")
+            device.boot()
+            time.sleep(0.9)
+            tap((316, 245))  # Open the Mode page.
+            time.sleep(0.65)
+            picker = capture_standalone("standalone-home-modes")
+            if any(not any(((picker[y * 466 + x] >> 5) & 63) > 28
+                           for y in range(cy - 12, cy + 13) for x in range(208, 295))
+                   for cy in (162, 244, 326)):
+                raise AssertionError("The Mode page did not show all three choices")
+            offer = audio_tap((233, 244))  # Unlinked Meter must ask before changing Home.
+            if offer[140 * 466:260 * 466] == picker[140 * 466:260 * 466]:
+                raise AssertionError("Selecting Meter without an account did not offer pairing")
+            later = audio_tap((233, 355))
+            if later[357 * 466:408 * 466] != shaken_home[357 * 466:408 * 466]:
+                raise AssertionError("Deferring pairing changed the selected Home mode")
+            existing_login = device.api.cody_host_simulate_existing_login
+            existing_login.argtypes, existing_login.restype = [], None
+            existing_login()
+            device.boot()
+            time.sleep(0.9)
+            audio_tap((316, 245))
+            tap((233, 244))  # A linked account may enter Meter even during a network outage.
+            time.sleep(1.05)
+            meter = capture_standalone("standalone-meter")
+            def meter_content(pixels):
+                return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(150, 330))
+
+            if meter_content(meter) == meter_content(shaken_home):
+                raise AssertionError("The selected Home mode did not switch to Meter")
+            device.boot()
+            time.sleep(0.9)
+            navigate((150, 152), "make-it-yours")
+            shake_home()
+            shaken_meter = capture_standalone("standalone-shake-meter")
+            if meter_content(meter) != meter_content(shaken_meter):
+                raise AssertionError("Shake did not restore the selected Meter Home")
+            device.boot()
+            time.sleep(0.9)
+            tap((316, 245))
+            time.sleep(0.65)
+            friday = int(datetime(2026, 11, 13, 1, 23, 17, tzinfo=timezone.utc).timestamp())
+            device.apply_snapshot({"network": {"connected": False, "ssid": "", "rssi": None},
+                                   "battery": {"level_percent": 100},
+                                   "clock": {"epoch_seconds": friday, "utc_offset_minutes": 420}})
+            tap((233, 325))  # Clock.
+            time.sleep(0.7)
+            clock_dials = []
+            for face in ("split-roll", "twin-roll", "classic", "instrument", "minimal", "contrast"):
+                device.refresh_simulated_sensors()
+                pixels = capture_standalone(f"standalone-clock-{face}")
+                if not all(any((pixels[y * 466 + x] >> 5) & 63 > 32
+                               for y in range(top, bottom) for x in range(140, 326))
+                           for top, bottom in ((78, 104), (106, 131), (372, 392))):
+                    raise AssertionError(f"Clock {face} was missing its weekday, date or UTC offset")
+                dial = tuple(pixels[y * 466 + x] for y in range(147, 342, 3) for x in range(83, 383, 3))
+                if any(sum(a != b for a, b in zip(dial, previous)) < 75 for previous in clock_dials):
+                    raise AssertionError(f"Clock {face} did not present a distinct dial")
+                if "roll" not in face:
+                    for (x, y), (outside_x, outside_y) in (
+                        ((233, 136), (233, 132)), ((233, 351), (233, 356)),
+                        ((125, 244), (120, 244)), ((340, 244), (345, 244)),
+                    ):
+                        if pixels[y * 466 + x] == pixels[outside_y * 466 + outside_x]:
+                            raise AssertionError(f"Clock {face} did not draw all sides of its dial")
+                clock_dials.append(dial)
+                tap((233, 238))
+                time.sleep(0.32)
+            pixels = completed_rgb565_frame(device.api)[0]
+            wrapped_dial = tuple(pixels[y * 466 + x] for y in range(147, 342, 3) for x in range(83, 383, 3))
+            if wrapped_dial != clock_dials[0]:
+                raise AssertionError("The sixth Clock face did not wrap back to the first roller")
+            if mode == "--standalone-fresh":
+                device.boot()
+                time.sleep(1.0)
+                navigate((316, 150), "pair-invitation")
+                navigate((233, 304), "pair-invitation")
+                capture_standalone("standalone-bluetooth-instructions")
+                navigate((426, 233), "pairing")
+                time.sleep(1.15)
+                capture_standalone("standalone-bluetooth-qr")
+                navigate((40, 233), "pair-invitation")
+                navigate((40, 233), "pair-invitation")
+                tap((233, 359))  # Choose a network.
+                time.sleep(0.9)
+                tap((233, 170))
+                time.sleep(0.4)
+                tap((233, 346))  # Open the secured network's password keyboard.
+                time.sleep(0.5)
+                # Submit an intentionally incorrect fixture credential. A station rejection must
+                # offer a direct retry without waiting for the 20-second connection deadline.
+                for _ in range(8):
+                    tap((149, 174))
+                    time.sleep(0.12)
+                tap((233, 405))
+                time.sleep(0.9)
+                rejected = capture_standalone("standalone-wifi-login-failed")
+                if device.read_snapshot()["network"]["connected"] is not False:
+                    raise AssertionError("Rejected credentials produced a connected station")
+                tap((233, 312))
+                time.sleep(0.6)
+                retry = capture_standalone("standalone-wifi-retry-password")
+                check_keyboard(retry)
+                if (retry[150 * 466:301 * 466] != keyboard[150 * 466:301 * 466] or
+                        retry[151 * 466:301 * 466] == rejected[151 * 466:301 * 466]):
+                    raise AssertionError("Login failure did not return directly to the password keyboard")
+                for y in range(103, 137):
+                    if retry[y * 466 + 105:y * 466 + 366] != keyboard[y * 466 + 105:y * 466 + 366]:
+                        raise AssertionError("Retry retained a previous password")
+                defer_ip = device.api.cody_host_wifi_defer_dhcp
+                defer_ip.argtypes, defer_ip.restype = [ctypes.c_int], ctypes.c_int
+                sample = device.api.cody_host_simulated_sntp_sample
+                sample.argtypes, sample.restype = [ctypes.c_int64], ctypes.c_int
+                checked("Defer synthetic DHCP", defer_ip(1))
+                # Enter the isolated simulator network's password through the real keyboard.
+                for key in ((94, 345), (233, 174), (94, 345), (394, 278), (149, 174),
+                            (394, 278), (315, 174), (394, 278), (234, 278),
+                            (394, 278), (94, 345), (315, 174), (94, 345), (398, 174),
+                            (313, 278), (394, 278), (149, 174), (188, 345), (115, 213), (233, 170)):
+                    tap(key)
+                    time.sleep(0.12)
+                offset = log.stat().st_size
+                tap((233, 405))
+                time.sleep(0.85)
+                wait_ip = capture_standalone("standalone-wifi-waiting-ip")
+                if device.read_snapshot()["network"]["connected"] is not True:
+                    raise AssertionError("The station did not associate on a corrected password")
+                if b"Atlas route entered: online" in log.read_bytes()[offset:]:
+                    raise AssertionError("The Wi-Fi result was shown before DHCP")
+                if sum((wait_ip[y * 466 + x] >> 5) & 63 > 32
+                       for y in range(106, 132) for x in range(90, 376)) < 60:
+                    raise AssertionError("The DHCP wait did not show its caption")
+                checked("Deliver synthetic DHCP", defer_ip(0))
+                wait_route("online", offset, timeout=25)
+                time.sleep(0.65)
+                pending = capture_standalone("standalone-wifi-syncing-time")
+                checked("Reject a synthetic invalid SNTP sample", sample(0))
+                time.sleep(0.5)
+                failed = capture_standalone("standalone-wifi-time-failed")
+                checked("Deliver valid synthetic SNTP time", sample(friday))
+                time.sleep(0.5)
+                synced = capture_standalone("standalone-wifi-connected-ip")
+                for frame in (pending, failed, synced):
+                    # Continue is a text choice. Check for both open margins and a readable caption.
+                    if (frame[389 * 466 + 149] != frame[389 * 466 + 110] or
+                            sum(((frame[y * 466 + x] >> 5) & 63) > 32
+                                for y in range(374, 404) for x in range(193, 298)) < 50):
+                        raise AssertionError("Wi-Fi Continue lost its caption or restored the old filled face")
+                    if frame[299 * 466:323 * 466] != pending[299 * 466:323 * 466]:
+                        raise AssertionError("Time sync replaced the acquired IP")
+                    if sum((frame[y * 466 + x] >> 5) & 63 > 30
+                           for y in range(323, 347) for x in range(90, 376)) < 30:
+                        raise AssertionError("Missing network clock status")
+                for a, b in ((pending, failed), (failed, synced), (pending, synced)):
+                    if a[323 * 466:347 * 466] == b[323 * 466:347 * 466]:
+                        raise AssertionError("The clock caption did not follow the network sample")
+                navigate((233, 405), "companion-idle")
+                time.sleep(1.0)
+                capture_standalone("standalone-wifi-return-menu")
+                existing_login()
+                confirm = audio_tap((316, 347))
+                kept = audio_tap((233, 302))
+                if kept[248 * 466 + 120] != themed_menu[248 * 466 + 120]:
+                    raise AssertionError("Keep current did not return to Menu")
+                reopened = audio_tap((316, 347))
+                if confirm[145 * 466:265 * 466] != reopened[145 * 466:265 * 466]:
+                    raise AssertionError("Keeping the account changed the next pairing prompt")
+                audio_tap((233, 355))  # Pair again.
+                capture_standalone("standalone-codex-relink")
+                audio_tap((233, 235))
+                qr = capture_standalone("standalone-codex-qr")
+                qr_pixels = {qr[y * 466 + x] for y in range(85, 381) for x in range(85, 381)}
+                if len(qr_pixels) != 2 or not any(value > 60000 for value in qr_pixels):
+                    raise AssertionError("Relinking did not render a plain two-color Codex QR")
+                if any(qr[47 * 466 + x] != qr[0] for x in range(100, 366)):
+                    raise AssertionError("Pairing QR has status icons")
+                time.sleep(1.1)
+                tick = completed_rgb565_frame(device.api)[0]
+                if qr[73 * 466:393 * 466] != tick[73 * 466:393 * 466] or (
+                        qr[397 * 466:427 * 466] == tick[397 * 466:427 * 466]):
+                    raise AssertionError("The QR must stay fixed while its countdown changes")
+                code = audio_tap((233, 235))
+                if sum(code[y * 466 + x] != code[0] for y in range(155, 193)
+                       for x in range(150, 316)) < 100 or code[155 * 466:193 * 466] == qr[155 * 466:193 * 466]:
+                    raise AssertionError("Tapping the QR did not reveal the large device code")
+                waiting = audio_tap((233, 302))  # Done is a UI transition, not a synthetic approval.
+                if waiting[155 * 466:193 * 466] == code[155 * 466:193 * 466]:
+                    raise AssertionError("Done did not switch from the code to Muse")
+                restored = audio_tap((233, 235))
+                if restored[155 * 466:193 * 466] != code[155 * 466:193 * 466]:
+                    raise AssertionError("Tapping Muse did not restore the same pending code")
+                again = audio_tap((178, 355))
+                if again[73 * 466:393 * 466] != qr[73 * 466:393 * 466]:
+                    raise AssertionError("Show QR again did not restore the login QR")
+                resumed = audio_tap((233, 235))
+                if resumed[155 * 466:193 * 466] != code[155 * 466:193 * 466]:
+                    raise AssertionError("Returning to the device code changed the active login")
+                returned = audio_tap((331, 355))
+                if returned[248 * 466 + 120] != themed_menu[248 * 466 + 120]:
+                    raise AssertionError("Menu did not leave the device code page")
+                navigate((150, 152), "make-it-yours")
+                swipe((340, 207), (115, 207))
+                time.sleep(0.65)
+                tap((233, 325))
+                time.sleep(0.7)
+                power_before = capture_standalone("standalone-power-default")
+                tap((233, 151))
+                time.sleep(0.7)
+                power_after = capture_standalone("standalone-power-desk")
+                if all(power_before[y * 466 + x] == power_after[y * 466 + x]
+                       for y in range(157, 181) for x in range(140, 202)):
+                    raise AssertionError("The Desk mode option did not change its displayed value")
+        if mode == "--standalone-fresh":
+            print("Standalone simulated login retry, DHCP, SNTP failure and recovery reached Settings", flush=True)
+        else:
+            print(f"Standalone {mode} reached Home and local Settings from an offline start", flush=True)
         return
 
     retry, back = (233, 388), (40, 233)
@@ -2108,12 +2939,13 @@ def main():
         exercise(directory, sys.argv[3] if len(sys.argv) == 4 else "")
         return
     arguments = sys.argv[1:]
-    if arguments not in ([], ["--standalone-boot"], ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
+    if arguments not in ([], ["--standalone-boot"], ["--standalone-fresh"], ["--standalone-tour"],
+                         ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
                          ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
-        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --boot-menu, --wifi-password, "
+        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --standalone-fresh, --standalone-tour, --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
                          "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
                          "--codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "
@@ -2135,13 +2967,17 @@ def main():
         directory = OUTPUT / uuid4().hex
         directory.mkdir(parents=True)
         boots = [("native.log", case)]
-        if case == ["--standalone-boot"]:
+        if case in (["--standalone-boot"], ["--standalone-fresh"]):
             boots.append(("restart.log", ["--standalone-restart"]))
+        if case in (["--standalone-boot"], ["--standalone-fresh"], ["--standalone-tour"]):
+            boots.append(("reset.log", ["--standalone-reset"]))
         for filename, worker_case in boots:
             path = directory / filename
             with path.open("wb") as stream:
                 worker = subprocess.run([sys.executable, "-B", __file__, "--worker", str(directory), *worker_case],
-                                        cwd=ROOT, stderr=stream, timeout=120, check=False)
+                                        cwd=ROOT, stderr=stream,
+                                        timeout=300 if worker_case == ["--standalone-fresh"] else
+                                        150 if worker_case == ["--standalone-boot"] else 120, check=False)
             if worker.returncode:
                 log = path.read_text(encoding="utf-8", errors="replace")
                 raise RuntimeError(f"Native navigation failed in {directory}\n{log[-3000:]}")

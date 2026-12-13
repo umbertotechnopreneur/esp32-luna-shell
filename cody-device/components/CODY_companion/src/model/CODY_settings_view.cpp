@@ -6,6 +6,7 @@ namespace CODY {
 // identity: One stable preference from a visible row or admitted worker command.
 SettingsDomains preference_domains(PreferenceId identity)
 {
+    if (is_audio_mix(identity)) return settings_domain(SettingsDomain::Mix);
     switch (identity) {
     case PreferenceId::IdleMode:
     case PreferenceId::IdleDelay: return settings_domain(SettingsDomain::Idle);
@@ -28,6 +29,10 @@ void capture_settings_view(SettingsView &view, SettingsDomains domains)
     view.options_error = view.idle_error = view.events_error = view.parallax_error =
         view.theme_error = view.clock_error = ESP_ERR_INVALID_STATE;
     auto &source = LUNASHELL::DeviceSnapshotService::instance();
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    view.mix_error = domains & settings_domain(SettingsDomain::Mix) ?
+        source.readCodyAudioMix(view.mix) : ESP_ERR_INVALID_STATE;
+#endif
     if (domains & settings_domain(SettingsDomain::Options)) view.options_error = source.readCodyOptionsObservation(view.options);
     if (domains & settings_domain(SettingsDomain::Idle)) view.idle_error = source.readCodyIdleObservation(view.idle);
     if (domains & settings_domain(SettingsDomain::Events)) view.events_error = source.readCodyEventVisualObservation(view.events);
@@ -145,6 +150,50 @@ PreferencePresentation project_settings_preference(PreferenceId identity, const 
         if (identity == PreferenceId::Sounds) { result.available = false; result.error = ESP_ERR_NOT_SUPPORTED; }
 #endif
         break;
+    case PreferenceId::SideButtons:
+        use_switch(preferences.side_buttons_valid, preferences.side_buttons_enabled,
+            preferences.side_buttons_valid ? ESP_OK : ESP_ERR_INVALID_STATE);
+        break;
+    case PreferenceId::DeskMode:
+    case PreferenceId::BatteryDim: {
+        result.error = view.options_error;
+        result.available = result.error == ESP_OK && (preferences.standalone_power & LUNASHELL::kStandalonePowerValid);
+        const auto bit = identity == PreferenceId::DeskMode ? LUNASHELL::kStandaloneDeskMode : LUNASHELL::kStandaloneBatteryDim;
+        result.active = (preferences.standalone_power & bit) != 0;
+        break;
+    }
+    case PreferenceId::LocalVoiceLevel:
+    case PreferenceId::ReplyLevel:
+    case PreferenceId::LiveLevel:
+    case PreferenceId::ListenLevel:
+    case PreferenceId::MuseLevel:
+    case PreferenceId::AlertLevel:
+    case PreferenceId::TouchLevel:
+    case PreferenceId::TourLevel:
+    case PreferenceId::ListenBoost:
+    case PreferenceId::ListenLowCut:
+    case PreferenceId::ListenPresence:
+    case PreferenceId::ListenHighCut:
+    case PreferenceId::SpeechRate:
+    case PreferenceId::SpeechPitch:
+    case PreferenceId::SpeechRange:
+    case PreferenceId::KeyLevel: {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        const auto index = audio_mix_index(identity);
+        const auto &mix = view.mix;
+        result.error = view.mix_error != ESP_OK ? view.mix_error : mix.errors[index / mix.kBankSize];
+        result.value = mix.values[index];
+        result.available = result.error == ESP_OK && result.value >= audio_mix_min(identity) && result.value <= audio_mix_max(identity);
+#else
+        result.error = ESP_ERR_NOT_SUPPORTED;
+#endif
+        break;
+    }
+    case PreferenceId::TimeZone:
+        result.error = view.clock_error;
+        result.available = result.error == ESP_OK && view.clock.preferences_valid && view.clock.utc_offset_valid;
+        result.value = static_cast<uint32_t>(static_cast<int32_t>(view.clock.utc_offset_minutes) + 840);
+        break;
     case PreferenceId::AutoRotate:
     case PreferenceId::Orientation:
         result.error = view.options_error != ESP_OK ? view.options_error : orientation.last_error;
@@ -202,7 +251,8 @@ bool preference_would_change(PreferenceId preference, uint32_t value, const Sett
         preference == PreferenceId::IdleDelay || preference == PreferenceId::Parallax || preference == PreferenceId::CharacterTheme ||
         preference == PreferenceId::CounterPin || preference == PreferenceId::ScreensaverDelaySeconds ||
         preference == PreferenceId::QuietStart || preference == PreferenceId::QuietEnd ||
-        preference == PreferenceId::PlaybackVolume || preference == PreferenceId::MicrophoneGain;
+        preference == PreferenceId::PlaybackVolume || preference == PreferenceId::MicrophoneGain ||
+        is_audio_mix(preference);
     return value != (numeric ? previous.value : static_cast<uint32_t>(previous.active));
 }
 

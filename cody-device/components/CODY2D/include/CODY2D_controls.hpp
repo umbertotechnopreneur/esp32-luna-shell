@@ -25,7 +25,7 @@ enum class ActionIcon : uint8_t {
     Motion, Rotate, Sound, Orientation,
     WifiOff, DownloadPhone, Bluetooth, ChevronRight, Home,
     PlanFree, PlanPlus, PlanPro, PlanBusiness, PlanEnterprise, PlanEducation, PlanAccount,
-    Clock, Microphone, Statistics, Drive, Branch, Image, Terminal
+    Clock, Microphone, Statistics, Drive, Branch, Image, Terminal, Dot, Play, Stop
 };
 
 struct CapsuleControl {
@@ -42,6 +42,7 @@ struct CapsuleControl {
     uint16_t lip_color = 0;
     uint8_t lip_height = 0; // Zero keeps a flat face. The lip stays in the full touch bounds.
     uint16_t border_bottom_color = 0; // Zero keeps a uniform border.
+    uint8_t bracket_gap = 0; // Space reserved at each end of a selected text action, zero for plain text.
 };
 
 // control: Immutable logical bounds, palette role and optional prepared caption.
