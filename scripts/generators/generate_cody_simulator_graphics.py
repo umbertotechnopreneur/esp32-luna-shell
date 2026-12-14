@@ -16,6 +16,7 @@
 
 """Build the PC graphics driver from Cody's production C++ sources."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -388,12 +389,19 @@ def main(argv=None):
     ))
     sources = tuple(source for source in SOURCES if source not in legacy_only) if args.device_runtime else tuple(source for source in SOURCES if source not in DEVICE_ONLY) + (
         "cody-device/simulator/native/CODY_host_settings.cpp",)
-    # Stable symbolic names make the cache key independent of temporary inputs.
-    pet_template = output / "{pet-assembly}.S" if args.device_runtime else None
-    image_template = output / "{image-assembly}.S" if args.device_runtime else None
-    pet_object_template = output / "{pet-object}.obj" if args.device_runtime else None
-    image_object_template = output / "{image-object}.obj" if args.device_runtime else None
-    objects = (muse_object, qr_object, pet_object_template, image_object_template) if args.device_runtime else (muse_object,)
+    # Stable artifact paths are remapped into the private staging directory.
+    pet_assembly = output / "cody_host_pet.S"
+    image_assembly = output / "cody_host_images.S"
+    pet_object = pet_assembly.with_suffix(".obj")
+    image_object = image_assembly.with_suffix(".obj")
+    objects = (muse_object, qr_object, pet_object, image_object) if args.device_runtime else (muse_object,)
+    compile_stages = [("muse", muse_command)]
+    if args.device_runtime:
+        compile_stages.extend((
+            ("qr", qr_command),
+            ("pet-assembly", [compiler, "-x", "assembler", "-c", str(pet_assembly), "-o", str(pet_object)]),
+            ("image-assembly", [compiler, "-x", "assembler", "-c", str(image_assembly), "-o", str(image_object)]),
+        ))
     definitions = BASE_DEFINITIONS
     if args.device_runtime:
         definitions = ("CODY_ENABLE_PEARL_JELLY=0", "CODY_HOST_SIMULATOR=1") + DEVICE_DEFINITIONS
@@ -403,7 +411,6 @@ def main(argv=None):
             definitions += ("CONFIG_LUNA_SHELL_CODY_STANDALONE=1", "CONFIG_LUNASHELL_BUILD_ENABLE_IMU=1")
     includes = (("cody-device/simulator/native/audio_platform",) + INCLUDES +
                 ("cody-device/assets/cody/audio/codex-actions/generated", qr_inputs, qr_inputs / "include")) if args.device_runtime else INCLUDES
-    speech_commands = []
     speech_enabled = args.device_runtime and sys.platform == "win32"
     if speech_enabled:
         definitions += speech_definitions()
@@ -413,22 +420,32 @@ def main(argv=None):
         c_flags = ["-x", "c", "-std=gnu17", "-O2", "-D_USE_MATH_DEFINES"]
         c_flags += [f"-D{definition}" for definition in definitions]
         c_flags += [f"-I{ROOT / directory}" for directory in includes]
-        speech_commands = [[compiler, *c_flags, "-c", str(source), "-o", str(obj)]
-                           for source, obj in zip(speech_sources, speech_objects, strict=True)]
+        compile_stages.extend((f"speech-{obj.stem}", [compiler, *c_flags, "-c", str(source), "-o", str(obj)])
+                              for source, obj in zip(speech_sources, speech_objects, strict=True))
         sources += (TTS_OWNER, output / "speech/tts_assets.cpp")
         objects += speech_objects
-    template_command = compile_command(compiler, includes, (*sources, *audio_sources,
-                                              *ui_sources,
-                                              *objects), library, definitions, cxx_standard=20)
+    native_sources = (*sources, *audio_sources, *ui_sources)
+    forced_include = []
     if args.device_runtime and sys.platform == "win32":
-        template_command[1:1] = ["-include", str(ROOT / "cody-device/simulator/native/platform/cody_host_posix_time.h")]
+        forced_include = ["-include", str(ROOT / "cody-device/simulator/native/platform/cody_host_posix_time.h")]
+    parallel_standalone = args.standalone and sys.platform == "win32"
+    if parallel_standalone:
+        native_objects = []
+        for index, source in enumerate(native_sources):
+            obj = output / f"unit-{index:03d}-{Path(source).stem}.obj"
+            native_objects.append(obj)
+            unit_command = compile_command(compiler, includes, (source,), obj, definitions, cxx_standard=20)
+            unit_command[1:1] = ["-c", *forced_include]
+            compile_stages.append((obj.stem, unit_command))
+        template_command = [compiler, *map(str, (*native_objects, *objects)), "-o", str(library)]
+    else:
+        template_command = compile_command(compiler, includes, (*native_sources, *objects), library,
+                                           definitions, cxx_standard=20)
+        template_command[1:1] = forced_include
     template_command += simulator_library_flags(compiler, library)
     if args.device_runtime:
         template_command += (["-lwinmm", "-Wl,/errorlimit:0"] if sys.platform == "win32" else ["-ldl"])
-    pet_asm_command = [compiler, "-x", "assembler", "-c", str(pet_template), "-o", str(pet_object_template)]
-    image_asm_command = [compiler, "-x", "assembler", "-c", str(image_template), "-o", str(image_object_template)]
-    commands = ([muse_command, qr_command, pet_asm_command, image_asm_command, *speech_commands, template_command]
-                if args.device_runtime else [muse_command, template_command])
+    commands = [command for _, command in compile_stages] + [template_command]
     # A cached library is usable only when both its sources and its binary agree.
     if not args.force and manifest_path.is_file() and library.is_file():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -445,33 +462,34 @@ def main(argv=None):
     def staged_command(original):
         return [part.replace(str(output), str(staging)) for part in original]
 
-    result = subprocess.run(staged_command(muse_command), cwd=ROOT, capture_output=True, text=True, timeout=240)
-    if result.returncode != 0:
-        raise RuntimeError(f"Muse C compilation failed ({result.returncode}):\n{result.stdout}{result.stderr}")
-    command = list(template_command)
     if args.device_runtime:
-        pet_assembly = staging / "cody_host_pet.S"
-        image_assembly = staging / "cody_host_images.S"
-        pet_object = pet_assembly.with_suffix(".obj")
-        image_object = image_assembly.with_suffix(".obj")
-        # Substitute canonical placeholders before remapping the remaining output paths.
-        command = [part.replace(str(pet_object_template), str(output / pet_object.name)).replace(
-                       str(image_object_template), str(output / image_object.name)) for part in command]
-        write_pet_assembler(pet_assembly)
-        write_device_image_assembler(image_assembly)
+        write_pet_assembler(staging / pet_assembly.name)
+        write_device_image_assembler(staging / image_assembly.name)
         stage_qr_sources(staging / qr_inputs.name)
-        result = subprocess.run(staged_command(qr_command), cwd=ROOT, capture_output=True, text=True, timeout=240)
-        if result.returncode != 0:
-            raise RuntimeError(f"QR C compilation failed ({result.returncode}):\n{result.stdout}{result.stderr}")
-        run_stage([compiler, "-x", "assembler", "-c", str(pet_assembly), "-o", str(pet_object)], staging, "pet-assembly")
-        run_stage([compiler, "-x", "assembler", "-c", str(image_assembly), "-o", str(image_object)], staging, "image-assembly")
     if speech_enabled:
         generate_tts_assets("flash", staging / "speech")
-        for compile_speech in speech_commands:
-            run_stage(staged_command(compile_speech), staging, f"speech-{Path(compile_speech[-1]).stem}")
-    # The complete Standalone runtime builds and links every native scene in one compiler stage.
-    compile_timeout = 480 if args.standalone else 240
-    run_stage(staged_command(command), staging, "compile", timeout_seconds=compile_timeout)
+    link_command = staged_command(template_command)
+    if parallel_standalone:
+        workers = min(8, os.cpu_count() or 1)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = [pool.submit(run_stage, staged_command(command), staging, name)
+                       for name, command in compile_stages]
+            try:
+                for completed in as_completed(pending):
+                    completed.result()
+            except BaseException:
+                for future in pending:
+                    future.cancel()
+                raise
+        # Keep a long list of object paths out of the Windows process command line.
+        response = staging / "link.rsp"
+        arguments = [part.replace("\\", "/") for part in link_command[1:]]
+        response.write_text(subprocess.list2cmdline(arguments) + "\n", encoding="utf-8")
+        run_stage([compiler, f"@{response}"], staging, "link")
+    else:
+        for name, command in compile_stages:
+            run_stage(staged_command(command), staging, name)
+        run_stage(link_command, staging, "compile", timeout_seconds=480 if args.standalone else 240)
     if source_provenance(args.device_runtime, audio_sources, ui_sources) != inputs:
         raise ValueError("Native runtime inputs changed during compilation; previous build retained")
     publish_runtime_build(staging / library.name, library, manifest_path, inputs, commands)
