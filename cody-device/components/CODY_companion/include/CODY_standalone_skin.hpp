@@ -57,11 +57,20 @@ inline void prepare_corner_light(CornerLightPalette &palette, uint16_t accent)
     palette.accent = accent;
 }
 
+// strip: Borrowed tile containing the composed background in its original byte order.
+// row: First logical row of the tile.
+// column: First logical column of the tile.
+// palette: Prerendered ink and flat backgrounds for the current theme accent.
+// background: Flat RGB565 color used underneath the highlight when available.
+// flat_background: Whether the background is a uniform fill.
+// visibility: Opacity of the surrounding chrome.
+// Exception: None.
 inline void draw_corner_light(CODY2D::Surface strip, uint16_t row, uint16_t column,
-    const CornerLightPalette &palette, uint16_t background, bool flat_background)
+    const CornerLightPalette &palette, uint16_t background, bool flat_background, uint8_t visibility)
 {
+    if (visibility == 0) return;
     const uint16_t *cached = nullptr;
-    if (flat_background) {
+    if (visibility == 255 && flat_background) {
         for (size_t i = 0; i < kCornerBackgrounds.size(); ++i)
             if (background == kCornerBackgrounds[i]) cached = palette.flat[i].data();
     }
@@ -71,11 +80,12 @@ inline void draw_corner_light(CODY2D::Surface strip, uint16_t row, uint16_t colu
         const auto &shade = kCornerLightMask[y / 2];
         auto *pixels = strip.pixels + (y - row) * strip.stride;
         for (int x = column; x < right; ++x) {
-            const auto opacity = shade[x / 2];
-            if (opacity == 0) continue;
+            const auto level = shade[x / 2];
+            if (level == 0) continue;
             auto &pixel = pixels[x - column];
-            const auto color = cached ? cached[opacity] : CODY2D::blend_rgb565(palette.inks[opacity],
-                CODY2D::rgb565_stored_to_native(pixel, strip.byte_order), opacity);
+            const auto color = cached ? cached[level] : CODY2D::blend_rgb565(palette.inks[level],
+                CODY2D::rgb565_stored_to_native(pixel, strip.byte_order),
+                static_cast<uint8_t>((level * visibility + 127) / 255));
             pixel = CODY2D::rgb565_native_to_stored(color, strip.byte_order);
         }
     }

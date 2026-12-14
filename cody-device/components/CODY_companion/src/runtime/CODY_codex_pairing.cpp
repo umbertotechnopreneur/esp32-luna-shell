@@ -106,6 +106,7 @@ void set_meter_phase(CodexMeterPhase phase)
 {
     std::lock_guard lock(s_lock);
     s_view.meter = phase;
+    if (phase != CodexMeterPhase::Refreshing) s_view.connection = {};
 }
 
 // event: Bounded response chunk owned by esp_http_client for this callback.
@@ -325,12 +326,33 @@ void measured(LUNASHELL::ComponentSnapshot &projection, int64_t now)
     projection.last_success_at_us = now;
 }
 
-// work: Active ChatGPT session; the request reads quota and credits only.
-esp_err_t fetch_usage(Workspace &work)
+// sequence: Receives the event sequence of a currently usable station route.
+// Exception: Preserves the original snapshot read error or rejects an unusable route.
+esp_err_t read_wifi_route_sequence(uint32_t &sequence)
 {
-    int status = 0;
-    const auto error = request(work, kUsageUrl, nullptr, status);
+    LUNASHELL::HardwareStatus hardware{};
+    const auto error = LUNASHELL::DeviceSnapshotService::instance().readHardwareStatus(hardware);
     if (error != ESP_OK) return error;
+    if (!codex_wifi_route_available(hardware.wifi)) return ESP_ERR_INVALID_STATE;
+    sequence = hardware.wifi.event_sequence;
+    return ESP_OK;
+}
+
+// work: Active ChatGPT session; the request reads quota and credits only.
+// verified: Receives proof only after the authenticated result is parsed and published.
+// Exception: Preserves transport, observation and validation errors; route changes reject the result.
+esp_err_t fetch_usage(Workspace &work, CodexConnectionProof &verified)
+{
+    uint32_t route_before = 0;
+    auto error = read_wifi_route_sequence(route_before);
+    if (error != ESP_OK) return error;
+    int status = 0;
+    error = request(work, kUsageUrl, nullptr, status);
+    if (error != ESP_OK) return error;
+    uint32_t route_after = 0;
+    error = read_wifi_route_sequence(route_after);
+    if (error != ESP_OK) return error;
+    if (route_before != route_after) return ESP_ERR_INVALID_STATE;
     if (status == 401) return ESP_ERR_NOT_ALLOWED;
     if (status != 200) return ESP_ERR_INVALID_RESPONSE;
     const auto body = parse(work.response);
@@ -363,7 +385,9 @@ esp_err_t fetch_usage(Workspace &work)
         account.credits_kind = LUNASHELL::CodexCreditKind::Finite;
         account.credit_milliunits = static_cast<uint64_t>(std::llround(balance * 1000.0));
     }
-    return LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter(weekly, account);
+    error = LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter(weekly, account);
+    if (error == ESP_OK) verified = {now, route_after};
+    return error;
 }
 
 // context: Credentials whose ownership transfers to this persistent worker.
@@ -385,13 +409,15 @@ void worker(void *context)
             if (pairing_requested) {
                 const auto round = s_round.load();
                 const auto error = work ? authorize(*work, round) : ESP_ERR_NO_MEM;
+                if (error == ESP_OK) {
+                    // The committed credentials replaced the account even if the caller closed the pairing screen.
+                    // Retire the former account's verification and allowance before loading the new one.
+                    set_meter_phase(CodexMeterPhase::Loading);
+                    const auto cleared = LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
+                    if (cleared != ESP_OK) ESP_LOGW(kTag, "Meter reset failed (%s)", esp_err_to_name(cleared));
+                }
                 if (s_round.load() == round) {
-                    if (error == ESP_OK) {
-                        // Never present the former account's allowance while loading the new one.
-                        set_meter_phase(CodexMeterPhase::Loading);
-                        const auto cleared = LUNASHELL::DeviceSnapshotService::instance().reportDirectCodexMeter({}, {});
-                        if (cleared != ESP_OK) ESP_LOGW(kTag, "Meter reset failed (%s)", esp_err_to_name(cleared));
-                    } else ESP_LOGW(kTag, "Phone login failed (%s)", esp_err_to_name(error));
+                    if (error != ESP_OK) ESP_LOGW(kTag, "Phone login failed (%s)", esp_err_to_name(error));
                     publish(error == ESP_OK ? CodexPairingPhase::Linked : CodexPairingPhase::Error, error);
                 }
             }
@@ -399,13 +425,14 @@ void worker(void *context)
                 if (read_codex_pairing().meter != CodexMeterPhase::Loading)
                     set_meter_phase(CodexMeterPhase::Refreshing);
                 auto error = ESP_ERR_NO_MEM;
+                CodexConnectionProof verified{};
                 if (work) {
-                    error = credentials->authorization[0] == '\0' ? ESP_ERR_NOT_ALLOWED : fetch_usage(*work);
+                    error = credentials->authorization[0] == '\0' ? ESP_ERR_NOT_ALLOWED : fetch_usage(*work, verified);
                     if (error == ESP_ERR_NOT_ALLOWED) {
                         std::snprintf(work->request, sizeof(work->request),
                             "grant_type=refresh_token&client_id=%s&refresh_token=%s", kClient, credentials->refresh);
                         error = exchange(*work, true);
-                        if (error == ESP_OK) error = fetch_usage(*work);
+                        if (error == ESP_OK) error = fetch_usage(*work, verified);
                     }
                 }
                 if (error == ESP_ERR_NOT_ALLOWED) {
@@ -418,6 +445,7 @@ void worker(void *context)
                     std::lock_guard lock(s_lock);
                     s_view.meter = error == ESP_OK ? CodexMeterPhase::Ready :
                         error == ESP_ERR_NOT_ALLOWED ? CodexMeterPhase::Unlinked : CodexMeterPhase::Failed;
+                    s_view.connection = verified;
                     if (!s_view.pairing_pending() && error == ESP_ERR_NOT_ALLOWED) {
                         s_view.phase = CodexPairingPhase::Error;
                         s_view.error = error;

@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.9
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.10
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -659,24 +659,26 @@ With an existing login, **Keep current** returns to Menu. **Pair again**
 requests a new code. Cody replaces the previous login only when the new
 credentials have been accepted and stored.
 
-Choosing **Meter** without a saved Codex login opens **Pairing required**.
-**Pair now** starts pairing, **Resume pairing** reopens a pending request, and
-**Later** keeps the current home mode. If Wi-Fi is missing, **Set up Wi-Fi** opens
-network setup and a successful connection resumes pairing. Tap the success
-screen to open Meter. If an existing Meter loses its login, **Change mode**
-lets you leave Meter. A saved login still gives access to Meter while offline.
+Meter requires a recent authenticated response from Codex over the current
+Wi-Fi connection. Before that verification, or after a disconnect or failed
+read, **Meter unavailable** explains that Codex is disconnected. **Pair now**
+and **Resume pairing** handle phone approval. **Set up Wi-Fi** resumes the
+same Meter prompt after network setup, and **Check again** retries a saved
+login. **Later** keeps the current Home mode and **Change mode** opens the
+picker when Meter was already selected.
 
-Meter shows **Getting usage...** during the initial read. Tap **Refresh**
-under the reset countdown for a new reading. A tap elsewhere switches
-between reset and credits when the balance is positive. Without a network,
-the footer offers Wi-Fi setup. If pairing is pending, it resumes the request.
+Once connected, **Open Meter** shows the reset countdown and any available
+credits. **Refresh** requests a new reading. A tap elsewhere switches between
+reset and credits when the balance is positive.
 
 Mascot Home uses the reusable Mascot page. Cody's visible figure is centered
-on the round display. One tap reveals the battery, connection indicators and
-the perimeter for three seconds. With a saved Codex login and active Wi-Fi,
-that tap also reveals the two filled **Live** and **Record** buttons below
-Cody. A second tap can activate a visible button. Without the link, the
-indicators give way to one short pairing invitation in the cloud above Cody.
+on the round display. One tap fades in the battery, connection indicators and
+perimeter in half a second. They stay visible for five seconds, fade out in
+half a second and accept a new reveal tap after 20 seconds. With a verified
+Codex connection, a tap also reveals the filled **Live** and **Record**
+buttons below Cody for three seconds. A second tap can activate a visible
+button. Without the link, the indicators give way to one short invitation to
+connect in the cloud above Cody.
 A battery notice or a settings error takes priority. A recorded message stays
 in review until the user taps **Send**. An in-progress recording or draft keeps
 its review controls if Wi-Fi drops.
@@ -717,6 +719,8 @@ playback or Live call.
 when the firmware is built. The 1.75C Standalone wake-word profile accepts
 `-TtsEngine pico` for the offline PicoTTS English voice and `-TtsEngine espeak`
 for the default engine. Use the same engine for configuration, build and flash.
+PicoTTS calibration adds 10 words per minute and 10 pitch points to the stored
+controls within the engine's supported range.
 
 Open **Speaker & mic**. A short line marks the selected speaker or microphone
 icon. In the speaker tab, tap the triangle for a 1.2 second local chime.

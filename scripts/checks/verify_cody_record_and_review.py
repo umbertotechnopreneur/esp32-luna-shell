@@ -41,6 +41,8 @@ class ReviewScenario(Scenario):
 
     def wifi(self, connected):
         self.review("wifi", (c_bool,), (connected,))
+        if connected:
+            self.verify_codex()
 
     def release_reply(self):
         self.review("reply_ready", (c_bool,), (True,), None)

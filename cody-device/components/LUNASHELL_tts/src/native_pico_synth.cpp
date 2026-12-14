@@ -24,8 +24,13 @@ int luna_tts_pico_synthesize(pico_Engine engine, const char *text, size_t bytes_
 
     constexpr char suffix[] = "</pitch></speed>";
     std::array<char, LUNA_TTS_PICO_MAX_TEXT_BYTES + 64U> utterance{};
-    const int speed_level = std::clamp((rate * 100 + 72) / 145, 20, 500);
-    const int pitch_level = std::clamp(100 + (pitch - 40), 50, 200);
+    // Cody's Pico voice is tuned above the stored speed and pitch preferences.
+    constexpr int speed_offset_wpm = 10;
+    constexpr int pitch_offset = 10;
+    const int tuned_rate = std::min(rate + speed_offset_wpm, 450);
+    const int tuned_pitch = std::min(pitch + pitch_offset, 100);
+    const int speed_level = std::clamp((tuned_rate * 100 + 72) / 145, 20, 500);
+    const int pitch_level = std::clamp(100 + (tuned_pitch - 40), 50, 200);
     const int prefix = std::snprintf(utterance.data(), utterance.size(),
         "<speed level=\"%d\"><pitch level=\"%d\">", speed_level, pitch_level);
     if (prefix < 0 || static_cast<size_t>(prefix) + bytes_with_nul - 1 + sizeof(suffix) > utterance.size()) {

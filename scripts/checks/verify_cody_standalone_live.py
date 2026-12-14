@@ -62,6 +62,7 @@ class Scenario:
         self.device.start()
         self.device.boot_completed()
         self.invoke("enable")
+        self.verify_codex()
         time.sleep(2.1)
 
     def invoke(self, suffix, arguments=(), values=(), returns=c_int):
@@ -70,6 +71,15 @@ class Scenario:
         result = function(*values)
         if returns is not None and result:
             raise RuntimeError(f"Standalone Live simulator {suffix}: {result:#x}")
+
+    # No arguments. Confirms the Codex service on the fixture's current Wi-Fi route.
+    # Raises if the synthetic authenticated read cannot succeed.
+    def verify_codex(self):
+        function = self.api.cody_host_simulate_codex_connection
+        function.argtypes, function.restype = [c_bool], c_int
+        error = function(True)
+        if error:
+            raise RuntimeError(f"Could not verify simulated Codex connection: {error:#x}")
 
     def state(self):
         data = (c_uint32 * len(FIELDS))()

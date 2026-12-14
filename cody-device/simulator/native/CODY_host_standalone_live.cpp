@@ -36,8 +36,8 @@ std::mutex s_source_lock;
 LUNASHELL::recorded_voice::Source s_source{};
 std::atomic_bool s_enabled{false};
 std::atomic_bool s_test_mic{false};
-std::atomic_bool s_test_login{false};
-std::atomic<CODY::CodexPairingPhase> s_login_phase{CODY::CodexPairingPhase::Idle};
+std::mutex s_pairing_lock;
+CODY::CodexPairingView s_simulated_pairing{};
 std::atomic_uint32_t s_opened{}, s_allowed{}, s_ready{}, s_interrupted{}, s_canceled{}, s_late_rejected{}, s_live_workers{};
 std::array<std::atomic_uint32_t, kSockets> s_markers{};
 constexpr std::array<int16_t, 3> kWakeMarkers{1487, 1879, 2301};
@@ -71,8 +71,29 @@ std::array<uint8_t, kBlock * 2> tone(unsigned socket, unsigned blocks)
 // Exception: None. No token, physical device or network is used.
 LIVE_HOST_API void cody_host_simulate_existing_login()
 {
-    s_test_login = true;
-    s_login_phase = CODY::CodexPairingPhase::Linked;
+    std::lock_guard lock(s_pairing_lock);
+    s_simulated_pairing = {};
+    s_simulated_pairing.phase = CODY::CodexPairingPhase::Linked;
+    s_simulated_pairing.meter = CODY::CodexMeterPhase::Loading;
+}
+
+// verified: Synthetic result of an authenticated Codex read over the current simulated route.
+// Exception: Rejects missing simulated login or an unusable route for a positive result.
+LIVE_HOST_API esp_err_t cody_host_simulate_codex_connection(bool verified)
+{
+    CODY::CodexConnectionProof proof{};
+    if (verified) {
+        LUNASHELL::HardwareStatus hardware{};
+        const auto error = LUNASHELL::DeviceSnapshotService::instance().readHardwareStatus(hardware);
+        if (error != ESP_OK) return error;
+        if (!CODY::codex_wifi_route_available(hardware.wifi)) return ESP_ERR_INVALID_STATE;
+        proof = {esp_timer_get_time(), hardware.wifi.event_sequence};
+    }
+    std::lock_guard lock(s_pairing_lock);
+    if (!s_simulated_pairing.has_login()) return ESP_ERR_INVALID_STATE;
+    s_simulated_pairing.meter = verified ? CODY::CodexMeterPhase::Ready : CODY::CodexMeterPhase::Failed;
+    s_simulated_pairing.connection = proof;
+    return ESP_OK;
 }
 
 namespace CODY {
@@ -83,9 +104,10 @@ esp_err_t start_codex_meter() { return ESP_OK; }
 // Exception: A synthetic login requires the explicit host fixture.
 esp_err_t start_codex_pairing(bool replace_existing)
 {
-    if (!s_test_login.load()) return ESP_ERR_NOT_SUPPORTED;
-    if (!replace_existing || s_login_phase == CodexPairingPhase::AwaitingPhone) return ESP_ERR_INVALID_STATE;
-    s_login_phase = CodexPairingPhase::AwaitingPhone;
+    std::lock_guard lock(s_pairing_lock);
+    if (!s_simulated_pairing.has_login()) return ESP_ERR_NOT_SUPPORTED;
+    if (!replace_existing || s_simulated_pairing.pairing_pending()) return ESP_ERR_INVALID_STATE;
+    s_simulated_pairing.phase = CodexPairingPhase::AwaitingPhone;
     return ESP_OK;
 }
 
@@ -93,14 +115,17 @@ esp_err_t start_codex_pairing(bool replace_existing)
 esp_err_t refresh_codex_meter() { return ESP_ERR_NOT_SUPPORTED; }
 
 // No parameters. Exception: None. Retire only the simulated request.
-void cancel_codex_pairing() { s_login_phase = CodexPairingPhase::Idle; }
+void cancel_codex_pairing()
+{
+    std::lock_guard lock(s_pairing_lock);
+    s_simulated_pairing.phase = CodexPairingPhase::Idle;
+}
 
 // No parameters. Exception: None. This marker is never a usable authorization code.
 CodexPairingView read_codex_pairing()
 {
-    CodexPairingView view{};
-    view.phase = s_login_phase.load();
-    if (s_test_login.load()) view.meter = CodexMeterPhase::Ready;
+    std::lock_guard lock(s_pairing_lock);
+    auto view = s_simulated_pairing;
     if (view.phase == CodexPairingPhase::AwaitingPhone) std::strcpy(view.code, "SIMU-LATE");
     return view;
 }
@@ -260,14 +285,19 @@ LIVE_HOST_API esp_err_t cody_host_standalone_live_seed()
 // Exception: Preserves the snapshot writer's status.
 LIVE_HOST_API esp_err_t cody_host_standalone_review_wifi(bool connected)
 {
+    LUNASHELL::HardwareStatus hardware{};
+    auto &snapshots = LUNASHELL::DeviceSnapshotService::instance();
+    const auto error = snapshots.readHardwareStatus(hardware);
+    if (error != ESP_OK) return error;
     LUNASHELL::WifiSnapshot wifi{};
     wifi.health = LUNASHELL::DeviceHealth::Ready;
     wifi.data_valid = wifi.connection_state_valid = wifi.started = true;
     wifi.connected = wifi.ip_acquired = connected;
     wifi.last_error = ESP_OK;
     wifi.last_attempt_at_us = wifi.last_success_at_us = esp_timer_get_time();
+    wifi.event_sequence = hardware.wifi.event_sequence + 1U;
     if (connected) std::strcpy(wifi.ip_address, "192.0.2.31");
-    return LUNASHELL::DeviceSnapshotService::instance().reportWifi(wifi);
+    return snapshots.reportWifi(wifi);
 }
 
 LIVE_HOST_API esp_err_t cody_host_standalone_live_enable()

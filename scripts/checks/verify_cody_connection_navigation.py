@@ -254,6 +254,13 @@ def mascot_voice_labels(pixels):
                  for left, right in ((131, 192), (267, 340)))
 
 
+# pixels: Retired RGB565 frame. The three areas cover the status, explanation and exit control.
+def meter_connection_gate_visible(pixels):
+    return all(sum(((pixels[y * 466 + x] >> 5) & 63) >= 28
+                   for y in range(top, bottom) for x in range(112, 354)) >= 35
+               for top, bottom in ((149, 199), (209, 237), (330, 380)))
+
+
 # device: Native Standalone worker with completed setup and no saved pairing.
 # capture: Writes a complete retired frame to the native navigation artifacts.
 # tap: Sends a stationary logical touch through the display owner.
@@ -294,8 +301,15 @@ def exercise_mascot(device, capture, tap):
 
     # pixels: Retired RGB565 Mascot frame without an invitation or touch controls.
     def mascot_only(pixels):
-        return not (battery_visible(pixels) or cloud_visible(pixels) or any(mascot_voice_labels(pixels)) or
-                    perimeter_visible(pixels))
+        if battery_visible(pixels) or cloud_visible(pixels) or any(mascot_voice_labels(pixels)) or perimeter_visible(pixels):
+            return False
+        warm_center = 0
+        for y in range(185, 287, 4):
+            for x in range(181, 286, 4):
+                color = pixels[y * 466 + x]
+                red, green, blue = (color >> 11) & 31, (color >> 5) & 63, color & 31
+                warm_center += red * 2 + 1 >= green >= max(22, blue * 2 + 3)
+        return warm_center >= 40
 
     # pixels: Retired RGB565 frame showing the Mascot Home figure.
     # Raises if Cody's warm silhouette is off-center or extends into the action row.
@@ -325,6 +339,10 @@ def exercise_mascot(device, capture, tap):
     voice_state = device.api.cody_host_standalone_live_state
     voice_state.argtypes, voice_state.restype = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t], ctypes.c_int
     voice = (ctypes.c_uint32 * 12)()
+    verified_codex = device.api.cody_host_simulate_codex_connection
+    verified_codex.argtypes, verified_codex.restype = [ctypes.c_bool], ctypes.c_int
+    wifi = device.api.cody_host_standalone_review_wifi
+    wifi.argtypes, wifi.restype = [ctypes.c_bool], ctypes.c_int
 
     # phases: Accepted RecordedVoicePhase values.
     # Raises if no accepted phase retires or the simulated voice state cannot be read.
@@ -339,9 +357,28 @@ def exercise_mascot(device, capture, tap):
         raise AssertionError(f"Expected voice phase in {phases}, received {list(voice)}")
 
     live, record, gap = (220, 382), (360, 382), (233, 382)
-    peaceful = capture("mascot-character-only", wait_frame(
-        lambda pixels: mascot_only(pixels) and ((pixels[237 * 466 + 226] >> 5) & 63) >= 22,
-        "only the centered character"))
+
+    # name: Screenshot basename for a denied Standalone voice state.
+    # Raises if either hidden voice slot renders a control or opens a voice operation.
+    def require_closed_voice_targets(name):
+        tap(live)
+        status_frame = capture(name, wait_frame(
+            lambda pixels: battery_visible(pixels) and not cloud_visible(pixels), "the tapped status layer"))
+        if any(mascot_voice_labels(status_frame)):
+            raise AssertionError(f"{name}: tapping revealed voice controls without verified Codex")
+        tap(record)
+        time.sleep(.2)
+        checked(f"Read voice state for {name}", voice_state(voice, len(voice)))
+        if voice[0] != IDLE or voice[3] or voice[4]:
+            raise AssertionError(f"{name}: a hidden voice target accepted a touch: {list(voice)}")
+        return status_frame
+
+    # name: Screenshot basename for the current blocked Meter request.
+    # Raises unless the retired frame contains the explanatory page and its exit control.
+    def capture_blocked_meter(name):
+        return capture(name, wait_frame(meter_connection_gate_visible, "the Meter connection requirement"))
+
+    peaceful = capture("mascot-character-only", wait_frame(mascot_only, "only the centered character"))
     require_centered_figure(peaceful)
 
     motion = device.api.cody_host_simulated_motion_sample
@@ -365,16 +402,10 @@ def exercise_mascot(device, capture, tap):
     available_mic = device.api.cody_host_audio_test_mic
     available_mic.argtypes, available_mic.restype = [ctypes.c_bool], None
     available_mic(True)
-    tap(live)  # A touch in a hidden target reveals the status strip only.
-    status = capture("mascot-unpaired-status", wait_frame(
-        lambda pixels: battery_visible(pixels) and not cloud_visible(pixels), "the tapped status layer"))
-    if any(mascot_voice_labels(status)):
-        raise AssertionError("An unpaired touch revealed voice controls")
-    tap(record)
-    time.sleep(.2)
-    checked("Read unpaired voice state", voice_state(voice, len(voice)))
-    if voice[0] != IDLE or voice[3] or voice[4]:
-        raise AssertionError("An unpaired voice target accepted a touch")
+    status = require_closed_voice_targets("mascot-unpaired-status")
+    time.sleep(4.1)
+    if not battery_visible(completed_rgb565_frame(device.api)[0]):
+        raise AssertionError("The Mascot status disappeared during its five-second hold")
 
     cloud = capture("mascot-invitation", wait_frame(cloud_visible, "the offline invitation"))
     for top in (43, 64, 85, 106):
@@ -389,6 +420,10 @@ def exercise_mascot(device, capture, tap):
     after_cloud = capture("mascot-invitation-cleared", wait_frame(
         mascot_only, "the invitation to clear"))
     require_centered_figure(after_cloud)
+    tap((233, 230))
+    time.sleep(.65)
+    if not mascot_only(completed_rgb565_frame(device.api)[0]):
+        raise AssertionError("A tap restarted the Mascot status during its twenty-second pause")
     battery_ink = (y * 466 + x for y in range(38, 60) for x in range(170, 203)
                    if ((status[y * 466 + x] >> 11) & 31) >= 20)
     if sum(cloud[index] == status[index] for index in battery_ink) > 12:
@@ -438,23 +473,19 @@ def exercise_mascot(device, capture, tap):
     if test[1:3] != [10, 1]:
         raise AssertionError(f"The local microphone test lost its one-second clip: {list(test)}")
 
-    select_mode((233, 244))  # Meter requires a saved pairing even from the Mode picker.
-    gate = capture("mascot-meter-pairing-required")
-    for top, bottom in ((149, 199), (209, 237), (237, 265)):
-        if sum(((gate[y * 466 + x] >> 5) & 63) >= 28
-               for y in range(top, bottom) for x in range(112, 354)) < 35:
-            raise AssertionError("Unpaired Meter did not show its pairing explanation")
+    select_mode((233, 244))  # The Mode picker must keep an unpaired account out of Meter.
+    unpaired_gate = capture_blocked_meter("mascot-meter-pairing-required")
     tap((233, 355))  # Later preserves the Mascot mode.
-    time.sleep(.7)
+    wait_frame(mascot_only, "Mascot after leaving unpaired Meter")
 
     existing_login = device.api.cody_host_simulate_existing_login
     existing_login.argtypes, existing_login.restype = [], None
     existing_login()
+    require_closed_voice_targets("mascot-saved-login-offline")
     select_mode((233, 244))
-    linked_meter = capture("mascot-meter-paired-offline")
-    if linked_meter[149 * 466:265 * 466] == gate[149 * 466:265 * 466]:
-        raise AssertionError("A saved pairing did not open Meter while Wi-Fi was offline")
-    select_mode((233, 162))  # Return to Mascot before bringing the station online.
+    offline_gate = capture_blocked_meter("mascot-meter-saved-login-offline")
+    tap((233, 355))
+    wait_frame(mascot_only, "Mascot after leaving saved offline Meter")
 
     device.boot()
     time.sleep(.8)
@@ -483,7 +514,42 @@ def exercise_mascot(device, capture, tap):
 
     online = device.api.cody_host_standalone_live_enable
     online.argtypes, online.restype = [], ctypes.c_int
-    checked("Enable paired synthetic voice transport", online())
+    checked("Enable synthetic microphone and Wi-Fi before Codex verification", online())
+    require_closed_voice_targets("mascot-saved-login-online-unverified")
+    checked("Simulate a failed Codex request with Wi-Fi still up", verified_codex(False))
+    require_closed_voice_targets("mascot-saved-login-online-failed")
+    select_mode((233, 244))
+    unverified_gate = capture_blocked_meter("mascot-meter-online-unverified")
+
+    weekly_reset = device.api.cody_host_simulated_weekly_reset
+    weekly_reset.argtypes, weekly_reset.restype = [ctypes.c_int64, ctypes.c_uint16], ctypes.c_int
+    # pixels: Retired RGB565 frame, excluding perimeter and touch controls.
+    def meter_body(pixels):
+        return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(149, 265))
+
+    checked("Publish synthetic Meter usage", weekly_reset(AUDIO_TEST_NOON + 3 * 86400, 7500))
+    checked("Verify synthetic Codex on current Wi-Fi", verified_codex(True))
+    blocked_bodies = tuple(meter_body(frame) for frame in (unpaired_gate, offline_gate, unverified_gate))
+    available_gate = capture("mascot-meter-open-offer", wait_frame(
+        lambda pixels: meter_body(pixels) not in blocked_bodies, "the verified Open Meter offer"))
+    offer_bodies = (*blocked_bodies, meter_body(available_gate))
+    tap((233, 302))
+    capture("mascot-meter-verified", wait_frame(
+        lambda pixels: meter_body(pixels) not in offer_bodies and not mascot_only(pixels),
+        "the verified Meter dashboard"))
+    checked("Disconnect Wi-Fi with Meter already open", wifi(False))
+    offline_body = meter_body(offline_gate)
+    capture("mascot-meter-connection-lost", wait_frame(
+        lambda pixels: meter_body(pixels) == offline_body, "Meter to retire the saved-offline explanation"))
+    tap((233, 355))  # Change mode retains the saved Meter selection until Mascot is chosen.
+    time.sleep(.65)
+    tap((233, 162))
+    wait_frame(mascot_only, "Mascot after leaving an interrupted Meter")
+
+    checked("Reconnect Wi-Fi with only a prior Codex verification", wifi(True))
+    require_closed_voice_targets("mascot-prior-verification-after-wifi-change")
+    checked("Verify Codex on the reconnected Wi-Fi", verified_codex(True))
+    select_mode((233, 162))  # Re-enter the home to reset its transient controls.
     capture("mascot-connected-character-only", wait_frame(mascot_only, "paired Home before a tap"))
     tap(live)
     connected = capture("mascot-connected-actions", wait_frame(
@@ -504,6 +570,18 @@ def exercise_mascot(device, capture, tap):
 
     tap(gap)
     wait_voice((IDLE,))
+    device.touch(True, *live)
+    time.sleep(.12)
+    checked("Lose Codex during a live-button press", verified_codex(False))
+    capture("mascot-link-lost-during-press", wait_frame(
+        lambda pixels: not any(mascot_voice_labels(pixels)), "both controls to retire after link loss"))
+    device.touch(False, 0, 0)
+    time.sleep(.25)
+    checked("Confirm canceled live-button press", voice_state(voice, len(voice)))
+    if voice[0] != IDLE or voice[3] or voice[4]:
+        raise AssertionError("Releasing a retired live button after a Codex loss opened a conversation")
+    checked("Restore the verified Codex connection", verified_codex(True))
+    wait_frame(lambda pixels: all(mascot_voice_labels(pixels)), "voice controls after verified recovery")
     tap(live)  # This right edge of Live fell inside Record before the new equal slots.
     wait_voice((CONNECTING,))
     tap((171, 390))  # Retire the Live owner before exercising Record's outer edge.
@@ -1532,11 +1610,33 @@ def exercise(directory, mode):
             device.boot()
             time.sleep(0.9)
             audio_tap((316, 245))
-            tap((233, 244))  # A linked account may enter Meter even during a network outage.
+            tap((233, 244))  # Even a saved account needs a live Codex verification.
             time.sleep(1.05)
+            offline_gate = capture_standalone("standalone-meter-saved-offline")
+            if not meter_connection_gate_visible(offline_gate):
+                raise AssertionError("A saved account opened Meter while Wi-Fi was offline")
+
+            wifi = device.api.cody_host_standalone_review_wifi
+            wifi.argtypes, wifi.restype = [ctypes.c_bool], ctypes.c_int
+            if wifi(True):
+                raise AssertionError("Could not reconnect the synthetic Wi-Fi station")
+            time.sleep(0.65)
+            if not meter_connection_gate_visible(completed_rgb565_frame(device.api)[0]):
+                raise AssertionError("Wi-Fi alone unlocked Meter for a saved account")
+            verified_codex = device.api.cody_host_simulate_codex_connection
+            verified_codex.argtypes, verified_codex.restype = [ctypes.c_bool], ctypes.c_int
+            if verified_codex(True):
+                raise AssertionError("Could not verify Codex on the synthetic Wi-Fi connection")
+            if weekly_reset(AUDIO_TEST_NOON + 3 * 86400, 7500):
+                raise AssertionError("Could not publish the verified Meter's weekly usage")
+            time.sleep(0.65)
+            tap((233, 302))  # Open the verified Meter from its connection page.
+            time.sleep(0.8)
             meter = capture_standalone("standalone-meter")
-            if meter_status(meter) == meter_status(offer):
-                raise AssertionError("A saved pairing still required re-pairing while offline")
+            if meter_connection_gate_visible(meter) or meter_status(meter) == meter_status(offline_gate):
+                raise AssertionError("Verified Codex did not unlock Meter for the saved account")
+
+            # pixels: Retired RGB565 frame excluding status indicators and the outer perimeter.
             def meter_content(pixels):
                 return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(150, 330))
 
