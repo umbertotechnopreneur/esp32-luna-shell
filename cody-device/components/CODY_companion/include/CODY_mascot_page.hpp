@@ -50,9 +50,10 @@ struct MascotPage {
     uint16_t voice_accent = 0;
 };
 
-inline constexpr LogicalRect kMascotHomeViewport{105, 139, 256, 256};
-inline constexpr CODY2D::Rect kMascotSpeechSlot{103, 32, 260, 131};
+inline constexpr LogicalRect kMascotHomeViewport{105, 100, 256, 256};
+inline constexpr CODY2D::Rect kMascotSpeechSlot{103, 17, 260, 126};
 inline constexpr DamageRect kMascotVoiceBounds{98, 359, 368, 407};
+static_assert(kMascotHomeViewport.y + kMascotHomeViewport.height <= kMascotVoiceBounds.top);
 
 // page: Display-owned page elements retained through frame retirement.
 // accent: Current interface color of the recording controls.

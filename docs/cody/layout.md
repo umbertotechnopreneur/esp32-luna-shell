@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.7
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.8
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -671,12 +671,12 @@ under the reset countdown for a new reading. A tap elsewhere switches
 between reset and credits when the balance is positive. Without a network,
 the footer offers Wi-Fi setup. If pairing is pending, it resumes the request.
 
-Mascot Home uses the reusable Mascot page, with Cody centered at the lower
-position of the round display. With a saved Codex login and active Wi-Fi,
-**Live** and **Record** sit in two centered, filled theme-color buttons of
-equal size. A recorded message stays in review until the user taps **Send**.
-Without the link, a four-line cloud appears periodically above Cody. It
-occupies the usual battery and connection icon area while visible. A battery
+Mascot Home uses the reusable Mascot page. Cody's visible figure is centered
+on the round display. With a saved Codex login and active Wi-Fi, **Live** and
+**Record** sit below Cody in two centered, filled theme-color buttons of equal
+size. A recorded message stays in review until the user taps **Send**. Without
+the link, a four-line cloud appears periodically above the figure. It occupies
+the usual battery and connection icon area while visible. A battery
 notice or a settings error takes priority over the cloud. An in-progress
 recording or draft keeps its review controls if Wi-Fi drops.
 

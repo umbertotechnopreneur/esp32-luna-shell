@@ -281,7 +281,22 @@ def exercise_mascot(device, capture, tap):
     # Exception: None for a complete frame.
     def cloud_visible(pixels):
         return all(((pixels[y * 466 + x] >> 5) & 63) >= 42
-                   for x, y in ((124, 110), (341, 110), (233, 146)))
+                   for x, y in ((124, 93), (341, 93), (233, 128)))
+
+    # pixels: Retired RGB565 frame showing the Mascot Home figure.
+    # Raises if Cody's warm silhouette is off-center or extends into the action row.
+    def require_centered_figure(pixels):
+        figure_rows = []
+        for y in range(125, 359):
+            for x in range(142, 325):
+                color = pixels[y * 466 + x]
+                red, green, blue = (color >> 11) & 31, (color >> 5) & 63, color & 31
+                if red * 2 + 1 >= green >= max(22, blue * 2 + 3):
+                    figure_rows.append(y)
+        if len(figure_rows) < 2000 or not 220 <= sum(figure_rows) / len(figure_rows) <= 248:
+            raise AssertionError("The Mascot figure is missing or vertically off-center")
+        if max(figure_rows) >= 339:
+            raise AssertionError("The Mascot figure is too close to the action row")
 
     # option: Center of the desired visible row in the Mode picker.
     # Raises if the native BOOT event or touch cannot be submitted.
@@ -311,23 +326,18 @@ def exercise_mascot(device, capture, tap):
 
     live, record, gap = (220, 382), (360, 382), (233, 382)
     cloud = capture("mascot-invitation", wait_frame(cloud_visible, "the offline invitation"))
-    for top in (60, 81, 102, 123):
+    for top in (43, 64, 85, 106):
         if sum(((cloud[y * 466 + x] >> 5) & 63) < 26
                for y in range(top, top + 18) for x in range(156, 310)) < 40:
             raise AssertionError("The cloud did not paint all four caption rows")
-    if ((cloud[168 * 466 + 233] >> 5) & 63) >= 42:
+    if cloud[144 * 466 + 233] == cloud[93 * 466 + 124]:
         raise AssertionError("The cloud drew a pointed tail below its body")
     if any(mascot_voice_labels(cloud)):
         raise AssertionError("The unpaired Mascot drew voice controls beneath its invitation")
 
     after_cloud = capture("mascot-invitation-cleared", wait_frame(
         lambda pixels: not cloud_visible(pixels), "the invitation to clear"))
-    if sum(((after_cloud[y * 466 + x] >> 5) & 63) >= 30
-           for y in range(145, 172) for x in range(169, 297)) >= 30:
-        raise AssertionError("The Mascot still occupies its old vertical position")
-    if sum(((after_cloud[y * 466 + x] >> 5) & 63) >= 30
-           for y in range(190, 285) for x in range(168, 298)) < 900:
-        raise AssertionError("The Mascot is missing from its lowered center")
+    require_centered_figure(after_cloud)
 
     # pixels: Retired RGB565 frame after a tap has revealed normal status again.
     # Exception: None for a complete frame.
@@ -375,6 +385,7 @@ def exercise_mascot(device, capture, tap):
     checked("Enable paired synthetic voice transport", online())
     connected = capture("mascot-connected-actions", wait_frame(
         lambda pixels: all(mascot_voice_labels(pixels)) and not cloud_visible(pixels), "both connected actions"))
+    require_centered_figure(connected)
 
     # Sample inside both rounded corners. The two flat surfaces share the same y edges.
     for left, right in ((98, 226), (240, 368)):

@@ -27,6 +27,7 @@
 #if !CONFIG_LUNASHELL_TTS_ENGINE_PICO
 #include "mem_alloc.h"
 #endif
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -286,6 +287,163 @@ esp_err_t prepare_package()
     return ESP_OK;
 }
 
+// No parameters. Revalidates the active utterance before accepting or submitting PCM.
+esp_err_t check_speech_policy()
+{
+    if (s_cancel_id.load() == s_status.request_id) {
+        s_cancelled = true;
+        return ESP_ERR_INVALID_STATE;
+    }
+    SpeechObservation observation;
+    const auto error = read_policy(observation);
+    if (error != ESP_OK) s_suppressed = true;
+    return error;
+}
+
+#if CONFIG_LUNASHELL_TTS_ENGINE_PICO
+// Pico's PCM arrives in small bursts. Buffer the complete greeting when it
+// fits in 256 KiB (about eight seconds at 16 kHz) and batch longer replies.
+constexpr size_t kPicoPrefetchFrames = 128U * 1024U;
+constexpr size_t kPicoWriteFrames = 640;
+constexpr int64_t kPicoYieldIntervalUs = 20'000;
+struct PicoPlayback {
+    int16_t *prefetch = nullptr;
+    size_t prefetch_frames = 0;
+    int16_t batch[kPicoWriteFrames]{};
+    size_t batch_frames = 0;
+    int64_t next_policy_check_us = 0;
+    bool stream_open = false;
+};
+PicoPlayback s_pico_playback;
+
+// No parameters. Takes the normal mixer path after the first PCM is ready.
+esp_err_t begin_pico_playback()
+{
+    auto error = check_speech_policy();
+    if (error == ESP_OK) {
+        error = LUNASHELL_audio_begin_speech(s_status.sample_rate_hz, s_status.request_id,
+            s_request.volume_percent);
+        s_pico_playback.stream_open = error == ESP_OK;
+    }
+    return error;
+}
+
+// samples: Complete or final partial batch of the active utterance.
+// frames: Exact sample count. The mixer makes its own copy before returning.
+esp_err_t write_pico_pcm(const int16_t *samples, size_t frames)
+{
+    if (frames > UINT32_MAX - s_status.pcm_samples) return ESP_ERR_INVALID_SIZE;
+    auto error = check_speech_policy();
+    if (error == ESP_OK) error = LUNASHELL_audio_write_speech(samples, frames, s_status.request_id);
+    if (error != ESP_OK) return error;
+    const bool first_pcm = s_status.pcm_samples == 0;
+    s_status.pcm_samples += static_cast<uint32_t>(frames);
+    return first_pcm ? publish(SpeechState::Playing, ESP_OK) : ESP_OK;
+}
+
+// No parameters. Releases the bounded prefetch buffer after copying its PCM.
+esp_err_t play_pico_prefetch()
+{
+    auto &playback = s_pico_playback;
+    esp_err_t error = ESP_OK;
+    for (size_t offset = 0; offset < playback.prefetch_frames && error == ESP_OK;) {
+        const size_t frames = std::min(kPicoWriteFrames, playback.prefetch_frames - offset);
+        error = write_pico_pcm(playback.prefetch + offset, frames);
+        offset += frames;
+    }
+    heap_caps_free(playback.prefetch);
+    playback.prefetch = nullptr;
+    playback.prefetch_frames = 0;
+    return error;
+}
+
+// samples: Short borrowed Pico PCM, or null on an intermediate synthesis step.
+// count: Exact PCM frames generated on this step.
+// events: Unused by Pico.
+// Exception: Reports cancellation and canonical policy, engine or mixer failures.
+int consume_pico_pcm(short *samples, int count, void *events)
+{
+    (void)events;
+    auto &playback = s_pico_playback;
+    const int64_t now = esp_timer_get_time();
+    if (now >= playback.next_policy_check_us || s_cancel_id.load() == s_status.request_id) {
+        s_callback_error = check_speech_policy();
+        if (s_callback_error != ESP_OK) return 1;
+        playback.next_policy_check_us = now + kPicoYieldIntervalUs;
+        // Give system owners time on this core without a sleep for every tiny Pico block.
+        vTaskDelay(1);
+    }
+    if (count == 0) return 0;
+    if (samples == nullptr || count < 0 || static_cast<size_t>(count) > kPicoWriteFrames) {
+        s_callback_error = ESP_ERR_INVALID_SIZE;
+        return 1;
+    }
+    const auto frames = static_cast<size_t>(count);
+    if (playback.prefetch && playback.batch_frames == 0 &&
+        frames <= kPicoPrefetchFrames - playback.prefetch_frames) {
+        std::memcpy(playback.prefetch + playback.prefetch_frames, samples, frames * sizeof(int16_t));
+        playback.prefetch_frames += frames;
+        return 0;
+    }
+    const size_t head = std::min(frames, kPicoWriteFrames - playback.batch_frames);
+    std::memcpy(playback.batch + playback.batch_frames, samples, head * sizeof(int16_t));
+    playback.batch_frames += head;
+    if (playback.batch_frames != kPicoWriteFrames) return 0;
+
+    if (!playback.stream_open) s_callback_error = begin_pico_playback();
+    if (s_callback_error == ESP_OK && playback.prefetch) s_callback_error = play_pico_prefetch();
+    if (s_callback_error == ESP_OK) s_callback_error = write_pico_pcm(playback.batch, playback.batch_frames);
+    playback.batch_frames = frames - head;
+    std::memcpy(playback.batch, samples + head, playback.batch_frames * sizeof(int16_t));
+    return s_callback_error == ESP_OK ? 0 : 1;
+}
+
+// No parameters. Retires the engine before playing a completely buffered utterance.
+int retire_pico_speech_engine()
+{
+    if (!s_engine_ready) return 0;
+    s_engine_ready = false;
+    const int retirement = luna_tts_pico_retire();
+    if (retirement != 0) {
+        s_terminal_engine_error = retirement;
+        if (s_status.engine_error == 0) s_status.engine_error = retirement;
+    }
+    return retirement;
+}
+
+// No parameters. Synthesizes one request and retires any acquired mixer session.
+esp_err_t execute_pico_speech()
+{
+    auto &playback = s_pico_playback;
+    playback = {};
+    auto error = publish(SpeechState::Synthesizing, ESP_OK);
+    if (error == ESP_OK) {
+        playback.prefetch = static_cast<int16_t *>(heap_caps_malloc(kPicoPrefetchFrames * sizeof(int16_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        const int result = luna_tts_engine_synthesize(voice_path(s_request.language), s_text,
+            s_request.text_bytes + 1, s_request.words_per_minute, s_request.pitch,
+            s_request.pitch_range, consume_pico_pcm);
+        s_status.engine_error = result;
+        error = s_callback_error != ESP_OK ? s_callback_error :
+            result == ENOMEM ? ESP_ERR_NO_MEM : static_cast<esp_err_t>(result);
+    }
+    const int retirement = retire_pico_speech_engine();
+    if (error == ESP_OK && retirement != 0) error = static_cast<esp_err_t>(retirement);
+    if (error == ESP_OK && !playback.stream_open) {
+        error = playback.prefetch_frames != 0 || playback.batch_frames != 0 ?
+            begin_pico_playback() : ESP_ERR_INVALID_RESPONSE;
+    }
+    if (error == ESP_OK && playback.prefetch) error = play_pico_prefetch();
+    if (error == ESP_OK && playback.batch_frames != 0) {
+        error = write_pico_pcm(playback.batch, playback.batch_frames);
+    }
+    if (error == ESP_OK) error = check_speech_policy();
+    if (playback.stream_open) error = LUNASHELL_audio_end_speech(s_status.request_id, error);
+    heap_caps_free(playback.prefetch);
+    playback = {};
+    return error;
+}
+#else
 // samples: Borrowed synchronous engine PCM; no pointer survives this callback.
 // count: Actual sample count; zero/null denotes an engine event, never speaker completion.
 // events: Opaque upstream event list, unused by this service.
@@ -293,17 +451,8 @@ esp_err_t prepare_package()
 int consume_pcm(short *samples, int count, void *events)
 {
     (void)events;
-    if (s_cancel_id.load() == s_status.request_id) {
-        s_cancelled = true;
-        s_callback_error = ESP_ERR_INVALID_STATE;
-        return 1;
-    }
-    SpeechObservation observation;
-    s_callback_error = read_policy(observation);
-    if (s_callback_error != ESP_OK) {
-        s_suppressed = true;
-        return 1;
-    }
+    s_callback_error = check_speech_policy();
+    if (s_callback_error != ESP_OK) return 1;
     if (samples == nullptr || count == 0) return 0;
     if (count < 0 || static_cast<uint32_t>(count) > UINT32_MAX - s_status.pcm_samples) {
         s_callback_error = ESP_ERR_INVALID_SIZE;
@@ -317,6 +466,7 @@ int consume_pcm(short *samples, int count, void *events)
     vTaskDelay(1);
     return s_callback_error == ESP_OK ? 0 : 1;
 }
+#endif
 
 // state: Terminal result from the sole worker, published before accepting another request.
 // error: Original operation cause; a late cancellation never overwrites a real failure.
@@ -324,17 +474,10 @@ int consume_pcm(short *samples, int count, void *events)
 void finish_request(SpeechState state, esp_err_t error)
 {
 #if CONFIG_LUNASHELL_TTS_ENGINE_PICO
-    if (s_engine_ready) {
-        const int retirement = luna_tts_pico_retire();
-        s_engine_ready = false;
-        if (retirement != 0) {
-            s_terminal_engine_error = retirement;
-            if (s_status.engine_error == 0) s_status.engine_error = retirement;
-            if (error == ESP_OK) {
-                state = SpeechState::Failed;
-                error = static_cast<esp_err_t>(retirement);
-            }
-        }
+    const int retirement = retire_pico_speech_engine();
+    if (retirement != 0 && error == ESP_OK) {
+        state = SpeechState::Failed;
+        error = static_cast<esp_err_t>(retirement);
     }
 #endif
     std::lock_guard<std::mutex> lock(s_request_mutex);
@@ -460,6 +603,9 @@ void execute_request()
         finish_request(s_cancelled ? SpeechState::Cancelled : SpeechState::Suppressed, error);
         return;
     }
+#if CONFIG_LUNASHELL_TTS_ENGINE_PICO
+    error = execute_pico_speech();
+#else
     error = LUNASHELL_audio_begin_speech(s_status.sample_rate_hz, s_status.request_id, s_request.volume_percent);
     if (error != ESP_OK) {
         finish_request(SpeechState::Failed, error);
@@ -473,15 +619,14 @@ void execute_request()
         s_status.engine_error = result;
         error = s_callback_error != ESP_OK ? s_callback_error :
             result == 0 ? ESP_OK : result == ENOMEM ? ESP_ERR_NO_MEM : static_cast<esp_err_t>(result);
-#if !CONFIG_LUNASHELL_TTS_ENGINE_PICO
         if (luna_espeak_poisoned()) s_terminal_engine_error = result;
-#endif
     }
     if (s_cancel_id.load() == s_status.request_id && error == ESP_OK) {
         s_cancelled = true;
         error = ESP_ERR_INVALID_STATE;
     }
     error = LUNASHELL_audio_end_speech(s_status.request_id, error);
+#endif
     const SpeechState state = s_cancelled ? SpeechState::Cancelled : s_suppressed ? SpeechState::Suppressed :
         error == ESP_OK ? SpeechState::Completed : SpeechState::Failed;
     finish_request(state, error);
