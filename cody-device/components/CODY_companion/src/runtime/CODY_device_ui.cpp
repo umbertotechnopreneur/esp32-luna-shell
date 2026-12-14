@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdio>
 #include <new>
+#include <span>
 
 #include "CODY_boot_branding.hpp"
 #include "CODY_boot_menu.hpp"
@@ -64,6 +65,9 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE && defined(ESP_PLATFORM)
+#include "esp_random.h"
+#endif
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -218,6 +222,10 @@ struct RecordedVoiceUi {
 };
 #endif
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+enum class MascotSpeech : uint8_t { None, Connect, ShakeHint };
+#endif
+
 struct FrameView {
     CODY::DeviceFrameContent presentation{};
     int64_t voice_ribbon_at_us = 0;
@@ -238,6 +246,8 @@ struct FrameView {
     CODY::MascotFooter mascot_footer{};
     uint32_t recorded_generation = 0;
     int8_t tilt_progress = 0;
+    bool mascot_chrome_visible = false;
+    MascotSpeech mascot_speech = MascotSpeech::None;
 #endif
 };
 
@@ -295,6 +305,7 @@ struct RetiredFrame {
     CODY::MascotFooter mascot_footer{};
     uint32_t recorded_generation = 0;
     int8_t tilt_progress = 0;
+    bool mascot_chrome_visible = false;
 #endif
 };
 
@@ -331,7 +342,7 @@ struct CharacterModel {
     CODY::StandalonePet pet{};
     RecordedVoiceUi recorded_voice{};
     CODY::MascotPage mascot_page{};
-    int64_t mascot_prompt_started_us = -1;
+    MascotSpeech mascot_cached_speech = MascotSpeech::None;
     CODY2D::Point stroke_origin{};
     int64_t stroke_started_us = 0;
     int64_t stroke_sample_us = 0;
@@ -512,9 +523,14 @@ struct UiState : CODY::DeviceUiModel {
     CODY::UI::CornerLightPalette corner_light{};
     int64_t status_trigger_at_us = -1;
     int64_t status_press_at_us = -1;
+    int64_t mascot_tap_at_us = -1;
+    int64_t mascot_shake_hint_at_us = -1;
+    int64_t mascot_shake_hint_again_us = 0;
     CODY2D::Point status_press_start{};
     uint8_t status_start_opacity = 0;
     bool status_motion_marked = false;
+    bool status_press_mascot = false;
+    bool shake_home_requested = false;
     PairingOrigin pairing_origin = PairingOrigin::Menu;
     bool replace_approved = false;
     CODY2D::CapsuleControl meter_button{};
@@ -1711,13 +1727,49 @@ esp_err_t prepare_voice_frame(DeviceRuntime &ui, FrameView &frame, int64_t now_u
 #endif
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-constexpr int64_t kMascotPromptDelayUs = 2'000'000;
-constexpr int64_t kMascotPromptDurationUs = 5'000'000;
-constexpr int64_t kMascotPromptPeriodUs = 24'000'000;
+constexpr int64_t kMascotPromptDurationUs = 4'000'000;
+constexpr int64_t kMascotShakeSettleUs = 350'000;
+constexpr int64_t kMascotShakeHintUs = 5'000'000;
 constexpr CODY::DamageRect kTiltVectorBounds{182, 400, 284, 426};
 constexpr CODY::DamageRect kTutorialTiltBounds{182, 119, 284, 145};
 static_assert(CODY::ScreenLayout::BatteryNotice::kHomeArea.y +
     CODY::ScreenLayout::BatteryNotice::kHomeArea.height <= CODY::kMascotVoiceBounds.top);
+
+// retired_at_us: Monotonic time of the first visible frame of the hint.
+// Exception: None. The one-to-two-day cooldown belongs to this device session.
+int64_t next_mascot_shake_hint_us(int64_t retired_at_us)
+{
+    constexpr int64_t day_seconds = 24 * 60 * 60;
+#if defined(ESP_PLATFORM)
+    const uint32_t sample = esp_random();
+#else
+    const auto sample = static_cast<uint32_t>((static_cast<uint64_t>(retired_at_us) * 0x9e3779b97f4a7c15ULL) >> 32U);
+#endif
+    const auto offset = static_cast<int64_t>((static_cast<uint64_t>(sample) * (day_seconds + 1U)) >> 32U);
+    return retired_at_us + (day_seconds + offset) * 1'000'000LL;
+}
+
+// character: Display owner of the single retained, reusable speech bubble.
+// speech: Current caption distinct from the last prepared speech.
+// accent: Current UI accent in native RGB565.
+// footer: Receives the same prepared artwork used by the retirement pass.
+// Exception: Returns the original layout or text error.
+esp_err_t prepare_mascot_speech(CharacterModel &character, MascotSpeech speech, uint16_t accent,
+    CODY::MascotFooter &footer)
+{
+    auto &bubble = character.mascot_page.speech;
+    if (character.mascot_cached_speech != speech || bubble.accent != accent) {
+        static constexpr const char *connect[]{"Would you like to", "connect to Codex?", "I can help you", "get set up."};
+        static constexpr const char *shake_hint[]{"You shook Cody", "to return Home.", "I'll remind you", "every so often."};
+        const auto captions = speech == MascotSpeech::ShakeHint ? std::span{shake_hint} : std::span{connect};
+        const auto error = CODY::prepare_speech_bubble(bubble, CODY::kMascotSpeechSlot,
+            captions, accent);
+        if (error != ESP_OK) return error;
+        character.mascot_cached_speech = speech;
+    }
+    footer = {CODY::MascotFooterKind::Speech, bubble.bounds, bubble.revision};
+    return ESP_OK;
+}
 
 // strip: Current display tile.
 // row: Logical top of the tile.
@@ -2277,8 +2329,8 @@ esp_err_t prepare_codex_pairing(DeviceRuntime &ui, FrameView &frame, int64_t now
                 "Your counters are available.", "Open Meter", leave, nullptr, DeviceMessageLayout::CodexChoice);
         }
         return CODY::prepare_device_message(ui.state.view, frame.presentation, "Meter", "Pairing required",
-            "Pair with Codex to view", pairing.pairing_pending() ? "Resume pairing" : "Pair now", leave,
-            "this section.", DeviceMessageLayout::CodexChoice);
+            "Codex is not linked.", pairing.pairing_pending() ? "Resume pairing" : "Pair now", leave,
+            "Pair to view your counters.", DeviceMessageLayout::CodexChoice);
     }
     if (ui.state.codex_pairing_begin) {
         ui.state.codex_pairing_begin = false;
@@ -2829,27 +2881,23 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         const auto art = standalone_muse_acting(pet.view(), now_us);
         if (art.resting) ui.character.muse_frame_due_us = now_us + 160000;
         const bool mascot_awake = ui.character.pixel_demo.elapsed_us >= CODY::kPixelDemoWakingUs;
+        const int64_t tap_age = ui.state.mascot_tap_at_us < 0 ? -1 : now_us - ui.state.mascot_tap_at_us;
+        frame.mascot_chrome_visible = tap_age >= 0 && tap_age < kStatusVisibleUs;
+        const int64_t hint_age = ui.state.mascot_shake_hint_at_us < 0 ? -1 : now_us - ui.state.mascot_shake_hint_at_us;
         auto &page = ui.character.mascot_page;
         const auto accent = CODY::standalone_ui_accent();
-        if (mascot_awake && codex_available) {
+        if (mascot_awake && frame.mascot_chrome_visible && codex_available) {
             const auto error = CODY::prepare_mascot_voice_footer(page, accent, frame.mascot_footer);
             if (error != ESP_OK) return error;
+        } else if (mascot_awake && hint_age >= 0 && hint_age < kMascotShakeHintUs) {
+            frame.mascot_speech = MascotSpeech::ShakeHint;
+        } else if (mascot_awake && !codex_available && login.meter != CODY::CodexMeterPhase::Restoring &&
+            tap_age >= kStatusVisibleUs && tap_age < kStatusVisibleUs + kMascotPromptDurationUs) {
+            frame.mascot_speech = MascotSpeech::Connect;
         }
-        auto &prompt_start = ui.character.mascot_prompt_started_us;
-        if (!mascot_awake || codex_available || login.meter == CODY::CodexMeterPhase::Restoring) {
-            prompt_start = -1;
-        } else {
-            if (prompt_start < 0) prompt_start = now_us;
-            const auto elapsed = now_us - prompt_start - kMascotPromptDelayUs;
-            if (elapsed >= 0 && elapsed % kMascotPromptPeriodUs < kMascotPromptDurationUs) {
-                if (page.speech.line_count == 0 || page.speech.accent != accent) {
-                    static constexpr const char *captions[]{"Would you like to", "connect to Codex?",
-                        "I can help you", "get set up."};
-                    const auto error = CODY::prepare_speech_bubble(page.speech, CODY::kMascotSpeechSlot, captions, accent);
-                    if (error != ESP_OK) return error;
-                }
-                frame.mascot_footer = {CODY::MascotFooterKind::Speech, page.speech.bounds, page.speech.revision};
-            }
+        if (frame.mascot_speech != MascotSpeech::None) {
+            const auto error = prepare_mascot_speech(ui.character, frame.mascot_speech, accent, frame.mascot_footer);
+            if (error != ESP_OK) return error;
         }
         return CODY::prepare_pixel_demo(ui.character.pixel_demo, ui.state.awake_us, frame.presentation.content,
             CODY::PixelDemoActivity::Idle, &art);
@@ -3220,8 +3268,17 @@ esp_err_t render(const FrameView &frame, bool force = false,
         frame.layer == Layer::HomeModePicker || frame.layer == Layer::HomeClock ||
         (frame.layer == Layer::Scene && (CODY::onboarding_keyboard_active() ||
                                          CODY::onboarding_theme_grid_active())));
+    const bool mascot_home = frame.layer == Layer::Mascot;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    const bool mascot_chrome_visible = frame.mascot_chrome_visible;
+    const bool mascot_chrome_changed = old.mascot_chrome_visible != mascot_chrome_visible;
+#else
+    constexpr bool mascot_chrome_visible = false;
+    constexpr bool mascot_chrome_changed = false;
+#endif
     const bool themed_edge = kStandalonePet && !qr_view && frame.layer != Layer::Blank &&
-        frame.layer != Layer::Branding && frame.layer != Layer::Birth && frame.layer != Layer::Surprise;
+        frame.layer != Layer::Branding && frame.layer != Layer::Birth && frame.layer != Layer::Surprise &&
+        (!mascot_home || mascot_chrome_visible);
     const bool onboarding_chrome = !tutorial && (frame.message_mascot || (frame.layer == Layer::Scene &&
         (CODY::onboarding_first_run_active() || frame.guide_mascot || frame.waiting_mascot)));
     const bool retrying_settings = ui.state.birth_request.error != ESP_OK || ui.state.setup_request.error != ESP_OK;
@@ -3258,12 +3315,12 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const auto chrome_error = CODY::prepare_device_chrome(ui.state.view.chrome, ui.model.dashboard, show_connection, saved_epoch);
     if (chrome_error != ESP_OK) return chrome_error;
     const auto &chrome = ui.state.view.chrome;
-    const bool mascot_home = frame.layer == Layer::Mascot;
     const bool battery_notice_allowed = (mascot_home || frame.layer == Layer::Counter ||
         (frame.layer == Layer::Dashboard && screen != WidgetScreen::About && screen != WidgetScreen::Credits &&
          view.content.bottom_action_bounds.empty())) && settings_notice == 0;
     const int64_t charging_started_us = ui.character.effects.charging_started_us;
-    const bool charging_thanks = battery_notice_allowed && charging_started_us > 0 &&
+    const bool charging_thanks = battery_notice_allowed && (!kStandalonePet || !mascot_home || mascot_chrome_visible) &&
+        charging_started_us > 0 &&
         now_us >= charging_started_us && now_us - charging_started_us < kChargingThanksDwellUs;
     const auto power_error = CODY::prepare_device_power_notice(ui.state.view.power_notice,
         battery_notice_allowed ? ui.state.battery_banner : CODY::BatteryAlertNotice{}, charging_thanks,
@@ -3287,7 +3344,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     // The screensaver readout and the status icons follow separate visibility rules.
     const uint8_t interaction_opacity =
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        qr_view ? 0 : standalone_status_opacity(ui, now_us);
+        mascot_home ? (mascot_chrome_visible ? 255 : 0) : qr_view ? 0 : standalone_status_opacity(ui, now_us);
 #else
         ui.state.navigation.opacity(now_us);
 #endif
@@ -3331,7 +3388,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
         ui.state.completed_scene.content.revision != ui.state.scene.content.revision &&
         CODY::onboarding_startup_animation_damage(startup_animation_bounds);
     const bool full = force || !old.valid || old.display_revision != revision ||
-        old.layer != frame.layer || old.screen != screen ||
+        old.layer != frame.layer || old.screen != screen || mascot_chrome_changed ||
         old.ui_accent != ui_accent || (kStandalonePet && (old.back != frame.back || old.next != frame.next)) ||
         old.model_background != model_background || old.onboarding_chrome != onboarding_chrome ||
         old.allowance != allowance || old.battery_percent != battery_percent ||
@@ -3617,7 +3674,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
             if (error == ESP_OK && frame.meter_action != MeterAction::None)
                 error = CODY::UI::draw_text_action(ui.state.meter_button, strip, row, left);
-            if (error == ESP_OK)
+            if (error == ESP_OK && (!mascot_home || mascot_chrome_visible))
                 error = draw_tilt_vector(strip, row, left, frame.tilt_progress, ui_accent,
                     tutorial ? kTutorialTiltBounds : kTiltVectorBounds);
 #endif
@@ -3788,9 +3845,13 @@ esp_err_t render(const FrameView &frame, bool force = false,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (frame.layer != Layer::Mascot) {
         ui.character.stroke_started_us = 0;
-        ui.character.mascot_prompt_started_us = -1;
+        ui.state.mascot_tap_at_us = -1;
+        ui.state.mascot_shake_hint_at_us = -1;
         const auto pet_error = ui.character.pet.advance(retired_at_us, false, nullptr, 0, 0);
         if (pet_error != ESP_OK) ESP_LOGW(kTag, "Pet pause rejected (%s)", esp_err_to_name(pet_error));
+    } else if (frame.mascot_speech == MascotSpeech::ShakeHint && mascot_cloud_visible &&
+        retired_at_us >= ui.state.mascot_shake_hint_again_us) {
+        ui.state.mascot_shake_hint_again_us = next_mascot_shake_hint_us(retired_at_us);
     }
 #endif
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
@@ -3817,6 +3878,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old.mascot_footer = mascot_footer;
     old.recorded_generation = frame.recorded_generation;
     old.tilt_progress = frame.tilt_progress;
+    old.mascot_chrome_visible = mascot_chrome_visible;
 #endif
     old.selected_label_offset = has_selected_label ? selected_label_offset : UINT16_MAX;
     old.page_mark_mask = carousel_mask;
@@ -4656,13 +4718,23 @@ esp_err_t sample_touch()
     if (pressed_edge) {
         ui.state.status_press_at_us = status_touch_at_us;
         ui.state.status_press_start = point;
+        ui.state.status_press_mascot = ui.state.retired.valid && ui.state.retired.layer == Layer::Mascot;
     } else if (ui.state.status_press_at_us >= 0) {
         const int dx = point.x - ui.state.status_press_start.x;
         const int dy = point.y - ui.state.status_press_start.y;
         if (dx * dx + dy * dy >= 12 * 12 || status_touch_at_us - ui.state.status_press_at_us > 600000)
             ui.state.status_press_at_us = -1;
         if (!sample.pressed && ui.state.status_press_at_us >= 0) {
-            reveal_standalone_status(ui, status_touch_at_us);
+            const auto &retired = ui.state.retired;
+            if (ui.state.status_press_mascot) {
+                if (retired.valid && retired.layer == Layer::Mascot &&
+                    retired.display_revision == LUNASHELL_display_runtime_content_revision()) {
+                    ui.state.mascot_shake_hint_at_us = -1;
+                    ui.state.mascot_tap_at_us = status_touch_at_us;
+                }
+            } else {
+                reveal_standalone_status(ui, status_touch_at_us);
+            }
             ui.state.status_press_at_us = -1;
         }
     }
@@ -5304,6 +5376,9 @@ esp_err_t update_navigation()
         s_options_requested.store(false, std::memory_order_release);
         s_boot_menu_requested.store(false, std::memory_order_release);
         s_home_requested.store(false, std::memory_order_release);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        ui.state.shake_home_requested = false;
+#endif
     }
     if (s_boot_activity.exchange(false, std::memory_order_acq_rel)) {
         const int64_t button_at_us = esp_timer_get_time();
@@ -5349,6 +5424,9 @@ esp_err_t update_navigation()
             }
             s_options_requested.store(false, std::memory_order_release);
             s_home_requested.store(false, std::memory_order_release);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            ui.state.shake_home_requested = false;
+#endif
             s_boot_menu_requested.store(false, std::memory_order_release);
             s_surprise_requested.store(false, std::memory_order_release);
             ui.state.boot_menu_open = false;
@@ -5439,6 +5517,10 @@ esp_err_t update_navigation()
         }
         if (error != ESP_ERR_NOT_FINISHED) {
             s_home_requested.store(false, std::memory_order_release);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            const bool shook_home = ui.state.shake_home_requested;
+            ui.state.shake_home_requested = false;
+#endif
             if (error != ESP_OK) {
                 ESP_LOGE(kTag, "BOOT Home request could not close current route (%s)", esp_err_to_name(error));
                 return ESP_OK;
@@ -5455,6 +5537,13 @@ esp_err_t update_navigation()
             ui.state.wifi_return = WifiReturn::None;
             ui.state.home_mode_open = false;
             ui.state.home_control_tap = {};
+            ui.state.mascot_tap_at_us = -1;
+            ui.state.mascot_shake_hint_at_us = -1;
+            const int64_t home_at_us = esp_timer_get_time();
+            if (shook_home && !surprise && !ui.settings.counter_mode_enabled && !ui.settings.clock_mode_enabled &&
+                home_at_us >= ui.state.mascot_shake_hint_again_us) {
+                ui.state.mascot_shake_hint_at_us = home_at_us + kMascotShakeSettleUs;
+            }
 #endif
             if (ui.character.event_cody_active) close_event_cody(ui);
             ui.state.surprise_page = surprise ? 1 : 0;
@@ -5686,6 +5775,9 @@ esp_err_t apply_command(Command command)
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     ui.state.status_trigger_at_us = -1;
     ui.state.status_press_at_us = -1;
+    ui.state.mascot_tap_at_us = -1;
+    ui.state.mascot_shake_hint_at_us = -1;
+    ui.state.shake_home_requested = false;
     ui.state.status_motion_marked = false;
     if (command == Command::Wake) ui.character.pet.wake(now_us);
 #endif
@@ -6137,7 +6229,13 @@ esp_err_t update_and_draw(int64_t now_us)
             invalidate();
         }
     }
-    const auto navigation = CODY::update_device_navigation(ui.model, ui.state, now_us);
+    bool shake_allowed = true;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // Movement during an audio test or recording must not claim a Home transition.
+    shake_allowed = !ui.state.asleep && !ui.state.pressed && !ui.state.audio_open &&
+        !CODY::onboarding_standalone_audio_active() && ui.state.retired.layer != Layer::RecordedVoice;
+#endif
+    const auto navigation = CODY::update_device_navigation(ui.model, ui.state, now_us, shake_allowed);
     // Acquisition may have published a new IMU sample during the scene or
     // snapshot update. Compare it against a timestamp taken after the read.
     const int64_t frame_now_us = esp_timer_get_time();
@@ -6184,6 +6282,9 @@ esp_err_t update_and_draw(int64_t now_us)
         !ui.state.pressed && !CODY::onboarding_restart_pending()) {
         LUNASHELL_power_manager_note_activity();
         ui.state.counter_page = 0;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        ui.state.shake_home_requested = true;
+#endif
         s_home_requested.store(true, std::memory_order_release);
     } else if (!kStandalonePet && may_return_home) {
         LUNASHELL_power_manager_note_activity();

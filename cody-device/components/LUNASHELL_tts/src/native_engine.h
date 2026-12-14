@@ -35,6 +35,9 @@ int luna_tts_engine_synthesize(const char *voice_path, const char *text, size_t 
                               int (*callback)(short *, int, void *));
 // No parameters: sample rate from successfully loaded phonetic data.
 int luna_tts_engine_sample_rate(void);
+// status: Original Pico or ESP-IDF initialization failure.
+// Exception: True only when another request can safely retry initialization.
+int luna_tts_pico_can_retry(int status);
 // No parameters: release the Pico engine and resource arena after one utterance.
 // Exception: Returns the original teardown error.
 int luna_tts_pico_retire(void);

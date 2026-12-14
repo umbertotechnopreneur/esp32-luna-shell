@@ -141,6 +141,8 @@ struct DeviceNavigationUpdate {
 // model: Receives the canonical projection shared by gestures and dictation artwork.
 // ui: Retains gesture recognition and navigation visibility, independently of observations.
 // now_us: Monotonic time shared by touch, gesture recognition and the frame owner.
-DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiModel &ui, int64_t now_us);
+// shake_allowed: Whether the current display route admits motion navigation.
+DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiModel &ui, int64_t now_us,
+    [[maybe_unused]] bool shake_allowed);
 
 } // namespace CODY

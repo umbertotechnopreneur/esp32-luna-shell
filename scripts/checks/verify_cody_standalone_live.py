@@ -110,10 +110,16 @@ class Scenario:
                   lambda s: s["ready"] == index and s["phase"] == LIVE and s["speaking"])
 
     def start(self):
+        self.reveal_voice_actions()
         self.tap(143, 385)
         self.wait("first connection held", lambda s: s["opened"] == 1 and s["phase"] == CONNECTING)
         self.release_socket(1)
         self.capture("01-speaking", LIVE, speaking=True)
+
+    # No arguments. Reveal the connected Mascot Home actions before an explicit action tap.
+    def reveal_voice_actions(self):
+        self.tap(233, 230)
+        time.sleep(.25)
 
     def cut(self, index, *, touch=False):
         self.wait(f"speaker still active before cut {index}", lambda s: s["speaking"], timeout=2)

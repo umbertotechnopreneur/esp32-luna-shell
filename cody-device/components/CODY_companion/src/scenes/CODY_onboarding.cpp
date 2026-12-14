@@ -4950,7 +4950,9 @@ esp_err_t prepare_options_content(SceneFrame &scene,
             case State::Failed: case State::Unavailable:
                 if (s_speech_test_error == ESP_ERR_NOT_FINISHED) hint = "Speaker busy";
                 else if (s_speech_test_error == ESP_ERR_NO_MEM) hint = "Low memory";
-                else hint = "Voice unavailable";
+                else if (s_speech_test_error == ESP_ERR_TIMEOUT) hint = "Voice test timed out";
+                else if (s_speech_test_error == ESP_ERR_NOT_SUPPORTED) hint = "Voice unavailable";
+                else hint = "Could not play voice";
                 break;
             default: break;
             }
@@ -8094,6 +8096,29 @@ bool onboarding_main_menu_active()
     return s_route == Route::MakeItYours10 && on_options_menu();
 }
 
+// No parameters. Keeps incidental motion away from active audio settings.
+bool onboarding_standalone_audio_active()
+{
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (s_route != Route::MakeItYours10) return false;
+    switch (s_options_page) {
+    case OptionsPage::Audio:
+    case OptionsPage::VoiceMix:
+    case OptionsPage::EffectsMix:
+    case OptionsPage::ListenFilters:
+    case OptionsPage::SoundOptions:
+    case OptionsPage::SynthVoice:
+    case OptionsPage::QuietHours:
+    case OptionsPage::QuietEdit:
+        return true;
+    default:
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
 // No parameters: prevent physical menu intents from covering the admitted restart farewell.
 bool onboarding_restart_pending()
 {
@@ -10476,18 +10501,29 @@ static esp_err_t advance_muse_setup(SceneFrame &scene)
 // Returns whether the state or its original error changed.
 static bool refresh_muse_voice_state()
 {
+    using State = LUNASHELL::SpeechState;
     const auto error = LUNASHELL::DeviceSnapshotService::instance().readSpeechObservation(s_speech_observation);
     auto state = s_speech_test_state;
     auto status = s_speech_test_error;
     if (error != ESP_OK) {
-        state = LUNASHELL::SpeechState::Unavailable;
+        state = State::Unavailable;
         status = error;
     } else if (s_speech_observation.speech.request_id == s_speech_test_id) {
         state = s_speech_observation.speech.state;
         status = s_speech_observation.speech.last_error;
+        switch (state) {
+        case State::Completed: case State::Cancelled: case State::Suppressed:
+        case State::Failed: case State::Unavailable:
+            s_speech_test_id = 0;
+            break;
+        default:
+            break;
+        }
     } else if (s_speech_observation.speech.request_id > s_speech_test_id) {
-        state = LUNASHELL::SpeechState::Unavailable;
-        status = ESP_ERR_NOT_FOUND;
+        // A newer request can only be admitted after this test has retired.
+        s_speech_test_id = 0;
+        state = State::Idle;
+        status = ESP_OK;
     }
     const bool changed = state != s_speech_test_state || status != s_speech_test_error;
     s_speech_test_state = state;
@@ -10591,9 +10627,9 @@ esp_err_t update_onboarding(SceneFrame &scene, const SceneFrame &completed_scene
             using State = LUNASHELL::SpeechState;
             switch (s_speech_test_state) {
             case State::Playing: s_muse_hint = "Muse is speaking"; break;
-            case State::Completed: case State::Cancelled: s_muse_hint = nullptr; s_speech_test_id = 0; break;
-            case State::Failed: case State::Unavailable: s_muse_hint = "Voice unavailable"; s_speech_test_id = 0; break;
-            case State::Suppressed: s_muse_hint = "Voice muted"; s_speech_test_id = 0; break;
+            case State::Idle: case State::Completed: case State::Cancelled: s_muse_hint = nullptr; break;
+            case State::Failed: case State::Unavailable: s_muse_hint = "Could not play voice"; break;
+            case State::Suppressed: s_muse_hint = "Voice muted"; break;
             default: s_muse_hint = "Preparing voice"; break;
             }
             changed = true;

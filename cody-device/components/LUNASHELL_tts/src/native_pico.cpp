@@ -64,6 +64,16 @@ bool s_mounted;
 void *s_arena;
 pico_System s_system;
 pico_Engine s_engine;
+pico_Resource s_text_analysis;
+pico_Resource s_signal_generator;
+bool s_voice_defined;
+
+// No parameters. Called by the speech worker between resource lifetimes.
+bool resource_files_closed()
+{
+    return std::none_of(s_mount.files.begin(), s_mount.files.end(),
+        [](const FlashFile &file) { return file.open; });
+}
 
 // context: Read-only resource mount owned by Cody's speech worker.
 // descriptor: Mount-local open file index.
@@ -199,10 +209,10 @@ constexpr esp_vfs_fs_ops_t kFlashOps{
 };
 
 // path: SVOX path within the read-only flash resource mount.
+// resource: Retains the loaded voice bank until explicit teardown.
 // Exception: Preserves the original loading, name lookup or binding status.
-int add_voice_resource(const pico_Char *path)
+int add_voice_resource(const pico_Char *path, pico_Resource &resource)
 {
-    pico_Resource resource{};
     auto status = pico_loadResource(s_system, path, &resource);
     pico_Retstring name{};
     if (status == PICO_OK) status = pico_getResourceName(s_system, resource, name);
@@ -223,15 +233,18 @@ int retire_engine()
         if (failure == PICO_OK) failure = status;
     };
     if (s_engine) retain_first("Dispose engine", pico_disposeEngine(s_system, &s_engine));
-    // Terminating the public system closes its remaining resource handles.
+    if (s_voice_defined) retain_first("Release voice", pico_releaseVoiceDefinition(s_system, kVoice));
+    // Pico's resource manager keeps each stdio file open until unload. Release
+    // both handles before terminating the arena or the next greeting cannot open them.
+    if (s_signal_generator) retain_first("Unload signal generator", pico_unloadResource(s_system, &s_signal_generator));
+    if (s_text_analysis) retain_first("Unload text analysis", pico_unloadResource(s_system, &s_text_analysis));
     if (s_system) retain_first("Terminate voice system", pico_terminate(&s_system));
-    if (s_mounted) {
-        const auto error = esp_vfs_unregister(kMount);
-        retain_first("Unmount voice resources", error);
-        s_mounted = error != ESP_OK;
-    }
+    if (!resource_files_closed()) retain_first("Close voice resources", ESP_ERR_INVALID_STATE);
     s_engine = nullptr;
     s_system = nullptr;
+    s_signal_generator = nullptr;
+    s_text_analysis = nullptr;
+    s_voice_defined = false;
     heap_caps_free(s_arena);
     s_arena = nullptr;
     return failure;
@@ -242,17 +255,23 @@ int retire_engine()
 // Exception: Returns the original resource, allocation or engine failure.
 int luna_tts_engine_initialize(void)
 {
-    if (s_system || s_mounted) return ESP_ERR_INVALID_STATE;
-    s_mount.owner = xTaskGetCurrentTaskHandle();
-    const auto error = esp_vfs_register_fs(kMount, &kFlashOps,
-        ESP_VFS_FLAG_STATIC | ESP_VFS_FLAG_CONTEXT_PTR | ESP_VFS_FLAG_READONLY_FS, &s_mount);
-    if (error != ESP_OK) return error;
-    s_mounted = true;
+    if (s_system || !resource_files_closed()) return ESP_ERR_INVALID_STATE;
+    if (!s_mounted) {
+        // The tiny, read-only VFS entry belongs to the speech worker for this boot.
+        s_mount.owner = xTaskGetCurrentTaskHandle();
+        const auto error = esp_vfs_register_fs(kMount, &kFlashOps,
+            ESP_VFS_FLAG_STATIC | ESP_VFS_FLAG_CONTEXT_PTR | ESP_VFS_FLAG_READONLY_FS, &s_mount);
+        if (error != ESP_OK) return error;
+        s_mounted = true;
+    }
     s_arena = heap_caps_malloc(kArenaBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int status = s_arena ? pico_initialize(s_arena, kArenaBytes, &s_system) : ENOMEM;
-    if (status == PICO_OK) status = pico_createVoiceDefinition(s_system, kVoice);
-    if (status == PICO_OK) status = add_voice_resource(kTextAnalysisPath);
-    if (status == PICO_OK) status = add_voice_resource(kSignalGeneratorPath);
+    if (status == PICO_OK) {
+        status = pico_createVoiceDefinition(s_system, kVoice);
+        s_voice_defined = status == PICO_OK;
+    }
+    if (status == PICO_OK) status = add_voice_resource(kTextAnalysisPath, s_text_analysis);
+    if (status == PICO_OK) status = add_voice_resource(kSignalGeneratorPath, s_signal_generator);
     if (status == PICO_OK) status = pico_newEngine(s_system, kVoice, &s_engine);
     if (status != PICO_OK) {
         ESP_LOGE(kTag, "Initialize English voice failed (%d)", status);
@@ -260,6 +279,14 @@ int luna_tts_engine_initialize(void)
         retire_engine();
     }
     return status == PICO_EXC_OUT_OF_MEM ? ENOMEM : status;
+}
+
+// status: Original Pico or ESP-IDF initialization failure.
+// Exception: Retry only transient allocation or open failures with no live resource files.
+int luna_tts_pico_can_retry(int status)
+{
+    return resource_files_closed() &&
+        (status == ENOMEM || status == ESP_ERR_NO_MEM || status == PICO_EXC_CANT_OPEN_FILE);
 }
 
 // voice_path: Identity of the already validated English voice selection.

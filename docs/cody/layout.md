@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.8
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.9
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -672,13 +672,21 @@ between reset and credits when the balance is positive. Without a network,
 the footer offers Wi-Fi setup. If pairing is pending, it resumes the request.
 
 Mascot Home uses the reusable Mascot page. Cody's visible figure is centered
-on the round display. With a saved Codex login and active Wi-Fi, **Live** and
-**Record** sit below Cody in two centered, filled theme-color buttons of equal
-size. A recorded message stays in review until the user taps **Send**. Without
-the link, a four-line cloud appears periodically above the figure. It occupies
-the usual battery and connection icon area while visible. A battery
-notice or a settings error takes priority over the cloud. An in-progress
-recording or draft keeps its review controls if Wi-Fi drops.
+on the round display. One tap reveals the battery, connection indicators and
+the perimeter for three seconds. With a saved Codex login and active Wi-Fi,
+that tap also reveals the two filled **Live** and **Record** buttons below
+Cody. A second tap can activate a visible button. Without the link, the
+indicators give way to one short pairing invitation in the cloud above Cody.
+A battery notice or a settings error takes priority. A recorded message stays
+in review until the user taps **Send**. An in-progress recording or draft keeps
+its review controls if Wi-Fi drops.
+
+A deliberate shake uses three opposing motion peaks to return to the selected
+Home mode. Audio settings, speaker and microphone tests, and voice sessions
+keep their current screen during motion. On the first shake back to Mascot,
+Cody explains the gesture in the cloud. The next eligible shake after a
+random 24 to 48 hours of uptime can show that reminder again. A restart begins
+a new reminder interval.
 
 The analog clock keeps a static dial and a copy with the current hands in
 display-owned PSRAM. Both are prepared before opening the panel transfer.
@@ -692,7 +700,7 @@ or use the side buttons. A failed write offers a retry.
 
 | Page | Controls | Range and effect |
 | --- | --- | --- |
-| Speaker & mic | Speaker, Microphone | Speaker 0 to 100% in steps of 5. Shared input gain 0 to 30 dB in steps of 3. The two meters show separate input peaks when available. |
+| Speaker & mic | Speaker, Microphone | Speaker 0 to 100% in steps of 5. Shared input gain 0 to 30 dB in steps of 3. The two microphone meters show separate peaks in dBFS when available. |
 | Mixer 1 | Local voice, Replies, Live, Listen | Each source has its own 0 to 100% level in steps of 5. Listen controls local draft playback. |
 | Mixer 2 | Muse, Alerts, Touch, Keyboard | Independent levels for character sounds, notices, interaction cues and keystrokes. |
 | Mixer 3 | Auto boost, Low cut, Presence, High cut | Only the Listen copy changes. The original recording remains available to Send and Transcribe. |

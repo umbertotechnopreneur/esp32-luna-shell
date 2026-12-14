@@ -154,6 +154,9 @@ uint8_t onboarding_connection_mascot();
 // No parameters: true only on a top-level Settings menu, not a subpage.
 bool onboarding_main_menu_active();
 
+// No parameters. True while a Standalone audio settings page owns the display.
+bool onboarding_standalone_audio_active();
+
 // No parameters: display-owner-only guard for the terminal local restart farewell.
 bool onboarding_restart_pending();
 

@@ -476,7 +476,9 @@ void update_device_uptime(DeviceDashboardData &data, int64_t now_us)
 // model: Receives the canonical motion projection.
 // ui: Owns gesture recognition and arrow timeout state.
 // now_us: Monotonic time shared by touch, gesture recognition and the frame owner.
-DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiModel &ui, int64_t now_us)
+// shake_allowed: Whether the current display route admits motion navigation.
+DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiModel &ui, int64_t now_us,
+    [[maybe_unused]] bool shake_allowed)
 {
     DeviceNavigationUpdate update{};
 #if CONFIG_LUNASHELL_BUILD_ENABLE_IMU || CONFIG_LUNASHELL_BUILD_ENABLE_VOICE_INPUT
@@ -501,9 +503,9 @@ DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiMode
     const int64_t observed_at_us = std::max(now_us, esp_timer_get_time());
     update.shaken = observe_companion_shake(ui.shake, sample, observed_at_us,
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        true, true);
+        shake_allowed, true);
 #else
-        !LUNASHELL_power_manager_shake_wake_enabled());
+        shake_allowed && !LUNASHELL_power_manager_shake_wake_enabled());
 #endif
     if (update.shaken) ui.navigation.interact(observed_at_us);
 #endif

@@ -94,6 +94,7 @@ inline void suspend_companion_shake(CompanionShakeState &state, int64_t now_us)
 // sample: Existing response projection of the canonical IMU sample, never a driver read.
 // now_us: Device observation time used only for freshness and gesture debounce.
 // active: Whether navigation can operate on an awake, visible companion view.
+// quick_burst: Standalone timing and amplitude thresholds for measured peaks.
 // Exception: Rejects invalid, stale, replayed or non-finite measurements without navigation.
 inline bool observe_companion_shake(CompanionShakeState &state,
     const MotionSample &sample, int64_t now_us, bool active, bool quick_burst = false)
@@ -183,7 +184,8 @@ inline bool observe_companion_shake(CompanionShakeState &state,
     for (uint8_t axis = 0; axis < 3; ++axis) {
         state.previous_peak[axis] = dynamic[axis];
     }
-    if (state.alternating_peaks < (quick_burst ? 2 : 3)) {
+    // A knock and its rebound can supply two peaks without a deliberate shake.
+    if (state.alternating_peaks < 3) {
         return false;
     }
     state.armed = false;

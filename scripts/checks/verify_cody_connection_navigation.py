@@ -283,6 +283,20 @@ def exercise_mascot(device, capture, tap):
         return all(((pixels[y * 466 + x] >> 5) & 63) >= 42
                    for x, y in ((124, 93), (341, 93), (233, 128)))
 
+    # pixels: Retired RGB565 frame with the normal status indicators revealed by touch.
+    def battery_visible(pixels):
+        return sum(((pixels[y * 466 + x] >> 11) & 31) >= 20
+                   for y in range(38, 60) for x in range(170, 203)) > 25
+
+    # pixels: Retired RGB565 frame. The sampled rows are outside the character and speech bounds.
+    def perimeter_visible(pixels):
+        return any(pixels[y * 466 + x] for y in (5, 14, 454, 459) for x in range(215, 250))
+
+    # pixels: Retired RGB565 Mascot frame without an invitation or touch controls.
+    def mascot_only(pixels):
+        return not (battery_visible(pixels) or cloud_visible(pixels) or any(mascot_voice_labels(pixels)) or
+                    perimeter_visible(pixels))
+
     # pixels: Retired RGB565 frame showing the Mascot Home figure.
     # Raises if Cody's warm silhouette is off-center or extends into the action row.
     def require_centered_figure(pixels):
@@ -325,6 +339,43 @@ def exercise_mascot(device, capture, tap):
         raise AssertionError(f"Expected voice phase in {phases}, received {list(voice)}")
 
     live, record, gap = (220, 382), (360, 382), (233, 382)
+    peaceful = capture("mascot-character-only", wait_frame(
+        lambda pixels: mascot_only(pixels) and ((pixels[237 * 466 + 226] >> 5) & 63) >= 22,
+        "only the centered character"))
+    require_centered_figure(peaceful)
+
+    motion = device.api.cody_host_simulated_motion_sample
+    motion.argtypes = [ctypes.c_int64, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+    motion.restype = ctypes.c_int
+
+    # x: Synthetic lateral acceleration over steady depth gravity.
+    # seconds: Time to publish successive distinct canonical IMU samples.
+    def motion_for(x, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            checked("Inject Mascot motion", motion(device.monotonic_us(), x, 0, 9.80665, 0))
+            time.sleep(.055)
+
+    motion_for(0, .55)
+    motion_for(8.5, .17)
+    motion_for(-8.5, .17)
+    if not mascot_only(completed_rgb565_frame(device.api)[0]):
+        raise AssertionError("Motion revealed Mascot status without a tap")
+
+    available_mic = device.api.cody_host_audio_test_mic
+    available_mic.argtypes, available_mic.restype = [ctypes.c_bool], None
+    available_mic(True)
+    tap(live)  # A touch in a hidden target reveals the status strip only.
+    status = capture("mascot-unpaired-status", wait_frame(
+        lambda pixels: battery_visible(pixels) and not cloud_visible(pixels), "the tapped status layer"))
+    if any(mascot_voice_labels(status)):
+        raise AssertionError("An unpaired touch revealed voice controls")
+    tap(record)
+    time.sleep(.2)
+    checked("Read unpaired voice state", voice_state(voice, len(voice)))
+    if voice[0] != IDLE or voice[3] or voice[4]:
+        raise AssertionError("An unpaired voice target accepted a touch")
+
     cloud = capture("mascot-invitation", wait_frame(cloud_visible, "the offline invitation"))
     for top in (43, 64, 85, 106):
         if sum(((cloud[y * 466 + x] >> 5) & 63) < 26
@@ -336,32 +387,56 @@ def exercise_mascot(device, capture, tap):
         raise AssertionError("The unpaired Mascot drew voice controls beneath its invitation")
 
     after_cloud = capture("mascot-invitation-cleared", wait_frame(
-        lambda pixels: not cloud_visible(pixels), "the invitation to clear"))
+        mascot_only, "the invitation to clear"))
     require_centered_figure(after_cloud)
-
-    # pixels: Retired RGB565 frame after a tap has revealed normal status again.
-    # Exception: None for a complete frame.
-    def battery_visible(pixels):
-        return sum(((pixels[y * 466 + x] >> 11) & 31) >= 20
-                   for y in range(38, 60) for x in range(170, 203)) > 25
-
-    tap((232, 55))
-    status = capture("mascot-status-restored", wait_frame(
-        lambda pixels: not cloud_visible(pixels) and battery_visible(pixels), "the restored status layer"))
     battery_ink = (y * 466 + x for y in range(38, 60) for x in range(170, 203)
                    if ((status[y * 466 + x] >> 11) & 31) >= 20)
     if sum(cloud[index] == status[index] for index in battery_ink) > 12:
         raise AssertionError("Mascot status pixels were painted through the cloud")
 
-    available_mic = device.api.cody_host_audio_test_mic
-    available_mic.argtypes, available_mic.restype = [ctypes.c_bool], None
-    available_mic(True)
-    for point in (live, record):
-        tap(point)
-        time.sleep(.2)
-        checked("Read unpaired voice state", voice_state(voice, len(voice)))
-        if voice[0] != IDLE or voice[3] or voice[4]:
-            raise AssertionError(f"An unpaired voice target accepted {point}")
+    device.boot()
+    time.sleep(.9)
+    tap((150, 152))  # Settings.
+    time.sleep(.65)
+    tap((233, 329))  # Audio.
+    time.sleep(.65)
+    tap((233, 154))  # Speaker & mic.
+    time.sleep(.65)
+    tap((308, 158))  # Microphone tab.
+    time.sleep(.65)
+    tap((190, 356))  # Local test record.
+
+    local_test = device.api.cody_host_audio_test_state
+    local_test.argtypes, local_test.restype = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t], ctypes.c_int
+    test = (ctypes.c_uint32 * 8)()
+
+    # recording: True until the local microphone test is stopped.
+    # Raises if an unrelated provider or the Home transition interrupted the test.
+    def await_local_test(recording):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            checked("Read local microphone test", local_test(test, len(test)))
+            if test[3] or test[6] or test[7]:
+                raise AssertionError(f"Local test failed or accessed a provider: {list(test)}")
+            if test[0] == int(recording):
+                return
+            time.sleep(.035)
+        raise AssertionError(f"Local microphone test did not reach recording={recording}: {list(test)}")
+
+    await_local_test(True)
+    motion_for(0, 2.2)
+    for peak in (8.5, -8.5, 8.5):
+        motion_for(peak, .17)
+    await_local_test(True)
+    feed = device.api.cody_host_standalone_live_feed
+    feed.argtypes, feed.restype = [ctypes.c_int16, ctypes.c_bool, ctypes.c_uint32], ctypes.c_int
+    for block in range(50):
+        checked("Supply local microphone clip", feed(3200 if block % 2 else -3200, True, 320))
+    capture("mascot-local-recording-with-motion")
+    tap((190, 356))
+    await_local_test(False)
+    if test[1:3] != [10, 1]:
+        raise AssertionError(f"The local microphone test lost its one-second clip: {list(test)}")
 
     select_mode((233, 244))  # Meter requires a saved pairing even from the Mode picker.
     gate = capture("mascot-meter-pairing-required")
@@ -380,11 +455,40 @@ def exercise_mascot(device, capture, tap):
     if linked_meter[149 * 466:265 * 466] == gate[149 * 466:265 * 466]:
         raise AssertionError("A saved pairing did not open Meter while Wi-Fi was offline")
     select_mode((233, 162))  # Return to Mascot before bringing the station online.
+
+    device.boot()
+    time.sleep(.8)
+    motion_for(0, 2.45)
+    motion_for(8.5, .17)
+    motion_for(-8.5, .17)  # One knock and its rebound must leave the shortcut menu open.
+    after_knock = completed_rgb565_frame(device.api)[0]
+    if mascot_only(after_knock) or cloud_visible(after_knock):
+        raise AssertionError("Two opposite peaks unexpectedly returned to Home")
+    motion_for(8.5, .17)
+    reminder = capture("mascot-shake-explained", wait_frame(cloud_visible, "the first shake explanation"))
+    if perimeter_visible(reminder) or any(mascot_voice_labels(reminder)):
+        raise AssertionError("The shake hint revealed Home controls")
+    if reminder[43 * 466:126 * 466] == cloud[43 * 466:126 * 466]:
+        raise AssertionError("The shake hint repeated the pairing invitation")
+    wait_frame(mascot_only, "the shake explanation to retire")
+    device.boot()
+    time.sleep(.8)
+    motion_for(0, 2.45)
+    for peak in (8.5, -8.5, 8.5):
+        motion_for(peak, .17)
+    wait_frame(mascot_only, "Home during the shake reminder cooldown")
+    time.sleep(.8)
+    if cloud_visible(completed_rgb565_frame(device.api)[0]):
+        raise AssertionError("A second shake ignored the reminder cooldown")
+
     online = device.api.cody_host_standalone_live_enable
     online.argtypes, online.restype = [], ctypes.c_int
     checked("Enable paired synthetic voice transport", online())
+    capture("mascot-connected-character-only", wait_frame(mascot_only, "paired Home before a tap"))
+    tap(live)
     connected = capture("mascot-connected-actions", wait_frame(
-        lambda pixels: all(mascot_voice_labels(pixels)) and not cloud_visible(pixels), "both connected actions"))
+        lambda pixels: all(mascot_voice_labels(pixels)) and battery_visible(pixels), "both connected actions"))
+    wait_voice((IDLE,))  # The first tap must not launch a hidden button.
     require_centered_figure(connected)
 
     # Sample inside both rounded corners. The two flat surfaces share the same y edges.
@@ -403,6 +507,9 @@ def exercise_mascot(device, capture, tap):
     tap(live)  # This right edge of Live fell inside Record before the new equal slots.
     wait_voice((CONNECTING,))
     tap((171, 390))  # Retire the Live owner before exercising Record's outer edge.
+    wait_voice((IDLE,))
+    wait_frame(mascot_only, "only the character after End")
+    tap(record)
     wait_voice((IDLE,))
     wait_frame(lambda pixels: all(mascot_voice_labels(pixels)), "the connected actions after End")
     tap(record)
@@ -757,6 +864,8 @@ def exercise(directory, mode):
             if charging(1):
                 raise AssertionError("Could not publish the charging transition")
             time.sleep(0.65)
+            tap((233, 224))  # Home hides the decorative charging overlay until touched.
+            time.sleep(0.4)
             charging_home = capture_standalone("standalone-home-charging")
             if charging_home[311 * 466:323 * 466] == home[311 * 466:323 * 466]:
                 raise AssertionError("The charging notice did not appear above Home controls")
@@ -1236,6 +1345,7 @@ def exercise(directory, mode):
                 offset = log.stat().st_size
                 hold_motion(0.17, x=8.5, z=9.80665)
                 hold_motion(0.17, x=-8.5, z=9.80665)
+                hold_motion(0.17, x=8.5, z=9.80665)
                 wait_route("companion-idle", offset)
                 time.sleep(0.7)
 

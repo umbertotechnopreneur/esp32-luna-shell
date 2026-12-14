@@ -27,6 +27,7 @@ struct AudioView {
         uint16_t peak_offset = 0;
         uint8_t mean_percent = 0;
         uint8_t peak_percent = 0;
+        int8_t peak_dbfs = 0;
     };
     // The first level is the measured speaker mean; the next two are microphone channels.
     std::array<Level, 3> levels{};

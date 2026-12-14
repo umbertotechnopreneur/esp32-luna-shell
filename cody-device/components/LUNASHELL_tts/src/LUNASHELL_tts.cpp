@@ -579,8 +579,7 @@ void execute_request()
         s_status.engine_error = result;
         if (result != 0) {
 #if CONFIG_LUNASHELL_TTS_ENGINE_PICO
-            // Pico releases its partial arena on failure. A later request may have enough PSRAM.
-            if (result != ENOMEM) s_terminal_engine_error = result;
+            if (!luna_tts_pico_can_retry(result)) s_terminal_engine_error = result;
 #else
             s_terminal_engine_error = result;
 #endif

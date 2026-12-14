@@ -11,6 +11,7 @@
 #include "home_dashboard_fonts.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -38,9 +39,11 @@ constexpr std::array<CODY2D::Rect, 7> kSplitButtons{{
     {89, 328, 56, 56}, {306, 195, 72, 44}, {321, 328, 56, 56},
     {152, 328, 77, 56}, {237, 328, 77, 56}}};
 constexpr std::array<CODY2D::Rect, 3> kSplitBars{{
-    {153, 291, 180, 10}, {153, 277, 180, 10}, {153, 303, 180, 10}}};
+    {153, 291, 180, 10}, {153, 277, 164, 10}, {153, 303, 164, 10}}};
 constexpr DamageRect kSplitBounds{73, 90, 393, 391};
 constexpr uint16_t kInnerWidth = 178;
+constexpr int8_t kSilentDbfs = std::numeric_limits<int8_t>::min();
+constexpr int kMicrophoneMeterFloorDbfs = -60;
 constexpr uint32_t kPcmFullScale = 32768;
 constexpr uint16_t kWhite = UI::Palette::text;
 constexpr uint16_t kMuted = UI::Palette::muted;
@@ -68,12 +71,32 @@ esp_err_t prepare_line(const CODY2D::MonoFont &font, const char *text, CODY2D::R
     return UI::prepare_text(font, text, bounds, color, line, 28);
 }
 
+// magnitude: Validated absolute PCM16 amplitude, from digital silence to full scale.
+// Exception: None. Zero has no finite level in dBFS.
+int8_t pcm_dbfs(uint32_t magnitude)
+{
+    if (magnitude == 0) return kSilentDbfs;
+    const float relative = static_cast<float>(magnitude) / static_cast<float>(kPcmFullScale);
+    return static_cast<int8_t>(std::lround(20.0F * std::log10(relative)));
+}
+
+// dbfs: Measured level relative to digital full scale.
+// width: Meter's drawable width in pixels.
+// Exception: None. Values below the display floor remain valid measurements.
+uint16_t microphone_meter_width(int8_t dbfs, uint16_t width)
+{
+    const auto visible_db = std::max(0, dbfs - kMicrophoneMeterFloorDbfs);
+    return static_cast<uint16_t>(visible_db * width / -kMicrophoneMeterFloorDbfs);
+}
+
 // audio: Canonical observation; no aggregate-to-channel substitution is permitted.
 // channel: Physical channel index within the two published channel slots.
 // read_error: Original snapshot or microphone-demand error.
 // now_us: Current monotonic time after the snapshot read.
+// page: The split Microphone page displays its levels in dBFS.
+// Exception: None. Invalid, unavailable and stale observations remain explicit states.
 AudioView::Level project_level(const LUNASHELL::AudioSnapshot &audio, size_t channel,
-    esp_err_t read_error, int64_t now_us)
+    esp_err_t read_error, int64_t now_us, AudioPage page)
 {
     AudioView::Level level{};
     const auto &sample = audio.microphone;
@@ -104,10 +127,17 @@ AudioView::Level project_level(const LUNASHELL::AudioSnapshot &audio, size_t cha
             level.error = ESP_ERR_INVALID_STATE;
         } else {
             level.state = MicrophoneLevelState::Current;
-            level.mean_width = static_cast<uint16_t>(mean * kInnerWidth / kPcmFullScale);
-            level.peak_offset = static_cast<uint16_t>(peak * (kInnerWidth - 1U) / kPcmFullScale);
-            level.mean_percent = static_cast<uint8_t>(mean * 100U / kPcmFullScale);
             level.peak_percent = static_cast<uint8_t>(peak * 100U / kPcmFullScale);
+            if (page == AudioPage::Microphone) {
+                const auto meter_width = static_cast<uint16_t>(kSplitBars[channel + 1U].width - 2U);
+                level.peak_dbfs = pcm_dbfs(peak);
+                level.mean_width = microphone_meter_width(pcm_dbfs(mean), meter_width);
+                level.peak_offset = microphone_meter_width(level.peak_dbfs, static_cast<uint16_t>(meter_width - 1U));
+            } else {
+                level.mean_width = static_cast<uint16_t>(mean * kInnerWidth / kPcmFullScale);
+                level.peak_offset = static_cast<uint16_t>(peak * (kInnerWidth - 1U) / kPcmFullScale);
+                level.mean_percent = static_cast<uint8_t>(mean * 100U / kPcmFullScale);
+            }
         }
     }
     return level;
@@ -145,11 +175,13 @@ AudioView::Level project_playback(const LUNASHELL::AudioSnapshot &audio, esp_err
 
 // first: Current display projection.
 // second: Previous fully prepared projection.
+// Exception: None. Comparison uses the values presented by the active meter.
 bool same_level(const AudioView::Level &first, const AudioView::Level &second)
 {
     return first.state == second.state && first.error == second.error &&
         first.mean_width == second.mean_width && first.peak_offset == second.peak_offset &&
-        first.mean_percent == second.mean_percent && first.peak_percent == second.peak_percent;
+        first.mean_percent == second.mean_percent && first.peak_percent == second.peak_percent &&
+        first.peak_dbfs == second.peak_dbfs;
 }
 
 using UI::fill_rows;
@@ -208,14 +240,15 @@ esp_err_t draw_split_rows(const AudioView &view, CODY2D::Surface strip, uint16_t
     for (size_t channel = mic ? 1 : 0; channel < (mic ? 3 : 1); ++channel) {
         const auto &level = view.levels[channel];
         const auto &bar = kSplitBars[channel];
+        const auto meter_width = static_cast<uint16_t>(bar.width - 2U);
         auto error = fill_rows(strip, first_row, first_column, bar, Theme::audio_meter_border);
         if (error == ESP_OK) error = fill_rows(strip, first_row, first_column,
-            {static_cast<uint16_t>(bar.x + 1U), static_cast<uint16_t>(bar.y + 1U), kInnerWidth, 8}, Theme::audio_meter_track);
+            {static_cast<uint16_t>(bar.x + 1U), static_cast<uint16_t>(bar.y + 1U), meter_width, 8}, Theme::audio_meter_track);
         if (error == ESP_OK && level.state == MicrophoneLevelState::Current) {
             error = fill_rows(strip, first_row, first_column,
                 {static_cast<uint16_t>(bar.x + 1U), static_cast<uint16_t>(bar.y + 1U), level.mean_width, 8}, accent);
             if (error == ESP_OK && mic) error = fill_rows(strip, first_row, first_column,
-                {static_cast<uint16_t>(bar.x + 1U + std::min<uint16_t>(kInnerWidth - 2U, level.peak_offset)),
+                {static_cast<uint16_t>(bar.x + 1U + std::min<uint16_t>(meter_width - 2U, level.peak_offset)),
                  static_cast<uint16_t>(bar.y + 1U), 2, 8},
                 level.peak_percent >= 90 ? kAmber : kWhite);
         }
@@ -340,15 +373,20 @@ esp_err_t prepare_split_audio(AudioView &view, AudioPage page, uint8_t value, bo
         auto &status = view.readouts[channel];
         const bool current = level.state == MicrophoneLevelState::Current;
         if (current) {
-            std::snprintf(status.data(), status.size(), "%u%%",
-                static_cast<unsigned>(mic ? level.peak_percent : level.mean_percent));
+            if (mic && level.peak_dbfs == kSilentDbfs)
+                std::snprintf(status.data(), status.size(), "-inf dBFS");
+            else if (mic)
+                std::snprintf(status.data(), status.size(), "%d dBFS", static_cast<int>(level.peak_dbfs));
+            else std::snprintf(status.data(), status.size(), "%u%%", static_cast<unsigned>(level.mean_percent));
         } else {
             const char *text = level.state == MicrophoneLevelState::Failed ? "Error" :
                 level.state == MicrophoneLevelState::Stale ? "Stale" :
                 level.state == MicrophoneLevelState::Waiting ? (mic ? "Wait" : "Idle") : "N/A";
             std::snprintf(status.data(), status.size(), "%s", text);
         }
-        const CODY2D::Rect status_bounds{333, static_cast<uint16_t>(bar.y - 5U), 60, 20};
+        const auto status_x = static_cast<uint16_t>(bar.x + bar.width + (mic ? 2U : 0U));
+        const CODY2D::Rect status_bounds{status_x, static_cast<uint16_t>(bar.y - 5U),
+            static_cast<uint16_t>(kSplitBounds.right - status_x), 20};
         if (error == ESP_OK) error = prepare_line(Typography::secondary(), status.data(), status_bounds,
             current ? accent : kMuted, view.captions[5U + channel]);
     }
@@ -435,8 +473,8 @@ esp_err_t prepare_audio_view(const LUNASHELL::AudioSnapshot &audio, esp_err_t re
     AudioPage page, AudioView &view, SceneContent &content)
 {
     const std::array<AudioView::Level, 3> levels{
-        project_playback(audio, playback_error, now_us), project_level(audio, 0, read_error, now_us),
-        project_level(audio, 1, read_error, now_us)};
+        project_playback(audio, playback_error, now_us), project_level(audio, 0, read_error, now_us, page),
+        project_level(audio, 1, read_error, now_us, page)};
     const bool volume_valid = preferences_error == ESP_OK && preferences.playback_volume_valid &&
         preferences.playback_volume_error == ESP_OK && preferences.playback_volume_percent <= LUNASHELL::kSpeakerVolumeMax;
     const bool gain_valid = preferences_error == ESP_OK && preferences.microphone_gain_valid &&

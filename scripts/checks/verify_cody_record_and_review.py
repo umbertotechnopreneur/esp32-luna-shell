@@ -46,6 +46,7 @@ class ReviewScenario(Scenario):
         self.review("reply_ready", (c_bool,), (True,), None)
 
     def record_draft(self, prefix, *, positive, negative):
+        self.reveal_voice_actions()
         self.tap(277, 385)
         self.wait("Cody's local greeting", lambda s: s["phase"] == INTRO and s["speaking"])
         self.capture(f"{prefix}-greeting", INTRO, speaking=True)
