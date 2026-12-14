@@ -86,6 +86,25 @@ inline int home_mode_at(const HomeModePicker &view, CODY2D::Point point)
 }
 
 inline constexpr CODY2D::Rect kDialBounds{124, 135, 218, 218};
+inline constexpr CODY2D::Rect kClockWeekday{73, 82, 320, 56};
+inline constexpr CODY2D::Rect kClockDateDrums[]{{114, 155, 66, 58}, {188, 155, 164, 58}};
+inline constexpr CODY2D::Rect kClockSplitDrums[]{{80, 256, 65, 65}, {152, 256, 65, 65},
+    {249, 256, 65, 65}, {321, 256, 65, 65}};
+inline constexpr CODY2D::Rect kClockTwinDrums[]{{89, 229, 130, 119}, {247, 229, 130, 119}};
+static_assert([] {
+    const auto fits = [](const auto &drums) {
+        for (const auto &bounds : drums) {
+            if (bounds.height < 14 || bounds.width < bounds.height || bounds.x < 73 ||
+                bounds.x + bounds.width > 393 || bounds.y + bounds.height > 394) return false;
+        }
+        return true;
+    };
+    return fits(kClockDateDrums) && fits(kClockSplitDrums) && fits(kClockTwinDrums);
+}(), "Clock drum bounds must admit the plate and fit the safe area");
+inline constexpr int16_t kClockSplitCenterY = kClockSplitDrums[0].y + kClockSplitDrums[0].height / 2;
+inline constexpr int16_t kClockTwinCenterY = kClockTwinDrums[0].y + kClockTwinDrums[0].height / 2;
+inline constexpr int64_t kClockRollDurationUs = 300'000;
+inline constexpr unsigned kClockRollSteps = 100;
 using ClockRaster = std::array<uint16_t, kDialBounds.width * kDialBounds.height>;
 
 struct HomeClockView {
@@ -94,6 +113,8 @@ struct HomeClockView {
     ClockRaster dial{};
     std::array<CODY2D::TextLine, 3> labels{};
     std::array<CODY2D::TextLine, 4> hour_marks{};
+    std::array<CODY2D::TextLine, 3> calendar{};
+    std::array<CODY2D::TextLine, 3> previous_calendar{};
     std::array<char, 20> date_text{};
     std::array<char, 11> zone_text{};
     std::array<CODY2D::CapsuleControl, 4> drums{};
@@ -111,6 +132,7 @@ struct HomeClockView {
     uint8_t drum_count = 0;
     HomeClockFace face = HomeClockFace::Count;
     bool time_valid = false;
+    bool calendar_rolling = false;
 };
 
 inline constexpr auto kClockDirections = [] {
@@ -186,17 +208,47 @@ inline esp_err_t prepare_clock_raster(HomeClockView &view, bool rebuild)
     return error;
 }
 
-inline esp_err_t draw_clock_number(uint8_t value, bool two_digits, int shift, CODY2D::Rect viewport,
-    CODY2D::Surface strip, uint16_t row, uint16_t column, uint16_t color)
+struct ClockTile {
+    CODY2D::Surface strip{};
+    uint16_t row = 0;
+    uint16_t column = 0;
+};
+
+// viewport: Logical aperture to intersect with the borrowed tile.
+// strip: Destination tile with its original stride and byte order.
+// row: Logical top of the original tile.
+// column: Logical left of the original tile.
+// Exception: None. Empty intersections return a zero-width surface.
+inline ClockTile clip_clock_tile(CODY2D::Rect viewport, CODY2D::Surface strip, uint16_t row, uint16_t column)
 {
-    const int top = std::max<int>(row, viewport.y);
-    const int bottom = std::min<int>(row + strip.height, viewport.y + viewport.height);
-    const int left = std::max<int>(column, viewport.x);
-    const int right = std::min<int>(column + strip.width, viewport.x + viewport.width);
-    if (top >= bottom || left >= right) return ESP_OK;
+    const auto top = std::max(row, viewport.y);
+    const auto bottom = std::min<uint16_t>(row + strip.height, viewport.y + viewport.height);
+    const auto left = std::max(column, viewport.x);
+    const auto right = std::min<uint16_t>(column + strip.width, viewport.x + viewport.width);
+    if (top >= bottom || left >= right) return {};
     const auto offset = static_cast<uint32_t>((top - row) * strip.stride + left - column);
-    const CODY2D::Surface clipped{strip.pixels + offset, static_cast<uint16_t>(right - left),
-        static_cast<uint16_t>(bottom - top), strip.stride, strip.pixel_capacity - offset, strip.byte_order};
+    return {{strip.pixels + offset, static_cast<uint16_t>(right - left), static_cast<uint16_t>(bottom - top),
+        strip.stride, strip.pixel_capacity - offset, strip.byte_order}, top, left};
+}
+
+// bounds: Complete plate area, including its rounded edges.
+// Exception: None. Clock plates reserve their own fixed edge insets.
+inline CODY2D::Rect clock_aperture(CODY2D::Rect bounds)
+{
+    return {static_cast<uint16_t>(bounds.x + 5), static_cast<uint16_t>(bounds.y + 6),
+        static_cast<uint16_t>(bounds.width - 10), static_cast<uint16_t>(bounds.height - 12)};
+}
+
+// value: Numeric field for the rolling time display.
+// two_digits: Draw a pair with a leading zero instead of one digit.
+// shift: Signed vertical offset of this value in the aperture.
+// viewport: Complete logical aperture, used to center the digits.
+// tile: Native destination already intersected with the aperture.
+// color: Semantic native RGB565 foreground.
+// Exception: Preserves the first failed segment raster operation.
+inline esp_err_t draw_clock_number(uint8_t value, bool two_digits, int shift, CODY2D::Rect viewport,
+    const ClockTile &tile, uint16_t color)
+{
     constexpr uint8_t segments[]{0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
     constexpr CODY2D::Vec2 ends[][2]{
         {{.12f, 0.f}, {.88f, 0.f}}, {{1.f, .07f}, {1.f, .43f}}, {{1.f, .57f}, {1.f, .93f}},
@@ -213,13 +265,39 @@ inline esp_err_t draw_clock_number(uint8_t value, bool two_digits, int shift, CO
         for (unsigned side = 0; side < 7; ++side) {
             if ((bits & (1U << side)) == 0) continue;
             const auto from = ends[side][0], to = ends[side][1];
-            const auto error = CODY2D::stroke_rows(clipped, top,
+            const auto error = CODY2D::stroke_rows(tile.strip, tile.row,
                 {start + from.x * digit_width, y + from.y * height},
-                {start + to.x * digit_width, y + to.y * height}, two_digits ? 5.5f : 6.5f, color, left);
+                {start + to.x * digit_width, y + to.y * height}, two_digits ? 5.5f : 6.5f, color, tile.column);
             if (error != ESP_OK) return error;
         }
     }
     return ESP_OK;
+}
+
+// current: A label centered inside the fixed weekday or calendar aperture.
+// previous: The retired label borrowed from immutable calendar names or digits.
+// progress: Shared minute transition progress, zero for a settled label.
+// aperture: Logical viewport for the moving labels.
+// strip: Borrowed display tile.
+// row: Logical top of the original tile.
+// column: Logical left of the original tile.
+// Exception: Preserves the original native caption draw error.
+inline esp_err_t draw_clock_calendar_roll(const CODY2D::TextLine &current, const CODY2D::TextLine &previous,
+    uint8_t progress, CODY2D::Rect aperture, CODY2D::Surface strip, uint16_t row, uint16_t column)
+{
+    const auto clipped = clip_clock_tile(aperture, strip, row, column);
+    if (clipped.strip.width == 0) return ESP_OK;
+    auto next = current;
+    if (progress != 0 && previous.valid && current.text.characters != previous.text.characters) {
+        const int travel = aperture.height;
+        const int shift = static_cast<int>(progress * travel / kClockRollSteps);
+        auto old = previous;
+        old.origin.y -= shift;
+        const auto error = CODY2D::draw_text_rows(old, old.text.length, clipped.strip, clipped.row, clipped.column);
+        if (error != ESP_OK) return error;
+        next.origin.y += travel - shift;
+    }
+    return CODY2D::draw_text_rows(next, next.text.length, clipped.strip, clipped.row, clipped.column);
 }
 
 // state: Display-owned dial or rolling digits.
@@ -246,26 +324,43 @@ inline esp_err_t draw_home_clock(const void *state, CODY2D::Surface strip, uint1
                 dst[i] = CODY2D::rgb565_stored_to_native(src[i], CODY2D::Rgb565ByteOrder::ByteSwapped);
         }
     }
+    if (view.drum_count != 0) {
+        const auto progress = view.calendar_rolling ? view.roll : uint8_t{0};
+        error = draw_clock_calendar_roll(view.calendar[0], view.previous_calendar[0], progress,
+            kClockWeekday, strip, row, column);
+        for (size_t i = 0; error == ESP_OK && i < std::size(kClockDateDrums); ++i) {
+            const auto bounds = kClockDateDrums[i];
+            error = CODY2D::draw_capsule_rows(FlipFace::plate(bounds), strip, row, column);
+            if (error == ESP_OK) error = draw_clock_calendar_roll(view.calendar[i + 1], view.previous_calendar[i + 1],
+                progress, clock_aperture(bounds), strip, row, column);
+            if (error == ESP_OK) error = FlipFace::draw_hinge(bounds, strip, row, column);
+        }
+    }
+    const bool two_digits = view.face == HomeClockFace::TwinRoll;
     for (size_t i = 0; error == ESP_OK && i < view.drum_count; ++i) {
         const auto &drum = view.drums[i];
         error = CODY2D::draw_capsule_rows(drum, strip, row, column);
         const auto bounds = drum.bounds;
-        const CODY2D::Rect aperture{static_cast<uint16_t>(bounds.x + 4), static_cast<uint16_t>(bounds.y + 5),
-            static_cast<uint16_t>(bounds.width - 8), static_cast<uint16_t>(bounds.height - 10)};
-        const bool two_digits = view.face == HomeClockFace::TwinRoll;
+        const auto aperture = clock_aperture(bounds);
+        const auto clipped = clip_clock_tile(aperture, strip, row, column);
         const bool changed = view.roll != 0 && view.previous[i] != view.digits[i];
-        if (error == ESP_OK && changed)
-            error = draw_clock_number(view.previous[i], two_digits, -view.roll, aperture, strip, row, column,
+        const int travel = (aperture.height + (two_digits ? 50 : 46)) / 2 + 5;
+        const int shift = static_cast<int>(view.roll * travel / kClockRollSteps);
+        if (error == ESP_OK && clipped.strip.width != 0) {
+            if (changed) error = draw_clock_number(view.previous[i], two_digits, -shift, aperture, clipped,
                 UI::ElectricBlue::muted);
-        if (error == ESP_OK)
-            error = draw_clock_number(view.digits[i], two_digits, changed ? 72 - view.roll : 0, aperture, strip, row,
-                column, FlipFace::kInk);
+            if (error == ESP_OK) error = draw_clock_number(view.digits[i], two_digits, changed ? travel - shift : 0,
+                aperture, clipped, FlipFace::kInk);
+        }
         if (error == ESP_OK) error = FlipFace::draw_hinge(bounds, strip, row, column);
     }
-    if (error == ESP_OK && view.drum_count != 0)
-        error = CODY2D::stroke_rows(strip, row, {233.f, 223.f}, {233.f, 224.f}, 6.f, view.accent, column);
-    if (error == ESP_OK && view.drum_count != 0)
-        error = CODY2D::stroke_rows(strip, row, {233.f, 246.f}, {233.f, 247.f}, 6.f, view.accent, column);
+    if (error == ESP_OK && view.drum_count != 0) {
+        const float center_y = two_digits ? kClockTwinCenterY : kClockSplitCenterY;
+        error = CODY2D::stroke_rows(strip, row, {233.f, center_y - 12.f}, {233.f, center_y - 11.f},
+            6.f, view.accent, column);
+        if (error == ESP_OK) error = CODY2D::stroke_rows(strip, row, {233.f, center_y + 11.f},
+            {233.f, center_y + 12.f}, 6.f, view.accent, column);
+    }
     for (const auto &line : view.labels) {
         if (error == ESP_OK && line.valid)
             error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
@@ -273,11 +368,11 @@ inline esp_err_t draw_home_clock(const void *state, CODY2D::Surface strip, uint1
     return error;
 }
 
+// view: Retains the plates and digit values shared by drawing and the transition.
+// previous_minute: Last observed local time, in minutes after midnight.
+// Exception: None. Both faces have fixed plate capacity and layout.
 inline void prepare_clock_drums(HomeClockView &view, uint16_t previous_minute)
 {
-    constexpr CODY2D::Rect split[]{{79, 203, 65, 65}, {152, 203, 65, 65},
-        {249, 203, 65, 65}, {322, 203, 65, 65}};
-    constexpr CODY2D::Rect twin[]{{79, 175, 140, 120}, {247, 175, 140, 120}};
     const bool single = view.face == HomeClockFace::SplitRoll;
     view.drum_count = single ? 4 : 2;
     const auto digits_for = [single](uint16_t minute) {
@@ -290,10 +385,32 @@ inline void prepare_clock_drums(HomeClockView &view, uint16_t previous_minute)
     view.digits = digits_for(view.minute);
     view.previous = digits_for(previous_minute);
     for (size_t i = 0; i < view.drum_count; ++i) {
-        const auto bounds = single ? split[i] : twin[i];
+        const auto bounds = single ? kClockSplitDrums[i] : kClockTwinDrums[i];
         auto &drum = view.drums[i];
         drum = FlipFace::plate(bounds);
     }
+}
+
+inline constexpr const char *kClockWeekdays[]{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday"};
+inline constexpr const char *kClockMonths[]{"January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"};
+inline constexpr const char *kClockDays[]{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+    "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
+    "26", "27", "28", "29", "30", "31"};
+
+// view: Owns the prepared digital weekdays and date labels through retirement.
+// clock: Valid canonical weekday, month and day snapshot.
+// Exception: Preserves the first failed native text layout.
+inline esp_err_t prepare_clock_calendar(HomeClockView &view, const LUNASHELL::ClockSnapshot &clock)
+{
+    auto error = UI::prepare_text(Typography::monospace_large(), kClockWeekdays[clock.local_weekday],
+        kClockWeekday, UI::ElectricBlue::ink, view.calendar[0], 9);
+    if (error == ESP_OK) error = UI::prepare_text(Typography::system(), kClockDays[clock.local_day - 1],
+        clock_aperture(kClockDateDrums[0]), FlipFace::kInk, view.calendar[1], 2);
+    if (error == ESP_OK) error = UI::prepare_text(Typography::system(), kClockMonths[clock.local_month - 1],
+        clock_aperture(kClockDateDrums[1]), FlipFace::kInk, view.calendar[2], 9);
+    return error;
 }
 
 // view: Display-owned storage for the face and text through frame retirement.
@@ -325,6 +442,8 @@ inline esp_err_t prepare_home_clock(HomeClockView &view, const LUNASHELL::ClockS
             clock.local_minute == (previous + 1U) % 1440U && clock.utc_epoch_seconds > view.epoch &&
             clock.utc_epoch_seconds - view.epoch <= 2;
         view.roll_started_us = roll_face && consecutive ? now_us : 0;
+        view.calendar_rolling = roll_face && consecutive && view.calendar_key != date;
+        if (view.calendar_rolling) view.previous_calendar = view.calendar;
         view.face = face;
         view.accent = accent;
         view.time_valid = valid;
@@ -337,12 +456,17 @@ inline esp_err_t prepare_home_clock(HomeClockView &view, const LUNASHELL::ClockS
         if (configuration_changed) {
             view.labels = {};
             if (valid) {
-                constexpr const char *weekdays[]{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-                constexpr const char *months[]{"January", "February", "March", "April", "May", "June",
-                    "July", "August", "September", "October", "November", "December"};
-                std::snprintf(view.date_text.data(), view.date_text.size(), "%u %s %u",
-                    static_cast<unsigned>(clock.local_day), months[clock.local_month - 1],
-                    static_cast<unsigned>(clock.local_year));
+                if (roll_face) {
+                    error = prepare_clock_calendar(view, clock);
+                } else {
+                    std::snprintf(view.date_text.data(), view.date_text.size(), "%u %s %u",
+                        static_cast<unsigned>(clock.local_day), kClockMonths[clock.local_month - 1],
+                        static_cast<unsigned>(clock.local_year));
+                    error = UI::prepare_text(Typography::system(), kClockWeekdays[clock.local_weekday], {73, 74, 320, 30},
+                        Colors::ink, view.labels[0], 9);
+                    if (error == ESP_OK) error = UI::prepare_text(Typography::secondary(), view.date_text.data(),
+                        {73, 105, 320, 27}, Colors::ink, view.labels[1], 25);
+                }
                 const int offset = clock.utc_offset_minutes;
                 const int absolute = std::abs(offset);
                 if (clock.utc_offset_valid && offset != 0)
@@ -350,10 +474,6 @@ inline esp_err_t prepare_home_clock(HomeClockView &view, const LUNASHELL::ClockS
                         offset < 0 ? '-' : '+', absolute / 60, absolute % 60);
                 const char *zone = !clock.utc_offset_valid ? "Time zone unavailable" :
                     offset == 0 ? "UTC" : view.zone_text.data();
-                error = UI::prepare_text(Typography::system(), weekdays[clock.local_weekday], {73, 74, 320, 30},
-                    Colors::ink, view.labels[0], 9);
-                if (error == ESP_OK) error = UI::prepare_text(Typography::secondary(), view.date_text.data(),
-                    {73, 105, 320, 27}, Colors::ink, view.labels[1], 25);
                 if (error == ESP_OK) error = UI::prepare_text(Typography::secondary(), zone,
                     {93, 370, 280, 24}, Colors::ink, view.labels[2], 24);
                 if (face == HomeClockFace::Classic) {
@@ -370,10 +490,14 @@ inline esp_err_t prepare_home_clock(HomeClockView &view, const LUNASHELL::ClockS
                     Colors::ink, view.labels[0], 16);
             }
         }
-        if (error != ESP_OK) return error;
+        if (error != ESP_OK) {
+            view.revision = 0;
+            return error;
+        }
     }
-    const auto roll = view.roll_started_us == 0 || now_us - view.roll_started_us >= 260000 ? 0 :
-        static_cast<uint8_t>(1 + (now_us - view.roll_started_us) * 70 / 260000);
+    const auto roll_elapsed = now_us - view.roll_started_us;
+    const auto roll = view.roll_started_us <= 0 || roll_elapsed < 0 || roll_elapsed >= kClockRollDurationUs ?
+        uint8_t{0} : static_cast<uint8_t>(1 + roll_elapsed * (kClockRollSteps - 1) / kClockRollDurationUs);
     const bool second_changed = !roll_face && face != HomeClockFace::Minimal && view.second != clock.local_second;
     if (configuration_changed || (valid && (minute_changed || second_changed)) || roll != view.roll) {
         if (valid && !roll_face) {

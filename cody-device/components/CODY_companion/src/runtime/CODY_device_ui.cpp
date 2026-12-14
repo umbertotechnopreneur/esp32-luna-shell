@@ -464,6 +464,9 @@ struct UiState : CODY::DeviceUiModel {
     bool idle_applied = false;
     int64_t chrome_imu_at_us = 0;
     int64_t screensaver_last_touch_us = 0;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    int64_t screensaver_motion_until_us = 0;
+#endif
     float chrome_acceleration[3]{};
     CODY::BootBranding::Presentation branding{};
     CODY::BootBranding::Scratch branding_scratch{};
@@ -1191,6 +1194,7 @@ void reveal_standalone_status(DeviceRuntime &ui, int64_t now_us)
 // ui: Display-owned presentation state and canonical motion projection.
 // now_us: Current monotonic time for age admission and chrome visibility.
 // motion_error: Original snapshot read result.
+// Exception: None. Unavailable and repeated measurements do not extend visual motion handling.
 void observe_chrome_motion(DeviceRuntime &ui, int64_t now_us, esp_err_t motion_error)
 {
     const auto &imu = ui.model.motion.imu;
@@ -1219,6 +1223,16 @@ void observe_chrome_motion(DeviceRuntime &ui, int64_t now_us, esp_err_t motion_e
     }
     ui.state.chrome_imu_at_us = imu.last_success_at_us;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // Measured motion has to cross the higher threshold before it can block the saver.
+    // Lower continuation thresholds absorb the end of the movement without treating a resting tremor as activity.
+    const bool settling = imu.last_success_at_us < ui.state.screensaver_motion_until_us;
+    const float acceleration_threshold = settling ? .4f : .75f;
+    const float angular_threshold = settling ? 5.f : 8.f;
+    if (acceleration_change_squared >= acceleration_threshold * acceleration_threshold ||
+        angular_speed_squared >= angular_threshold * angular_threshold) {
+        constexpr int64_t kScreensaverMotionSettleUs = 900000;
+        ui.state.screensaver_motion_until_us = imu.last_success_at_us + kScreensaverMotionSettleUs;
+    }
     const bool marked = acceleration_change_squared >= 1.7f * 1.7f || angular_speed_squared >= 28.0f * 28.0f;
     if (marked && !ui.state.status_motion_marked) reveal_standalone_status(ui, now_us);
     ui.state.status_motion_marked = marked || (ui.state.status_motion_marked &&
@@ -2675,14 +2689,17 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
     }
     const bool connection_lost = ui.state.mascot_home && CODY::onboarding_connection_lost_active();
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    if (shaken && ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible) {
+    const bool saver_motion = now_us < ui.state.screensaver_motion_until_us;
+    if ((shaken || saver_motion) && ui.state.screensaver.phase == CODY::ScreensaverPhase::Visible) {
         CODY::dismiss_screensaver(ui.state.screensaver, now_us);
         ui.state.screensaver_last_touch_us = now_us;
         ui.character.pet.wake(now_us);
     }
+#else
+    constexpr bool saver_motion = false;
 #endif
     const bool saver_eligible = (!kStandalonePet || (ui.state.mascot_home && !ui.state.asleep && !ui.state.pressed)) &&
-        !connection_lost &&
+        !connection_lost && !saver_motion &&
         CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active() &&
         (ui.settings.counter_mode_enabled
         ? (ui.state.mascot_home || CODY::onboarding_dashboard_active())
@@ -5853,6 +5870,7 @@ esp_err_t apply_command(Command command)
     CODY::suspend_companion_shake(ui.state.shake, now_us);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     ui.state.tilt = {};
+    ui.state.screensaver_motion_until_us = 0;
 #endif
     if (command == Command::Ready || command == Command::Wake) ui.state.navigation.interact(now_us);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE

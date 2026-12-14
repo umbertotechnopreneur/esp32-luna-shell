@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.10
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.11
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -602,8 +602,10 @@ to the first enabled statistics page when the separate shake standby/wake
 option is off. When enabled, that option instead toggles standby; its default
 for an absent preference is off. Pairing, the project QR, options, voice,
 Codex questions, battery notices and connection loss on the mascot Home preempt
-the screensaver. Dimming and standby
-remain owned by the existing power policy.
+the screensaver. On Standalone, measured device motion also dismisses the globe
+and blocks it through a short settling period. The configured idle delay starts
+once movement settles. Dimming and standby remain owned by the existing power
+policy.
 The later Settings page is expected to expose on/off, brightness and the idle
 delay; brightness and delay controls are not implemented here.
 
@@ -690,8 +692,12 @@ Cody explains the gesture in the cloud. The next eligible shake after a
 random 24 to 48 hours of uptime can show that reminder again. A restart begins
 a new reminder interval.
 
-The analog clock keeps a static dial and a copy with the current hands in
-display-owned PSRAM. Both are prepared before opening the panel transfer.
+In the SplitRoll and TwinRoll Clock faces, the large weekday reel sits above
+two smaller calendar reels for day and month. The hour and minute reels sit
+below them. Minute and midnight boundaries roll the affected reels. The UTC
+offset stays on the bottom line. The analog faces keep a static dial and a
+copy with the current hands in display-owned PSRAM. Both are prepared before
+opening the panel transfer.
 
 ## Standalone audio
 

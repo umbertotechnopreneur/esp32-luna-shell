@@ -1663,9 +1663,11 @@ def exercise(directory, mode):
             for face in ("split-roll", "twin-roll", "classic", "instrument", "minimal", "contrast"):
                 device.refresh_simulated_sensors()
                 pixels = capture_standalone(f"standalone-clock-{face}")
+                calendar_bands = ((83, 137), (152, 216), (372, 392)) if "roll" in face else (
+                    (78, 104), (106, 131), (372, 392))
                 if not all(any((pixels[y * 466 + x] >> 5) & 63 > 32
                                for y in range(top, bottom) for x in range(140, 326))
-                           for top, bottom in ((78, 104), (106, 131), (372, 392))):
+                           for top, bottom in calendar_bands):
                     raise AssertionError(f"Clock {face} was missing its weekday, date or UTC offset")
                 dial = tuple(pixels[y * 466 + x] for y in range(147, 342, 3) for x in range(83, 383, 3))
                 if any(sum(a != b for a, b in zip(dial, previous)) < 75 for previous in clock_dials):
