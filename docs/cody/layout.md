@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.11
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.12
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -692,12 +692,14 @@ Cody explains the gesture in the cloud. The next eligible shake after a
 random 24 to 48 hours of uptime can show that reminder again. A restart begins
 a new reminder interval.
 
-In the SplitRoll and TwinRoll Clock faces, the large weekday reel sits above
-two smaller calendar reels for day and month. The hour and minute reels sit
-below them. Minute and midnight boundaries roll the affected reels. The UTC
-offset stays on the bottom line. The analog faces keep a static dial and a
-copy with the current hands in display-owned PSRAM. Both are prepared before
-opening the panel transfer.
+The SplitRoll and TwinRoll Clock faces give each weekday and month letter and
+each date and time digit its own split-flap tile. The weekday has the largest
+calendar tiles. The date spans the next row with a wider gap between the day
+and month. The time sits lower and keeps a colon between hours and minutes.
+Minute and midnight boundaries animate individual tiles. The UTC offset sits
+on the bottom line. The analog faces keep a static dial and a copy with the
+current hands in display-owned PSRAM. Both are prepared before opening the
+panel transfer.
 
 ## Standalone audio
 

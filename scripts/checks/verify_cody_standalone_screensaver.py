@@ -19,6 +19,50 @@ def mascot_visible(image):
     return warm >= 40
 
 
+# image: Retired native Clock frame.
+# band: Full scan box for one row of Calendar or Clock tiles.
+# Exception: None. Returns the horizontal span of each independent plate.
+def clock_tile_spans(image, band):
+    crop = image.crop(band).convert("RGB")
+    # Count the neutral gray plates and bright ink through the dark hinge.
+    # The blue case reflection and colored time separator are not part of a plate.
+    pixels = crop.tobytes()
+    colors = zip(pixels[::3], pixels[1::3], pixels[2::3], strict=True)
+    plate_pixels = [min(rgb) >= 28 and (max(rgb) - min(rgb) <= 14 or min(rgb) >= 120) for rgb in colors]
+    rows = [plate_pixels[i:i + crop.width] for i in range(0, len(plate_pixels), crop.width)]
+    coverage = [sum(column) for column in zip(*rows, strict=True)]
+    minimum = max(9, max(coverage) // 2)
+    spans = []
+    start = None
+    for x, count in enumerate(coverage + [0], band[0]):
+        if count >= minimum and start is None:
+            start = x
+        elif count < minimum and start is not None:
+            if x - start >= 9:
+                spans.append((start, x))
+            start = None
+    return spans
+
+
+# image: Retired Clock frame with the rollers at rest.
+# bands: Scan boxes for the three roller rows, in screen order.
+# labels: Expected text; spaces and the clock colon do not have their own plates.
+# Returns the per-row plate spans. Raises if plates are merged or missing their glyphs.
+def require_clock_tiles(image, bands, labels):
+    rows = []
+    for band, label in zip(bands, labels, strict=True):
+        spans = clock_tile_spans(image, band)
+        characters = [character for character in label if character.isalnum()]
+        if len(spans) != len(characters):
+            raise AssertionError(f"Clock {label!r} had {len(spans)} separate plates, expected {len(characters)}: {spans}")
+        for (left, right), character in zip(spans, characters, strict=True):
+            ink = image.crop((left, band[1], right, band[3])).convert("L").histogram()
+            if sum(ink[130:]) < 16:
+                raise AssertionError(f"Clock {label!r} had a blank plate for {character!r} at x={left}")
+        rows.append(spans)
+    return rows
+
+
 def main():
     directory = ROOT / "artifacts" / "simulator" / "standalone-screensaver" / uuid4().hex
     directory.mkdir(parents=True)
@@ -85,37 +129,60 @@ def main():
     time.sleep(.55)
     scenario.tap(233, 326)
     time.sleep(.5)
-    snapshot["clock"]["epoch_seconds"] = int(datetime(2026, 12, 15, 23, 59, 56, tzinfo=timezone.utc).timestamp())
+    snapshot["clock"]["epoch_seconds"] = int(datetime(2026, 9, 30, 23, 59, 56, tzinfo=timezone.utc).timestamp())
     device.apply_snapshot(snapshot)
     time.sleep(.6)
-    weekday = (126, 83, 340, 137)
-    calendar = (110, 152, 356, 216)
-    time_reels = (100, 259, 366, 358)
+    weekday = (25, 73, 441, 145)
+    calendar = (25, 148, 441, 225)
+    time_reels = (25, 229, 441, 364)
     zone = (156, 372, 310, 398)
+    roller_bands = (weekday, calendar, time_reels)
 
     # image: Retired native Clock frame; the text and number reels stay inside these bands.
     def clock_visible(image):
-        return all(image.crop(band).convert("L").getextrema()[1] > 130
-                   for band in (weekday, calendar, time_reels, zone))
+        return all(image.crop(band).convert("L").getextrema()[1] > 130 for band in (*roller_bands, zone))
 
-    before = await_frame(clock_visible, 2, "the large weekday, date and lower time reels", yaw=12)
-    before.save(directory / "clock-tuesday-15-december.png")
-    before_bands = tuple(before.crop(band).tobytes() for band in (weekday, calendar, time_reels))
+    before_text = ("Wednesday", "30 September", "23:59")
+    before = await_frame(clock_visible, 2, "the widest weekday and month, and the lower time rollers", yaw=12)
+    before.save(directory / "clock-wednesday-30-september.png")
+    _, widest_date, _ = require_clock_tiles(before, roller_bands, before_text)
+    date_width = widest_date[-1][1] - widest_date[0][0]
+    if date_width < 330:
+        raise AssertionError(f"Clock squeezed its widest calendar date into {date_width} px")
+    before_bands = tuple(before.crop(band).tobytes() for band in roller_bands)
 
     # image: Retired Clock frame during or after the genuine midnight rollover.
     def clock_changed(image):
         return all(image.crop(band).tobytes() != original
-                   for band, original in zip((weekday, calendar, time_reels), before_bands, strict=True))
+                   for band, original in zip(roller_bands, before_bands, strict=True))
 
     rolling = await_frame(clock_changed, 6, "all three Clock bands rolling at midnight", yaw=12)
     rolling.save(directory / "clock-midnight-rolling.png")
     time.sleep(.65)
     after = await_frame(lambda image: clock_visible(image) and clock_changed(image), 2,
                         "the next date and time after the rollover", yaw=12)
-    if all(rolling.crop(band).tobytes() == after.crop(band).tobytes()
-           for band in (weekday, calendar, time_reels)):
-        raise AssertionError("Clock switched directly to the new date without an intermediate roller frame")
     after.save(directory / "clock-after-midnight.png")
+    if any(rolling.crop(band).tobytes() == after.crop(band).tobytes() for band in roller_bands):
+        raise AssertionError("A Clock row switched directly to the new date without an intermediate roller frame")
+    after_text = ("Thursday", "1 October", "00:00")
+    require_clock_tiles(after, roller_bands, after_text)
+
+    snapshot["clock"]["epoch_seconds"] = int(datetime(2026, 12, 15, 14, 5, tzinfo=timezone.utc).timestamp())
+    device.apply_snapshot(snapshot)
+    # Compare the weekday band to wait for the new snapshot to retire.
+    midnight_weekday = after.crop(weekday).tobytes()
+    tuesday = await_frame(lambda image: clock_visible(image) and image.crop(weekday).tobytes() != midnight_weekday,
+                          2, "Tuesday 15 December at 14:05", yaw=12)
+    tuesday.save(directory / "clock-tuesday-15-december.png")
+    tuesday_text = ("Tuesday", "15 December", "14:05")
+    require_clock_tiles(tuesday, roller_bands, tuesday_text)
+
+    first_time_rollers = tuesday.crop(time_reels).tobytes()
+    scenario.tap(233, 238)
+    twin = await_frame(lambda image: clock_visible(image) and image.crop(time_reels).tobytes() != first_time_rollers,
+                       2, "the second face's time rollers", yaw=12)
+    twin.save(directory / "clock-second-roller-face.png")
+    require_clock_tiles(twin, roller_bands, tuesday_text)
     print(f"Standalone Clock rollers and motion-aware screensaver passed: {directory}")
 
 
