@@ -9,13 +9,13 @@ inline constexpr unsigned kRecordedVoiceTextCapacity = 769;
 inline constexpr unsigned kRecordedVoiceLimitMs = 12000;
 inline constexpr esp_err_t kRecordedVoicePlaybackMuted = 0xCA03;
 
-enum class RecordedVoiceMode : uint8_t { Quick, Review, Live };
+enum class RecordedVoiceMode : uint8_t { Review = 1, Live = 2 };
 enum class RecordedVoicePhase : uint8_t { Idle, Introducing, Recording, Draft, Previewing, Transcribing, Transcript, Sending, Speaking, Answer, Error, LiveConnecting, Live };
 
 struct RecordedVoiceState {
     uint64_t text_revision = 0;
     uint32_t generation = 0;
-    RecordedVoiceMode mode = RecordedVoiceMode::Quick;
+    RecordedVoiceMode mode = RecordedVoiceMode::Review;
     RecordedVoicePhase phase = RecordedVoicePhase::Idle;
     uint16_t elapsed_ms = 0;
     bool announcing = false;

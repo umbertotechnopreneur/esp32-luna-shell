@@ -934,9 +934,10 @@ void arm_recorded_voice_wake(bool enabled)
 
 // mode: Conversation mode chosen on Home.
 // after_wake_word: Include the armed overlap in the first live block.
-// Exception: Reject overlapping local tests and preserve source and allocation errors.
+// Exception: Reject an unknown mode or overlapping work and preserve source and allocation errors.
 esp_err_t begin_recorded_voice(RecordedVoiceMode mode, bool after_wake_word)
 {
+    if (mode != RecordedVoiceMode::Review && mode != RecordedVoiceMode::Live) return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(s_lock);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (s_test.phase != AudioTestPhase::Idle) return ESP_ERR_NOT_FINISHED;
@@ -974,15 +975,13 @@ esp_err_t begin_recorded_voice(RecordedVoiceMode mode, bool after_wake_word)
         if (error != ESP_OK) clear_audio();
         return error;
     }
-    if (mode == RecordedVoiceMode::Review) {
-        const auto error = queue_job(Job::Intro);
-        if (error != ESP_OK) clear_audio();
-        return error;
-    }
-    s_view.phase = Phase::Recording;
-    return s_view.error = ESP_OK;
+    const auto error = queue_job(Job::Intro);
+    if (error != ESP_OK) clear_audio();
+    return error;
 }
 
+// generation: Current recording or local preview to stop.
+// Exception: Reject stale generations, incompatible phases and recordings below the minimum size.
 esp_err_t stop_recorded_voice(uint32_t generation)
 {
     std::unique_lock<std::mutex> lock(s_lock);
@@ -1001,7 +1000,7 @@ esp_err_t stop_recorded_voice(uint32_t generation)
         return s_view.error = ESP_ERR_INVALID_SIZE;
     }
     s_view.phase = Phase::Draft;
-    return s_view.mode == RecordedVoiceMode::Quick ? queue_job(Job::ReplyAudio) : ESP_OK;
+    return ESP_OK;
 }
 
 esp_err_t play_recorded_voice(uint32_t generation)

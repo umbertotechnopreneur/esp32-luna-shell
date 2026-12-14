@@ -36,6 +36,9 @@ def seed_home_settings(path, overrides):
 
 
 class Scenario:
+    # directory: Isolated synthetic settings and captured frames for the worker.
+    # settings: Optional overrides for the persisted native simulator settings.
+    # Raises if the native simulator fails to initialize a linked, online home.
     def __init__(self, directory, *, settings=None):
         os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
         sys.path.insert(0, str(WINDOWS))
@@ -48,6 +51,9 @@ class Scenario:
                                    audio_mode="test-probe")
         self.api = self.device.api
         self.invoke("seed")
+        existing_login = self.api.cody_host_simulate_existing_login
+        existing_login.argtypes, existing_login.restype = [], None
+        existing_login()
         self.device.apply_snapshot({
             "network": {"connected": True, "ssid": "Simulated Live", "rssi": -48},
             "battery": {"level_percent": 79},

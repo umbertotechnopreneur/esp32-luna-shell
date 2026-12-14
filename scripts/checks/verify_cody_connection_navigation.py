@@ -588,10 +588,6 @@ def exercise(directory, mode):
             if any(charging_home[y * 466 + 82:y * 466 + 110] != home[y * 466 + 82:y * 466 + 110]
                    for y in range(84, 89)):
                 raise AssertionError("The charging notice interrupted the dial's upper-left highlight")
-            if any(charging_home[y * 466 + x] != home[y * 466 + x]
-                   for y in range(357, 408) for x in range(91, 375)
-                   if (x - 233) ** 2 + (y - 233) ** 2 < 214 ** 2):
-                raise AssertionError("The charging notice covered the Live or Record buttons")
             if charging(0):
                 raise AssertionError("Could not retire the charging fixture")
         elif home[210 * 466 + 91] == home[210 * 466 + 73]:
@@ -1211,12 +1207,48 @@ def exercise(directory, mode):
             if networks[321 * 466 + 233] != networks[321 * 466 + 260]:
                 raise AssertionError("One page of Wi-Fi networks displayed a page indicator")
             shake_home()
+            if mode == "--standalone-fresh":
+                # pixels: Retired RGB565 frame. The pale fill has clear margins around the caption.
+                # Exception: None for a complete frame.
+                def speech_bubble_visible(pixels):
+                    return all(((pixels[y * 466 + x] >> 5) & 63) >= 42
+                               for x, y in ((138, 394), (327, 394), (233, 420)))
+
+                # visible: Whether the bubble should be drawn or have disappeared.
+                # timeout: Maximum wait in seconds for a complete native frame.
+                # Raises if the requested visibility does not retire.
+                def wait_for_speech_bubble(visible, timeout):
+                    deadline = time.monotonic() + timeout
+                    while time.monotonic() < deadline:
+                        frame = completed_rgb565_frame(device.api)
+                        if speech_bubble_visible(frame[0]) == visible:
+                            return frame
+                        time.sleep(0.08)
+                    raise AssertionError(f"Offline Mascot speech bubble visibility did not become {visible}")
+
+                invitation = capture_standalone("standalone-codex-speech-bubble", wait_for_speech_bubble(True, 5))
+                for top, bottom in ((376, 395), (397, 416)):
+                    if sum(((invitation[y * 466 + x] >> 5) & 63) < 26
+                           for y in range(top, bottom) for x in range(158, 308)) < 35:
+                        raise AssertionError("The Codex speech bubble did not render both text lines")
+                wait_for_speech_bubble(False, 7)
+                voice_state = device.api.cody_host_standalone_live_state
+                voice_state.argtypes, voice_state.restype = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t], ctypes.c_int
+                voice = (ctypes.c_uint32 * 12)()
+                test_mic(True)
+                for point in ((143, 382), (277, 385)):
+                    tap(point)
+                    time.sleep(0.4)
+                    checked("Read offline Home voice state", voice_state(voice, len(voice)))
+                    if voice[0] or voice[3] or voice[4]:
+                        raise AssertionError(f"A hidden recording control responded at {point}")
+                test_mic(False)
             shaken_home = capture_standalone("standalone-shake-home")
             if any(sum(max(shaken_home[y * 466 + x] >> 11, shaken_home[y * 466 + x] & 31,
                            (shaken_home[y * 466 + x] >> 6) & 31) >= 20
-                       for y in range(367, 400) for x in range(left, right)) < 35
+                       for y in range(367, 400) for x in range(left, right)) >= 35
                    for left, right in ((119, 173), (246, 340))):
-                raise AssertionError("Shake did not restore the visible Mascot Home controls")
+                raise AssertionError("Offline Mascot Home exposed a recording control")
             device.boot()
             time.sleep(0.9)
             tap((316, 245))  # Open the Mode page.
@@ -1226,9 +1258,25 @@ def exercise(directory, mode):
                            for y in range(cy - 12, cy + 13) for x in range(208, 295))
                    for cy in (162, 244, 326)):
                 raise AssertionError("The Mode page did not show all three choices")
-            offer = audio_tap((233, 244))  # Unlinked Meter must ask before changing Home.
-            if offer[140 * 466:260 * 466] == picker[140 * 466:260 * 466]:
-                raise AssertionError("Selecting Meter without an account did not offer pairing")
+            tap((233, 244))  # The offline, unpaired fixture may only see the pairing requirement.
+            time.sleep(0.65)
+            offer = capture_standalone("standalone-meter-pairing-required")
+
+            # pixels: Retired RGB565 frame. The crop excludes the chrome and actions.
+            # Exception: None for a complete frame.
+            def meter_status(pixels):
+                return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(149, 265))
+
+            if meter_status(offer) == meter_status(picker) or any(
+                    sum(((offer[y * 466 + x] >> 5) & 63) >= 28
+                        for y in range(top, bottom) for x in range(112, 354)) < 35
+                    for top, bottom in ((149, 199), (209, 237), (237, 265))):
+                raise AssertionError("Unpaired Meter did not show the pairing requirement and its two-line explanation")
+            tap((426, 233))
+            swipe((340, 215), (116, 215))
+            time.sleep(0.65)
+            if meter_status(completed_rgb565_frame(device.api)[0]) != meter_status(offer):
+                raise AssertionError("Unpaired Meter admitted counter paging")
             later = audio_tap((233, 355))
             if later[357 * 466:408 * 466] != shaken_home[357 * 466:408 * 466]:
                 raise AssertionError("Deferring pairing changed the selected Home mode")
@@ -1241,6 +1289,8 @@ def exercise(directory, mode):
             tap((233, 244))  # A linked account may enter Meter even during a network outage.
             time.sleep(1.05)
             meter = capture_standalone("standalone-meter")
+            if meter_status(meter) == meter_status(offer):
+                raise AssertionError("A saved pairing still required re-pairing while offline")
             def meter_content(pixels):
                 return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(150, 330))
 

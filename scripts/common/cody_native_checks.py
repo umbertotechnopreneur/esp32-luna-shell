@@ -124,9 +124,10 @@ def compile_command(compiler, include_dirs, sources, executable, definitions=(),
 # command: Literal compiler/executable argument vector; never interpreted by a shell.
 # output: Artifact directory retaining original stdout/stderr and a report on failure.
 # name: Stable stage name for its owned output files.
+# timeout_seconds: Maximum time for this stage, in seconds.
 # Raises OSError, subprocess.TimeoutExpired or RuntimeError for launch, timeout or stage failure.
-def run_stage(command: list[str], output: Path, name: str) -> subprocess.CompletedProcess:
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=240)
+def run_stage(command: list[str], output: Path, name: str, *, timeout_seconds: int = 240) -> subprocess.CompletedProcess:
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout_seconds)
     (output / f"{name}.stdout.txt").write_text(result.stdout, encoding="utf-8")
     (output / f"{name}.stderr.txt").write_text(result.stderr, encoding="utf-8")
     if result.returncode != 0:

@@ -110,12 +110,32 @@ class ReviewScenario(Scenario):
                 self.assert_preview_level(start, expected_level)
 
 
+# directory: Output from a native worker with isolated test settings.
+# Raises if the local draft, offline preview or subsequent sends diverge from the fixture.
 def exercise(directory):
     scenario = ReviewScenario(directory)
-    scenario.wifi(False)
+    # The connected Muse face previously began capture after a stationary 400 ms press.
+    face = (233, 181)
+    scenario.device.touch(True, *face)
+    try:
+        for _ in range(8):
+            time.sleep(.1)
+            scenario.device.touch(True, *face)
+            scenario.invoke("feed", (c_int16, c_bool, c_uint32), (1700, True, 320))
+            state = scenario.state()
+            if state["phase"] != IDLE or state["generation"] or state["audio_turns"] or state["text_turns"]:
+                raise AssertionError(f"Holding Muse activated recording or sent a turn: {state}")
+    finally:
+        scenario.device.touch(False, *face)
+    time.sleep(.3)
+    scenario.phase(IDLE, "Releasing Muse leaves the voice worker idle", generation=0, audio_turns=0, text_turns=0)
+
     frames, checksum = scenario.record_draft("audio", positive=1000, negative=-600)
+    scenario.wifi(False)
     scenario.listen(169, 342, DRAFT, frames, interrupt=True)
     scenario.listen(169, 342, DRAFT, frames, expected_level=8000)
+    scenario.phase(DRAFT, "Recording and preview leave the draft on Cody until Send",
+                   audio_turns=0, text_turns=0, transcriptions=0)
     scenario.tap(302, 395)
     scenario.phase(DRAFT, "offline Send preserves the draft", audio_turns=0, error=INVALID_STATE,
                    duration=frames // 16)
@@ -155,10 +175,12 @@ def exercise(directory):
     scenario.capture("transcript-canceled-home", IDLE)
 
 
+# directory: Output from a separate worker for offline preview of louder PCM.
+# Raises if the native mixer clips or changes the expected preview level.
 def check_loud_preview(directory):
     scenario = ReviewScenario(directory)
-    scenario.wifi(False)
     frames, _ = scenario.record_draft("loud", positive=24000, negative=-17000)
+    scenario.wifi(False)
     scenario.listen(169, 342, DRAFT, frames, expected_level=24000)
 
 

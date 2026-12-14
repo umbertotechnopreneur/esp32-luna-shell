@@ -20,7 +20,7 @@ Phase one delivers a standalone speaking pet. Each milestone ends with something
 | **1B · A pet that lives offline** | Connect care, startle, tilt, shake, affection, naps and the daily rhythm to one local state machine. Connect the local synthesizer to the shared mixer. | Stroke to reassure a startled Muse, tilt and shake it, watch it doze, and see hunger follow the measured battery. Hear a locally synthesized phrase with Wi-Fi off. |
 | **1C · The first meeting and pairing** | Deliver the name, color/monochrome and local voice preview, the fixed “Sofì” cue, a resumable tour and the setup choices below. Evaluate Italian voice data in internal storage. | Name the pet, hear the selected name with the available voice, skip connectivity and return later. Complete the on-device Wi-Fi route and the supported phone routes. Verify the chosen name after restart and failure recovery. |
 | **1C.1 · Local Web setup** | Implemented in source. Cody serves an Italian page with device preferences and physical approval of a project key. The offline Home can show the original globe after Muse falls asleep. | Scan or type the address, compare the certificate, change a setting, then approve or reject a key on Cody. Build, browser and device acceptance are pending. [Setup flow](#milestone-1c1--local-web-setup) |
-| **1D · One recorded exchange** | Implemented in source. Hold/release quick turns, explicit Record & review, text confirmation and a spoken reply over direct TLS from Cody. | Ask a question with the PC off, hear the answer, stop it, and retry deliberately from a surviving draft. [Recorded exchange](#milestone-1d--one-recorded-exchange) |
+| **1D · One recorded exchange** | Implemented in source. Record & review, explicit Send, text confirmation and a spoken reply over direct TLS from Cody. | Ask a question with the PC off, hear the answer, stop it, and retry deliberately from a surviving draft. [Recorded exchange](#milestone-1d--one-recorded-exchange) |
 | **1E · A natural Live conversation** | Retain speech at the wake boundary, start Wi-Fi in parallel, drive Muse from actual speaker output and handle double talk. | Say “Sofì, traducimi…” in one breath, interrupt a spoken answer with a correction and end the call. The pet resumes its local mood. |
 | **1F · Physical acceptance** | Verify offline reading in each offered local language, chat recovery, gestures, grayscale, frame rate, echo, credentials, reconnects and power. Evaluate a larger voice only with measured headroom. | Run a full day/night scenario on battery, including repeated voice calls. Compare measured latency and energy with the baseline and review the real speaker and microphone. |
 | **2A · Codex data feasibility** | Verify authorized sources, scope and account identity for work activity, credits, remaining balance and the five-hour and weekly windows. Record source units, reset times and freshness independently. | For each proposed value, show a verified account example or mark it unavailable. Distinguish a currency balance, credits, plan-window usage and standalone API charges. |
@@ -115,8 +115,7 @@ During the day a swipe across the head or cheek is a caress. Muse leans in, clos
 | Owner action on Home | How Cody resolves it |
 |---|---|
 | Quick tap, then lift | Reveal the small action layer. A tap on a visible control performs that control's action. |
-| Start moving the finger over Muse | Recognize the stroke once it crosses the movement threshold before the hold is accepted. Consume the contact as a caress. Lifting the finger completes the gesture. |
-| Hold still until capture starts | Muse adopts the listening pose. From that point, release sends the quick recorded turn. Sliding into the cancel area discards it. The same contact cannot also count as a caress. |
+| Start moving the finger over Muse | Recognize the stroke as a caress once it crosses the movement threshold. Lifting the finger completes the gesture. |
 | Tilt or shake | Follow fresh IMU observations. One shake produces one hop, then settles before another can be admitted. A shake never sends a draft or interrupts a call. |
 | Tap a dark panel in ordinary standby | First restore the character and controls. A new deliberate gesture can begin recording. An accepted voice wake takes its own immediate capture path. |
 
@@ -136,18 +135,15 @@ Imagine Cody dozing beside the owner. **“Sofì, traducimi in inglese: arrivo t
 
 ![Full duplex conversation compared with recording a message, explicitly sending it and hearing the reply](standalone/live-and-recorded-turns.png)
 
-*Figure 4. The upper row shows Live with the microphone still open during Cody's answer. The lower row shows Record & review with a local recording, an explicit Send and speaker-only playback. The quick hold-and-release shortcut skips the separate Send screen.*
+*Figure 4. The upper row shows Live with the microphone still open during Cody's answer. The lower row shows Record & review with a local recording, an explicit Send and speaker-only playback.*
 
 ```mermaid
 flowchart TD
     Home["Local Home · awake, dozing or asleep"] -->|"stroke, tilt, shake or external sound"| Play["Local gesture or expression"]
     Play -->|"motion settles"| Home
-    Home -->|"Sofì or Talk"| Live["Live · hear the complete phrase"]
-    Home -->|"hold still"| Draft["Quick local recording"]
-    Home -->|"Record and review"| Review["Local draft"]
+    Home -->|"Sofì or Live"| Live["Live · hear the complete phrase"]
+    Home -->|"Record"| Review["Record and review a local draft"]
     Review -->|"Send or transcribe and confirm"| Reply["Spoken answer"]
-    Draft -->|"release to send"| Reply
-    Draft -->|"slide to cancel"| Home
     Review -->|"discard"| Home
     Live -->|"first audible output"| Speak["Muse speaks while listening"]
     Speak -->|"owner interrupts"| Live
@@ -203,14 +199,13 @@ This figure follows the **visible expression** through representative transition
 
 | Action | What the owner experiences | What Cody does |
 |---|---|---|
-| Say “Sofì” and continue, or tap Talk | Muse opens its eyes and visibly listens. The owner can continue speaking immediately. | Starts a Live conversation. Captures locally while Wi-Fi, TLS and the session start. |
-| Hold Muse, speak, then release | The preview teaches push-to-talk. Slide away before releasing to cancel. | Capture locally during the hold. Release sends the recorded turn to Realtime mini for a spoken reply. |
-| Choose Record & review | Muse introduces itself and then listens until Stop or the recording limit. The owner can listen to the recording, discard it, send it or request a transcript. | Plays the introduction and the draft locally. Transcribe uploads the recording for review. Send asks the model for a spoken answer. |
+| Say “Sofì” and continue, or tap Live | Muse opens its eyes and visibly listens. The owner can continue speaking immediately. | Starts a Live conversation. Captures locally while Wi-Fi, TLS and the session start. |
+| Tap Record | Muse introduces itself and then listens until Stop or the recording limit. The owner can listen to the recording, discard it, send it or request a transcript. | Plays the introduction and the draft locally. Transcribe uploads the recording for review. Send asks the model for a spoken answer. |
 | Review a transcript | The owner can read the whole draft, correct or dictate it again, and press Send. | Sends the approved text as the user message. No assistant answer is requested during transcription. |
 | Select Read on a saved message | Muse reads through the speaker. Stop ends playback immediately. | Use local TTS when the language is installed. Offer online reading explicitly for other voices or languages. Microphone upload stays off. |
 | Tap End or leave a finished call idle | Muse returns Home. The radio can go back to sleep. | Stops capturing for the call, closes the session, releases audio buffers and applies the local idle policy. |
 
-The existing Talk, Record and Read labels here describe actions. On Home the character gets the center of the round screen. Hold Muse for push-to-talk. Reveal Talk and Record & review with the small action layer. History and device settings belong one level down. Keep PWR for standby and shutdown and preserve the existing BOOT navigation. While idle and awake, retain the familiar mascot interactions. The panel may sleep on battery. Muse remains the first thing the owner sees on wake. [Cody layout](layout.md) · [Display geometry](../bsp/boards/waveshare-esp32s3-touch-amoled-1.75/display-geometry.md)
+On Home the character gets the center of the round screen. **Live** and **Record** appear below it when Cody is connected to Codex. History and device settings belong one level down. Keep PWR for standby and shutdown and preserve the existing BOOT navigation. While idle and awake, retain the familiar mascot interactions. The panel may sleep on battery. Muse remains the first thing the owner sees on wake. [Cody layout](layout.md) · [Display geometry](../bsp/boards/waveshare-esp32s3-touch-amoled-1.75/display-geometry.md)
 
 ### Milestone 1D · One recorded exchange
 
@@ -237,20 +232,16 @@ It keeps the refresh credential in the device's encrypted settings record,
 separate from the voice project key. The device refreshes Meter over Wi-Fi
 with the PC off. Authorization and live account readings require board acceptance.
 
-The standalone source adds two touch paths from Muse Home. Hold Muse still for about 400 ms and speak when the screen says **Listening**. Release on Muse to send the audio or slide off before releasing to cancel. A moving stroke still counts as a caress. For a deliberate recorded turn, choose **Record & review**. Muse shows **Speaking** while the installed offline English TTS says **“I'm [name]. I'm listening.”** using the saved pet name. Cody starts saving the spoken message after the phrase and a short speaker tail. If the introduction is muted or unavailable, Cody proceeds to **Listening**. The quick hold starts without an introduction. Tap **Stop** to keep a local draft. Both paths cap recording at 12 seconds. At the cap Cody keeps the draft and waits for an explicit **Send**, even in the hold gesture.
+Tap **Record** on Muse Home to open Record & review. Muse shows **Speaking** while the installed offline English TTS says **“I'm [name]. I'm listening.”** using the saved pet name. Cody starts saving the spoken message after the phrase and a short speaker tail. If the introduction is muted or unavailable, Cody proceeds to **Listening**. Tap **Stop** or reach the 12-second limit to keep a local draft for review. Cody submits the question when the owner taps **Send**.
 
 From **Recording ready**, choose **Listen** to hear the original recording through Cody's mixer. **Stop** returns to the same draft. **Transcribe** uploads the WAV explicitly to `gpt-transcribe` and keeps the original PCM in RAM, so **Listen** also works from the transcript. Listening uses the local speaker without calling OpenAI. The transcript can be paged through. **Send** from the recording asks for a spoken answer to the audio. Use **Edit** to change short ASCII text or **Add note** to append a correction to a longer or non-ASCII transcript when space permits. The display substitutes glyphs it cannot render. The retained text is UTF-8, and **Send** submits that text as the question. **Discard** clears the current draft. When Wi-Fi or a request fails and the draft survives, Cody leaves it in RAM for an explicit retry. A transport failure can leave delivery uncertain. Each new send uses its own session.
 
 ```mermaid
 flowchart TD
-    Home["Muse Home"] -->|Hold still for about 400 ms| Quick["Listening. Keep holding to record."]
-    Home -->|Record & review| Intro["Muse introduces itself through offline TTS"]
+    Home["Muse Home"] -->|Tap Record| Intro["Muse introduces itself through offline TTS"]
     Intro -->|Phrase and speaker tail finish, or muted| Record["Listening. Tap Stop when ready."]
-    Quick -->|Slide off before release| Home
-    Quick -->|Release on Muse| SendAudio["Send recorded audio"]
-    Quick -->|12-second limit| Draft["Recording ready. One RAM draft."]
-    Record -->|Stop or 12-second limit| Draft
-    Draft -->|Send| SendAudio
+    Record -->|Stop or 12-second limit| Draft["Recording ready. One RAM draft."]
+    Draft -->|Send| SendAudio["Send recorded audio"]
     Draft -->|Transcribe WAV| Review["Review transcript. Edit or add a note."]
     Review -->|Send| SendText["Send approved text"]
     Draft -->|Listen| Listen["Play original PCM on Cody"]
@@ -269,12 +260,12 @@ Cody uses the key approved through **Web setup** and opens the provider session 
 
 ## Muse as the voice interface
 
-The conversation takes place on Muse's face. Use the same character throughout setup, push-to-talk, Live and recovery. On the 466 × 466 panel, start the standalone scene with the native 64 × 64 artwork centered at integer 7× scale, a 448 × 448 viewport from (9,9). This occupies 96% of the panel diameter. The visible character silhouette is smaller than the viewport. Reserve the outer negative space for symbols and particles. Check ears, face, raised hands, symbol and Stop hit target against the actual circle at all four rotations. If a meaningful feature clips, move the symbol within the safe chord or evaluate 6× framing for that pose. The existing Home uses 5× (320 × 320). Keep the single native sprite and both retained palettes. A large second framebuffer would compete with the audio path. [Character artwork reference](muse-reference.png) · [Home sizing](../../cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp) · [Native style controls](../../cody-device/components/CODY_companion/include/CODY_muse_style.hpp)
+The conversation takes place on Muse's face. Use the same character throughout setup, recording, Live and recovery. On the 466 × 466 panel, start the standalone scene with the native 64 × 64 artwork centered at integer 7× scale, a 448 × 448 viewport from (9,9). This occupies 96% of the panel diameter. The visible character silhouette is smaller than the viewport. Reserve the outer negative space for symbols and particles. Check ears, face, raised hands, symbol and Stop hit target against the actual circle at all four rotations. If a meaningful feature clips, move the symbol within the safe chord or evaluate 6× framing for that pose. The existing Home uses 5× (320 × 320). Keep the single native sprite and both retained palettes. A large second framebuffer would compete with the audio path. [Character artwork reference](muse-reference.png) · [Home sizing](../../cody-device/components/CODY_companion/src/runtime/CODY_device_ui.cpp) · [Native style controls](../../cody-device/components/CODY_companion/include/CODY_muse_style.hpp)
 
 **First use and personal appearance.** After naming the pet or accepting Cody, show Classic Muse with an optional Customize action. The owner can skip it and return through Settings. Personalization changes the palette of the same character. Expose one adjustment surface and a monochrome choice. [Existing Muse palettes](../../cody-device/components/CODY_companion/include/CODY_muse_themes.hpp)
 
 1. Show a large Muse on a dark background. Use the outside edge as the hue wheel so the owner can see the face while dragging. A separate short saturation control can take the chosen tint from subdued to vivid. Offer Classic and Black & white as single-tap choices. Start Classic at its authored colors. Back cancels a pending edit and Done applies it. Expose the same controls after setup.
-2. Give a brief, repeatable local preview of Listening and Speaking while editing. The preview uses synthetic presentation state, stays visibly inside customization and starts neither a recording nor a network session. The first real push-to-talk occurs after connection setup. A single hint teaches “Hold to talk. Release to send.” Remove the hint after the owner completes a turn.
+2. Give a brief, repeatable local preview of Listening and Speaking while editing. The preview uses synthetic presentation state, stays visibly inside customization and starts neither a recording nor a network session.
 3. Persist hue, saturation and the explicit monochrome choice with local preferences. Compute palette changes when a selection or voice state changes. Preserve brightness separation among fur, outline, eyes, mouth and background after RGB565 conversion. In color mode the particle accents for voice states keep their meanings. Black & white renders the whole Muse scene, symbols and particles included, in graded luminance. Restore the owner's chosen hue when leaving monochrome. [Current palette application](../../cody-device/components/CODY_companion/src/rendering/CODY_muse_frame.cpp)
 
 **A frame-by-frame example.** In “Sofì, translate this”, the eyes open first. Blue points draw attention toward the face as the microphone captures the phrase. The mouth closes during the short wait. Three dots above one shoulder hold the owner's attention if the wait persists. When the first audible syllable reaches the speaker, the mouth opens and green points trace a wider orbit. As soon as the owner interrupts, the mouth closes, the green orbit subsides and the blue listening pose returns. A successful exchange needs no status sentence.
@@ -292,7 +283,7 @@ The conversation takes place on Muse's face. Use the same character throughout s
 
 These counts are proposed **visible totals** for evaluation. Back and front are two passes through one orbit. The renderer accepts a configured particle count from 0 to 16 and scales it by pose, so calibrate the configured values against the observed totals. It supports a single particle tint at a time with front/back brightness variation and one manga slot per frame. The eight authored symbols are Question, Exclamation, Idea, Thinking, Heart, Sweat, Tension and Sleep. Reserve upper-side space for one symbol, clear of the eyes, and use the existing gesture repertoire for the rest. One symbol and one eligible cue per state transition. A cue suppressed during speech or quiet hours expires rather than playing later. Keep the existing semantic colors and the short mascot samples when splitting the shared asset bank. Audition intentionally short edits when the matching legacy clip would mask speech. [Renderer and particle passes](../../cody-device/components/CODY_companion/third_party/muse/muse_pixel.c) · [Symbol and sound inventory](audio-inventory.md)
 
-**Controls, visibility and physical acceptance.** Tap Muse to reveal the small action layer. Hold Muse to record a quick question and release to send it, with a visible slide-away cancel before release. “Record & review” is a separate deliberate choice whose draft waits for Send. On an active call keep End readily accessible. Keep a small distinguishable microphone/transmission indicator visible whenever audio is going online, including during assistant speech in full duplex. A local-only draft uses a different shape. A review, a caption requested by the owner or an error may use text space. Routine voice states leave the center free. Preserve gesture hit targets and offer text status on demand for people who prefer it.
+**Controls, visibility and physical acceptance.** **Record** opens Record & review. A draft waits for Send. On an active call keep End readily accessible. Keep a small distinguishable microphone/transmission indicator visible whenever audio is going online, including during assistant speech in full duplex. A local-only draft uses a different shape. A review, a caption requested by the owner or an error may use text space. Routine voice states leave the center free. Preserve gesture hit targets and offer text status on demand for people who prefer it.
 
 For visual acceptance show wake, capture, wait, speak, interruption and failure first in color, then in black and white with audio muted. Ask the owner to identify each state without a caption. Verify that small particles survive the real AMOLED at low brightness, faces and symbols survive rotation, animation stays smooth with full duplex active and a redraw never plays a second cue. Compare Talk with particles at 0 and 8 while measuring rendering time, audio underruns and battery use. In reduced motion, keep a static symbolic/pose change and still allow Stop. The stage size, palette defaults, counts and timings are proposals for this physical review.
 
@@ -444,7 +435,7 @@ sequenceDiagram
 | Mode | Device request | Completion and constraints |
 |---|---|---|
 | Live phone | Bearer-authenticated WSS to `wss://api.openai.com/v1/live/sessions` without query parameters. First event `session.start`, model `gpt-live-1.1`, signed little-endian mono PCM16 at 16 kHz, `store:false`. Use the shared Cody personality brief, saved pet name, language and translation behavior. | After `session.started`, send `session.input_audio.append` as base64 raw PCM. Receive `session.output_audio.delta`. Live supplies no output-audio-done marker or playout timestamp. Use the local mixer for playout and a bounded close timeout. Settle elapsed use from the latest cumulative `usage.seconds`. |
-| Record and send | Keep the recording local until explicit **Send** or release on Muse from a quick recording. Open `/v1/realtime?model=gpt-realtime-2.1-mini`, use manual turn detection, convert PCM from 16 to 24 kHz, append, commit the buffer and request a response. | Receive audio deltas, convert from 24 to 16 kHz and drain the codec. **Stop** discards local playout and retires the single-turn connection. |
+| Record and send | Keep the recorded turn local until explicit **Send**. Open `/v1/realtime?model=gpt-realtime-2.1-mini`, use manual turn detection, convert PCM from 16 to 24 kHz, append, commit the buffer and request a response. | Receive audio deltas, convert from 24 to 16 kHz and drain the codec. **Stop** discards local playout and retires the single-turn connection. |
 | Dictate and review | Explicit Transcribe sends a WAV over HTTPS to `POST /v1/audio/transcriptions` with `gpt-transcribe`. Keep the draft editable. Send creates the user text item and requests an audio answer via Realtime mini. | Cancellation before Transcribe clears local audio. After Transcribe, cancellation discards the local draft and prevents submission as a chat message. The recording has already been sent for transcription. |
 | Read a message | Route supported installed languages to the on-device synthesizer. If the owner chooses an online voice, send the selected UTF-8 text as quoted data to Realtime mini with an instruction to read it. Keep microphone upload closed. | Stop works immediately on either path. Evaluate both voices on names, accents, numbers and units, and disclose when text must go online. |
 

@@ -659,16 +659,24 @@ With an existing login, **Keep current** returns to Menu. **Pair again**
 requests a new code. Cody replaces the previous login only when the new
 credentials have been accepted and stored.
 
-Choosing **Meter** without a login offers **Pair now** and **Later**.
-Later keeps the current home mode. If Wi-Fi is missing, **Set up Wi-Fi**
-opens network setup and a successful connection resumes pairing. Tap the
-success screen to open Meter. If an existing Meter loses its login,
-**Change mode** lets you leave Meter without pairing.
+Choosing **Meter** without a saved Codex login opens **Pairing required**.
+**Pair now** starts pairing, **Resume pairing** reopens a pending request, and
+**Later** keeps the current home mode. If Wi-Fi is missing, **Set up Wi-Fi** opens
+network setup and a successful connection resumes pairing. Tap the success
+screen to open Meter. If an existing Meter loses its login, **Change mode**
+lets you leave Meter. A saved login still gives access to Meter while offline.
 
 Meter shows **Getting usage...** during the initial read. Tap **Refresh**
 under the reset countdown for a new reading. A tap elsewhere switches
 between reset and credits when the balance is positive. Without a network,
 the footer offers Wi-Fi setup. If pairing is pending, it resumes the request.
+
+Mascot Home combines the Cody character with a footer. With a saved Codex
+login and active Wi-Fi, the footer offers **Live** and **Record**. A recorded
+message stays in review until the user taps **Send**. Otherwise, Cody periodically
+asks “Would you like to connect to Codex?” in a two-line speech bubble below
+the character. An in-progress recording or draft keeps its review controls if
+Wi-Fi drops.
 
 The analog clock keeps a static dial and a copy with the current hands in
 display-owned PSRAM. Both are prepared before opening the panel transfer.

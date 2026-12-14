@@ -212,7 +212,7 @@ DEVICE_UI_SOURCES = tuple("cody-device/components/CODY_companion/" + source for 
     "src/runtime/CODY_device_ui.cpp", "src/runtime/CODY_pet_service.cpp",
     "src/runtime/CODY_device_model.cpp", "src/runtime/CODY_device_effects.cpp",
     "src/model/CODY_battery_alerts.cpp", "src/scenes/CODY_onboarding.cpp",
-    "src/scenes/CODY_device_view.cpp", "src/scenes/CODY_codex_panels.cpp",
+    "src/scenes/CODY_device_view.cpp", "src/scenes/CODY_mascot_page.cpp", "src/scenes/CODY_codex_panels.cpp",
     "src/scenes/CODY_codex_browser.cpp", "src/scenes/CODY_system_info.cpp",
     "src/scenes/CODY_audio_view.cpp", "src/scenes/CODY_prices_view.cpp",
     "src/scenes/CODY_text_entry.cpp", "src/scenes/CODY_screensaver.cpp",
@@ -469,7 +469,9 @@ def main(argv=None):
         generate_tts_assets("flash", staging / "speech")
         for compile_speech in speech_commands:
             run_stage(staged_command(compile_speech), staging, f"speech-{Path(compile_speech[-1]).stem}")
-    run_stage(staged_command(command), staging, "compile")
+    # The complete Standalone runtime builds and links every native scene in one compiler stage.
+    compile_timeout = 480 if args.standalone else 240
+    run_stage(staged_command(command), staging, "compile", timeout_seconds=compile_timeout)
     if source_provenance(args.device_runtime, audio_sources, ui_sources) != inputs:
         raise ValueError("Native runtime inputs changed during compilation; previous build retained")
     publish_runtime_build(staging / library.name, library, manifest_path, inputs, commands)
