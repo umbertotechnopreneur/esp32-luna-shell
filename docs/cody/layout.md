@@ -8,7 +8,7 @@
 
 **VibeWare · Cody Companion**
 
-**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-12 · **Revision:** 1.6
+**Author:** Umberto Giacobbi · **Created:** 2026-10-11 · **Updated:** 2026-12-15 · **Revision:** 1.7
 
 Use the [Cody design system](design-system.md) for the shared palette,
 typography, menu and navigation conventions.
@@ -671,12 +671,14 @@ under the reset countdown for a new reading. A tap elsewhere switches
 between reset and credits when the balance is positive. Without a network,
 the footer offers Wi-Fi setup. If pairing is pending, it resumes the request.
 
-Mascot Home combines the Cody character with a footer. With a saved Codex
-login and active Wi-Fi, the footer offers **Live** and **Record**. A recorded
-message stays in review until the user taps **Send**. Otherwise, Cody periodically
-asks “Would you like to connect to Codex?” in a two-line speech bubble below
-the character. An in-progress recording or draft keeps its review controls if
-Wi-Fi drops.
+Mascot Home uses the reusable Mascot page, with Cody centered at the lower
+position of the round display. With a saved Codex login and active Wi-Fi,
+**Live** and **Record** sit in two centered, filled theme-color buttons of
+equal size. A recorded message stays in review until the user taps **Send**.
+Without the link, a four-line cloud appears periodically above Cody. It
+occupies the usual battery and connection icon area while visible. A battery
+notice or a settings error takes priority over the cloud. An in-progress
+recording or draft keeps its review controls if Wi-Fi drops.
 
 The analog clock keeps a static dial and a copy with the current hands in
 display-owned PSRAM. Both are prepared before opening the panel transfer.
@@ -694,13 +696,19 @@ or use the side buttons. A failed write offers a retry.
 | Mixer 1 | Local voice, Replies, Live, Listen | Each source has its own 0 to 100% level in steps of 5. Listen controls local draft playback. |
 | Mixer 2 | Muse, Alerts, Touch, Keyboard | Independent levels for character sounds, notices, interaction cues and keystrokes. |
 | Mixer 3 | Auto boost, Low cut, Presence, High cut | Only the Listen copy changes. The original recording remains available to Send and Transcribe. |
-| Local voice | Speed, Pitch, Pitch range, Say hello | 80 to 240 words per minute, pitch and variation 0 to 100. Test the greeting with Sounds enabled, an audible local voice and speaker, and outside quiet hours. |
+| Local voice | Speed, Pitch, Say hello | 80 to 240 words per minute and pitch 0 to 100. eSpeak also offers Pitch range. Test the greeting with Sounds enabled, an audible local voice and speaker, and outside quiet hours. |
 | Sounds & hours | Sounds, Tour music, Quiet hours | The tutorial loop has its own 0 to 100% trim. Existing sound and schedule policies still apply. |
 
 Source trims start at 100% of the authored levels. The speaker sets the overall
 output. A zero trim silences that source. Local synthesis starts at 145 words
-per minute, pitch 40 and pitch range 20. Live and recorded replies use their
-own voices. A level change applies to the next playback or Live call.
+per minute and pitch 40. eSpeak starts with a pitch range of 20. Live and
+recorded replies use their own voices. A level change applies to the next
+playback or Live call.
+
+**Say hello** plays an English greeting through the local engine selected
+when the firmware is built. The 1.75C Standalone wake-word profile accepts
+`-TtsEngine pico` for the offline PicoTTS English voice and `-TtsEngine espeak`
+for the default engine. Use the same engine for configuration, build and flash.
 
 Open **Speaker & mic**. A short line marks the selected speaker or microphone
 icon. In the speaker tab, tap the triangle for a 1.2 second local chime.

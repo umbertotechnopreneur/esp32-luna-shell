@@ -14,8 +14,13 @@
 #
 # VBWR E
 
+set(tts_requirements LUNASHELL_platform esp_timer esp_system heap freertos)
+if("$ENV{LUNASHELL_PROFILE_TTS_ENGINE}" STREQUAL "pico")
+    list(APPEND tts_requirements jmattsson__picotts vfs)
+    set(tts_select_pico TRUE)
+endif()
 if(CMAKE_BUILD_EARLY_EXPANSION)
-    idf_component_register(REQUIRES LUNASHELL_platform esp_timer esp_system heap freertos)
+    idf_component_register(REQUIRES ${tts_requirements})
     return()
 endif()
 if(NOT CONFIG_LUNASHELL_BUILD_ENABLE_TTS)
@@ -60,6 +65,25 @@ if(tts_backend STREQUAL "sd" AND
     message(FATAL_ERROR "The reviewed SD package requires English, Italian, Mandarin and Cantonese")
 endif()
 
+if((CONFIG_LUNASHELL_TTS_ENGINE_PICO AND NOT tts_select_pico) OR
+   (tts_select_pico AND NOT CONFIG_LUNASHELL_TTS_ENGINE_PICO))
+    message(FATAL_ERROR "TTS engine selection disagrees with sdkconfig; reconfigure with scripts/device.ps1")
+endif()
+if(tts_select_pico)
+    if(NOT tts_backend STREQUAL "flash" OR NOT CONFIG_VFS_SUPPORT_IO OR
+       NOT CONFIG_PICOTTS_LANGUAGE_EN_GB OR NOT CONFIG_PICOTTS_RESOURCE_MODE_EMBED)
+        message(FATAL_ERROR "PicoTTS requires English UK resources, internal flash and ESP-IDF VFS I/O")
+    endif()
+    # Pico's documented synchronous SVOX API is in pico/lib in the versioned
+    # package. Only this adapter uses it; the package's async wrapper is unused.
+    idf_component_get_property(picotts_sources jmattsson__picotts COMPONENT_DIR)
+    idf_component_register(SRCS src/LUNASHELL_tts.cpp src/native_pico.cpp src/native_pico_synth.cpp
+        INCLUDE_DIRS include
+        PRIV_INCLUDE_DIRS src "${picotts_sources}/pico/lib"
+        REQUIRES ${tts_requirements})
+    return()
+endif()
+
 set(tts_vendor "${CMAKE_CURRENT_LIST_DIR}/../../third_party/espeak-ng")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/espeak-sources.txt")
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/espeak-sources.txt" tts_vendor_sources)
@@ -89,4 +113,4 @@ idf_component_register(SRCS ${tts_sources}
     LDFRAGMENTS linker.lf
     INCLUDE_DIRS include
     PRIV_INCLUDE_DIRS src "${tts_vendor}" "${tts_vendor}/libespeak-ng" "${tts_vendor}/ucd/include"
-    REQUIRES LUNASHELL_platform esp_timer esp_system heap freertos)
+    REQUIRES ${tts_requirements})

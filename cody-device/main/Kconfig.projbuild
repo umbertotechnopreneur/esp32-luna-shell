@@ -480,6 +480,13 @@ config LUNASHELL_TTS_DATA_FLASH
     bool "Internal flash: English only"
 endchoice
 
+config LUNASHELL_TTS_ENGINE_PICO
+    bool "Use PicoTTS for local speech"
+    depends on LUNASHELL_BUILD_ENABLE_TTS && LUNASHELL_TTS_DATA_FLASH && LUNA_SHELL_CODY_STANDALONE
+    default n
+    help
+        Select the isolated Cody Standalone speech engine with the build CLI.
+
 config LUNASHELL_TTS_LANGUAGE_ENGLISH
     bool
     default y if LUNASHELL_BUILD_ENABLE_TTS

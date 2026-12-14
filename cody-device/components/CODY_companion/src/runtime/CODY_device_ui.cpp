@@ -1711,7 +1711,6 @@ esp_err_t prepare_voice_frame(DeviceRuntime &ui, FrameView &frame, int64_t now_u
 #endif
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-constexpr CODY::LogicalRect kStandaloneHomeMuse{105, 91, 256, 256};
 constexpr int64_t kMascotPromptDelayUs = 2'000'000;
 constexpr int64_t kMascotPromptDurationUs = 5'000'000;
 constexpr int64_t kMascotPromptPeriodUs = 24'000'000;
@@ -2793,7 +2792,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         ui.character.pixel_demo.fixed_touch_bounds = true;
         auto viewport = kMuseViewport;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        viewport = kStandaloneHomeMuse;
+        viewport = CODY::kMascotHomeViewport;
 #else
         viewport.x = static_cast<uint16_t>(static_cast<int>(viewport.x) + ui.character.parallax.x);
         viewport.y = static_cast<uint16_t>(static_cast<int>(viewport.y) + ui.character.parallax.y);
@@ -2831,8 +2830,9 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         if (art.resting) ui.character.muse_frame_due_us = now_us + 160000;
         const bool mascot_awake = ui.character.pixel_demo.elapsed_us >= CODY::kPixelDemoWakingUs;
         auto &page = ui.character.mascot_page;
+        const auto accent = CODY::standalone_ui_accent();
         if (mascot_awake && codex_available) {
-            const auto error = CODY::prepare_mascot_voice_footer(page, CODY::standalone_ui_accent(), frame.mascot_footer);
+            const auto error = CODY::prepare_mascot_voice_footer(page, accent, frame.mascot_footer);
             if (error != ESP_OK) return error;
         }
         auto &prompt_start = ui.character.mascot_prompt_started_us;
@@ -2842,9 +2842,10 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             if (prompt_start < 0) prompt_start = now_us;
             const auto elapsed = now_us - prompt_start - kMascotPromptDelayUs;
             if (elapsed >= 0 && elapsed % kMascotPromptPeriodUs < kMascotPromptDurationUs) {
-                if (page.speech.line_count == 0) {
-                    static constexpr const char *captions[]{"Would you like to", "connect to Codex?"};
-                    const auto error = CODY::prepare_speech_bubble(page.speech, CODY::kMascotSpeechSlot, captions);
+                if (page.speech.line_count == 0 || page.speech.accent != accent) {
+                    static constexpr const char *captions[]{"Would you like to", "connect to Codex?",
+                        "I can help you", "get set up."};
+                    const auto error = CODY::prepare_speech_bubble(page.speech, CODY::kMascotSpeechSlot, captions, accent);
                     if (error != ESP_OK) return error;
                 }
                 frame.mascot_footer = {CODY::MascotFooterKind::Speech, page.speech.bounds, page.speech.revision};
@@ -3271,7 +3272,17 @@ esp_err_t render(const FrameView &frame, bool force = false,
     if (power_error != ESP_OK) return power_error;
     const auto &power_notice = ui.state.view.power_notice;
     const bool has_power_notice = power_notice.sequence != 0 || power_notice.charging;
-    const bool status_surface_visible = !tutorial && !CODY::onboarding_muse_setup_active() && frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    auto mascot_footer = frame.mascot_footer;
+    // The cloud occupies the visible status area. Alerts and settings errors take priority.
+    if (mascot_footer.kind == CODY::MascotFooterKind::Speech && (has_power_notice || settings_notice != 0))
+        mascot_footer = {};
+    const bool mascot_cloud_visible = mascot_footer.kind == CODY::MascotFooterKind::Speech;
+#else
+    constexpr bool mascot_cloud_visible = false;
+#endif
+    const bool status_surface_visible = !mascot_cloud_visible && !tutorial && !CODY::onboarding_muse_setup_active() &&
+        frame.layer != Layer::Blank && frame.layer != Layer::Branding &&
         frame.layer != Layer::Birth && frame.layer != Layer::Surprise && (!qr_view || qr_opacity != 0);
     // The screensaver readout and the status icons follow separate visibility rules.
     const uint8_t interaction_opacity =
@@ -3353,8 +3364,8 @@ esp_err_t render(const FrameView &frame, bool force = false,
     const bool heading_changed = !same_heading || heading_offset != old.heading_offset;
     const bool mascot_footer_changed =
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        old.mascot_footer.kind != frame.mascot_footer.kind || old.mascot_footer.revision != frame.mascot_footer.revision ||
-        !same_bounds(old.mascot_footer.bounds, frame.mascot_footer.bounds);
+        old.mascot_footer.kind != mascot_footer.kind || old.mascot_footer.revision != mascot_footer.revision ||
+        !same_bounds(old.mascot_footer.bounds, mascot_footer.bounds);
 #else
         false;
 #endif
@@ -3450,7 +3461,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
             kMeterFooter.x + kMeterFooter.width, kMeterFooter.y + kMeterFooter.height});
         if (mascot_footer_changed) {
             include_damage(old.mascot_footer.bounds);
-            include_damage(frame.mascot_footer.bounds);
+            include_damage(mascot_footer.bounds);
         }
 #endif
         if (startup_animation_changed) include_damage(startup_animation_bounds);
@@ -3489,6 +3500,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
                 CODY::ScreenLayout::BatteryNotice::kPanel;
             include_damage({area.x, area.y, static_cast<uint16_t>(area.x + area.width),
                 static_cast<uint16_t>(area.y + area.height)});
+            if (mascot_home) include_damage(view.content.bounds);
         }
         if (connection_changed) include_damage(CODY::kDeviceChromeConnectionBounds);
         if (connection_activity_changed) include_damage(CODY::kConnectionActivityBounds);
@@ -3579,7 +3591,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
                 if (error == ESP_OK) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
                     if (mascot_home) {
-                        error = CODY::draw_mascot_page(ui.character.mascot_page, frame.mascot_footer, view.content,
+                        error = CODY::draw_mascot_page(ui.character.mascot_page, mascot_footer, view.content,
                             !has_power_notice, strip, row, left);
                     } else
 #endif
@@ -3802,7 +3814,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old.screensaver_readout_revision = screensaver_readout_revision;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     old.meter_action = frame.meter_action;
-    old.mascot_footer = frame.mascot_footer;
+    old.mascot_footer = mascot_footer;
     old.recorded_generation = frame.recorded_generation;
     old.tilt_progress = frame.tilt_progress;
 #endif

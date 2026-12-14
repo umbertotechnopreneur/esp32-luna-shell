@@ -17,12 +17,14 @@
 # SdkconfigText is the generated configuration used by this operation.
 # Feature is the explicitly selected catalog feature, never inferred from binaries.
 # ComponentRoots are the reviewed discovery roots admitted by that variant.
+# Engine selects the synthesis implementation for the configured variant.
 # Throws for stale/mismatched TTS selection, unsupported language or storage composition.
 function Assert-FirmwareTtsConfiguration {
     param(
         [Parameter(Mandatory)][string]$SdkconfigText,
         [Parameter(Mandatory)][string]$Feature,
-        [Parameter(Mandatory)][string[]]$ComponentRoots
+        [Parameter(Mandatory)][string[]]$ComponentRoots,
+        [ValidateSet('espeak','pico')][string]$Engine = 'espeak'
     )
     # Cody's reviewed wake profile explicitly includes the flash speech owner.
     # Other wake profiles retain their previous recognition-only composition.
@@ -37,10 +39,15 @@ function Assert-FirmwareTtsConfiguration {
         LUNASHELL_BUILD_ENABLE_TTS = $enabled
         LUNASHELL_TTS_DATA_SD = $sd
         LUNASHELL_TTS_DATA_FLASH = $flash
+        LUNASHELL_TTS_ENGINE_PICO = $Engine -eq 'pico'
         LUNASHELL_TTS_LANGUAGE_ENGLISH = $enabled
         LUNASHELL_TTS_LANGUAGE_ITALIAN = $sd
         LUNASHELL_TTS_LANGUAGE_MANDARIN = $sd
         LUNASHELL_TTS_LANGUAGE_CANTONESE = $sd
+    }
+    if ($Engine -eq 'pico') {
+        $expected.PICOTTS_LANGUAGE_EN_GB = $true
+        $expected.PICOTTS_RESOURCE_MODE_EMBED = $true
     }
     if ($enabled) {
         $expected.LUNASHELL_BUILD_ENABLE_AUDIO = $true

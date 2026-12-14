@@ -19,8 +19,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// No parameters: initialize the synchronous engine under its allocator guard.
-// Exception: Returns original eSpeak/errno status, without exiting or asserting.
+// No parameters: initialize the selected synchronous engine.
+// Exception: Returns the original engine or allocation error.
 int luna_tts_engine_initialize(void);
 // voice_path: Exact manifest-owned language definition path.
 // text: Validated null-terminated UTF-8 owned until synthesis returns.
@@ -29,12 +29,15 @@ int luna_tts_engine_initialize(void);
 // pitch: Explicit 0..100 pitch.
 // range: Explicit 0..100 pitch range.
 // callback: Synchronous borrowed PCM16 sink; nonzero stops synthesis.
-// Exception: Returns original eSpeak/errno status, including genuine stop/ENOMEM.
+// Exception: Returns the original engine or callback failure.
 int luna_tts_engine_synthesize(const char *voice_path, const char *text, size_t bytes,
                               int rate, int pitch, int range,
                               int (*callback)(short *, int, void *));
 // No parameters: sample rate from successfully loaded phonetic data.
 int luna_tts_engine_sample_rate(void);
+// No parameters: release the Pico engine and resource arena after one utterance.
+// Exception: Returns the original teardown error.
+int luna_tts_pico_retire(void);
 #ifdef __cplusplus
 }
 #endif

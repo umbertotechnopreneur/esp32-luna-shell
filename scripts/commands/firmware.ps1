@@ -38,6 +38,8 @@ param(
 
     [ValidateSet("none", "distance", "wake-word", "tts-sd", "tts-flash")]
     [string]$Feature = "none",
+    [ValidateSet('espeak', 'pico')]
+    [string]$TtsEngine = 'espeak',
     [switch]$ActivityClassifier,
     [switch]$ActivityCapture,
     [switch]$AudioAudition,
@@ -408,6 +410,16 @@ if ($Board -ceq 'waveshare-esp32s3-touch-amoled-1.75c') {
     $SelectedProfileVariant.generated_sdkconfig += '-1.75c'
     $SelectedProfileVariant.default_build_dir += '-1.75c'
 }
+if ($TtsEngine -eq 'pico') {
+    if ($Profile -ne 'cody-standalone' -or $Feature -ne 'wake-word' -or
+        $Board -ne 'waveshare-esp32s3-touch-amoled-1.75c') {
+        throw '-TtsEngine pico requires Cody Standalone, wake-word and the 1.75C board.'
+    }
+    $ProfileBuildKey += '-pico'
+    $SelectedProfileVariant.generated_sdkconfig += '-pico'
+    $SelectedProfileVariant.default_build_dir += '-pico'
+    $SelectedProfileVariant.dependency_lock = 'config/dependency-locks/v1/waveshare-esp32s3-touch-amoled-1.75/cody-standalone-wake-word-pico.lock'
+}
 if ($RelayHost) {
     if ($Profile -ne 'cody-companion') {
         throw '-RelayHost requires the Cody Companion profile selected by the board configuration.'
@@ -493,6 +505,13 @@ $featureOverlay = @(
 if ($AudioAudition) {
     $featureOverlay += 'CONFIG_LUNASHELL_CODY_AUDIO_AUDITION=y'
 }
+if ($TtsEngine -eq 'pico') {
+    $featureOverlay += @(
+        'CONFIG_LUNASHELL_TTS_ENGINE_PICO=y'
+        'CONFIG_PICOTTS_LANGUAGE_EN_GB=y'
+        'CONFIG_PICOTTS_RESOURCE_MODE_EMBED=y'
+    )
+}
 if ($RelayHost) {
     $featureOverlay += @(
         'CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y'
@@ -541,6 +560,7 @@ if ($ProfileComponentRoots.Count -eq 0 -or
 $env:LUNASHELL_PROFILE_COMPONENT_ROOTS = $ProfileComponentRoots -join ';'
 $env:LUNASHELL_PROFILE_BUILD_KEY = $ProfileBuildKey
 $env:LUNASHELL_PROFILE_TTS_BACKEND = if ($Feature -eq "tts-sd") { "sd" } elseif ($Feature -eq "tts-flash" -or ($Feature -eq 'wake-word' -and $ProfileComponentRoots -contains 'LUNASHELL_tts')) { "flash" } else { "none" }
+$env:LUNASHELL_PROFILE_TTS_ENGINE = $TtsEngine.ToLowerInvariant()
 
 $ProfileComponentDirectories = @(
     $SelectedProfileVariant.component_dirs |
@@ -599,7 +619,7 @@ function Assert-BoardSdkconfig {
         throw 'Generated activity configuration disagrees with the explicit classifier/capture selection.'
     }
     Assert-FirmwareTtsConfiguration -SdkconfigText (Get-Content -Raw -LiteralPath $ProfileSdkconfigPath) `
-        -Feature $Feature -ComponentRoots $ProfileComponentRoots
+        -Feature $Feature -ComponentRoots $ProfileComponentRoots -Engine $TtsEngine
     if ($null -eq $BoardModules) { return }
     if (-not (Test-Path -LiteralPath $ProfileSdkconfigPath -PathType Leaf)) {
         throw "Board sdkconfig not found: $ProfileSdkconfigPath"
@@ -655,6 +675,7 @@ $BuildDir = $ResolvedBuildDir
 Write-Host "Firmware profile: $ProfileBuildKey"
 Write-Host "Physical board: $Board"
 Write-Host "Firmware build mode: $BuildMode"
+if ($env:LUNASHELL_PROFILE_TTS_BACKEND -ne 'none') { Write-Host "Speech synthesis engine: $TtsEngine" }
 if ($BuildMode -eq 'Release') {
     if ($Feature -eq 'wake-word') {
         Write-Host 'Release: warnings/errors only, continuous rendering profiling disabled; standby voice listening keeps CPU/audio active and disables silicon sleep.'
@@ -711,7 +732,16 @@ function Get-ExistingLockedComponents([string]$LockPath, [string]$ComponentRoot)
             $entry.Value.Hash -notmatch '^[0-9a-f]{64}$') {
             throw "Unsupported locked dependency identity: $($entry.Key)"
         }
-        $path = Join-Path $ComponentRoot ($entry.Key.Replace('/', '__'))
+        # Standalone shares the main managed directory with its Companion checkout.
+        # Keep the separately approved PicoTTS package in Standalone's own artifact root.
+        $path = if ($entry.Key -ceq 'jmattsson/picotts') {
+            if ($TtsEngine -ne 'pico') {
+                throw 'PicoTTS dependency requires the isolated PicoTTS build selection.'
+            }
+            Resolve-ArtifactPath '' 'artifacts/managed_components/jmattsson__picotts'
+        } else {
+            Join-Path $ComponentRoot ($entry.Key.Replace('/', '__'))
+        }
         $marker = Join-Path $path '.component_hash'
         if (-not (Test-Path -LiteralPath (Join-Path $path 'CMakeLists.txt') -PathType Leaf) -or
             -not (Test-Path -LiteralPath $marker -PathType Leaf)) {
@@ -1597,7 +1627,7 @@ function Get-SdkconfigDefaultsState {
         throw "Generated sdkconfig not found: $generatedSdkconfig"
     }
     Assert-FirmwareTtsConfiguration -SdkconfigText (Get-Content -Raw -LiteralPath $generatedSdkconfig) `
-        -Feature $Feature -ComponentRoots $ProfileComponentRoots
+        -Feature $Feature -ComponentRoots $ProfileComponentRoots -Engine $TtsEngine
     Assert-FirmwareBuildModeConfiguration `
         -SdkconfigText (Get-Content -Raw -LiteralPath $generatedSdkconfig) -BuildMode $BuildMode
     Assert-WakeWordConfiguration -SdkconfigText (Get-Content -Raw -LiteralPath $generatedSdkconfig) `

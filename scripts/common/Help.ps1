@@ -73,6 +73,7 @@ function Show-DeviceHelp {
         Write-DeviceHelpEntry -Syntax $syntax -Description $firmware[$name].Description -Width $width
     }
     Write-DeviceHelpEntry -Syntax 'Device.ps1 build -BuildMode Release -Jobs 8' -Description 'Compile Release explicitly; ordinary CLI calls default to Debug.' -Detail 'Use -BuildMode Release again for Release set-target, flash and size. Debug/Release keep separate generated configurations and build directories; menu mode selection lasts for that session.' -Width $width
+    Write-DeviceHelpEntry -Syntax '-TtsEngine espeak|pico' -Description 'Select the local speech engine. The default is eSpeak.' -Detail 'PicoTTS selects offline English for Cody Standalone on the 1.75C wake-word profile. Keep the same engine for set-target, build, size and flash.' -Width $width
 
     Write-DeviceHelpSection -Title 'Cleanup' -Icon '🧹' -Width $width -Subsection
     foreach ($name in @('clean','fullclean')) {

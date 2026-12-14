@@ -4538,7 +4538,9 @@ esp_err_t prepare_options_content(SceneFrame &scene,
 #else
         {PreferenceId::SpeechRate, "Speed", Icon::None, 0},
         {PreferenceId::SpeechPitch, "Pitch", Icon::None, 0},
+#if !CONFIG_LUNASHELL_TTS_ENGINE_PICO
         {PreferenceId::SpeechRange, "Pitch range", Icon::None, 0},
+#endif
 #endif
     };
     static constexpr Row more_behavior_rows[] = {

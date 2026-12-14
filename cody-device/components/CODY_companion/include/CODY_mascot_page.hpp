@@ -4,6 +4,7 @@
 #include <span>
 
 #include "CODY2D_controls.hpp"
+#include "CODY_device_capabilities.hpp"
 #include "CODY_scene.hpp"
 
 namespace CODY {
@@ -11,16 +12,20 @@ namespace CODY {
 struct SpeechBubble {
     DamageRect bounds{};
     CODY2D::Rect body{};
-    std::array<CODY2D::TextLine, 3> lines{};
+    std::array<CODY2D::TextLine, 4> lines{};
     size_t line_count = 0;
     uint32_t revision = 0;
+    uint16_t accent = 0;
+    uint16_t fill = 0;
 };
 
 // bubble: Display-owned presentation, changed only outside a frame transfer.
-// body: Complete logical body slot, leaving room for the tail above it.
-// captions: Two or three printable lines borrowed until the presentation is retired or replaced.
+// body: Complete logical cloud slot.
+// captions: Two to four printable lines borrowed until the presentation is retired or replaced.
+// accent: Current native RGB565 theme accent used to tint the cloud surface.
 // Exception: Returns the original text preparation error or invalid geometry.
-esp_err_t prepare_speech_bubble(SpeechBubble &bubble, CODY2D::Rect body, std::span<const char *const> captions);
+esp_err_t prepare_speech_bubble(SpeechBubble &bubble, CODY2D::Rect body,
+    std::span<const char *const> captions, uint16_t accent);
 
 // bubble: Prepared speech artwork without a touch target.
 // strip: Borrowed logical display tile.
@@ -45,8 +50,9 @@ struct MascotPage {
     uint16_t voice_accent = 0;
 };
 
-inline constexpr CODY2D::Rect kMascotSpeechSlot{117, 367, 232, 61};
-inline constexpr DamageRect kMascotVoiceBounds{91, 357, 375, 408};
+inline constexpr LogicalRect kMascotHomeViewport{105, 139, 256, 256};
+inline constexpr CODY2D::Rect kMascotSpeechSlot{103, 32, 260, 131};
+inline constexpr DamageRect kMascotVoiceBounds{98, 359, 368, 407};
 
 // page: Display-owned page elements retained through frame retirement.
 // accent: Current interface color of the recording controls.

@@ -246,6 +246,159 @@ def password_field_matcher():
     return matches
 
 
+# pixels: Retired RGB565 frame. The sample areas cover the two caption slots above the safe bottom chord.
+# Exception: None for a complete frame.
+def mascot_voice_labels(pixels):
+    return tuple(sum(((pixels[y * 466 + x] >> 5) & 63) >= 30
+                     for y in range(374, 396) for x in range(left, right)) >= 35
+                 for left, right in ((131, 192), (267, 340)))
+
+
+# device: Native Standalone worker with completed setup and no saved pairing.
+# capture: Writes a complete retired frame to the native navigation artifacts.
+# tap: Sends a stationary logical touch through the display owner.
+# Raises if speech, status layering, pairing admission, geometry or either voice action is wrong.
+def exercise_mascot(device, capture, tap):
+    from cody_native_display import completed_rgb565_frame
+    from cody_native_snapshot import checked
+    from verify_cody_standalone_live import CONNECTING, IDLE
+
+    # condition: Assertion predicate for the retired RGB565 pixels.
+    # description: Expected native state in case of a timeout.
+    # timeout: Maximum wait in seconds.
+    # Raises if no complete frame reaches the requested state.
+    def wait_frame(condition, description, timeout=7):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            device.refresh_simulated_sensors()
+            frame = completed_rgb565_frame(device.api)
+            if frame[1] and condition(frame[0]):
+                return frame
+            time.sleep(0.055)
+        raise AssertionError(f"Mascot did not show {description}")
+
+    # pixels: Retired RGB565 frame. The three points avoid the four glyph rows.
+    # Exception: None for a complete frame.
+    def cloud_visible(pixels):
+        return all(((pixels[y * 466 + x] >> 5) & 63) >= 42
+                   for x, y in ((124, 110), (341, 110), (233, 146)))
+
+    # option: Center of the desired visible row in the Mode picker.
+    # Raises if the native BOOT event or touch cannot be submitted.
+    def select_mode(option):
+        device.boot()
+        time.sleep(.9)
+        tap((316, 245))
+        time.sleep(.65)
+        tap(option)
+        time.sleep(.65)
+
+    voice_state = device.api.cody_host_standalone_live_state
+    voice_state.argtypes, voice_state.restype = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t], ctypes.c_int
+    voice = (ctypes.c_uint32 * 12)()
+
+    # phases: Accepted RecordedVoicePhase values.
+    # Raises if no accepted phase retires or the simulated voice state cannot be read.
+    def wait_voice(phases):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            checked("Read Mascot voice state", voice_state(voice, len(voice)))
+            if voice[0] in phases:
+                time.sleep(.18)
+                return
+            time.sleep(.055)
+        raise AssertionError(f"Expected voice phase in {phases}, received {list(voice)}")
+
+    live, record, gap = (220, 382), (360, 382), (233, 382)
+    cloud = capture("mascot-invitation", wait_frame(cloud_visible, "the offline invitation"))
+    for top in (60, 81, 102, 123):
+        if sum(((cloud[y * 466 + x] >> 5) & 63) < 26
+               for y in range(top, top + 18) for x in range(156, 310)) < 40:
+            raise AssertionError("The cloud did not paint all four caption rows")
+    if ((cloud[168 * 466 + 233] >> 5) & 63) >= 42:
+        raise AssertionError("The cloud drew a pointed tail below its body")
+    if any(mascot_voice_labels(cloud)):
+        raise AssertionError("The unpaired Mascot drew voice controls beneath its invitation")
+
+    after_cloud = capture("mascot-invitation-cleared", wait_frame(
+        lambda pixels: not cloud_visible(pixels), "the invitation to clear"))
+    if sum(((after_cloud[y * 466 + x] >> 5) & 63) >= 30
+           for y in range(145, 172) for x in range(169, 297)) >= 30:
+        raise AssertionError("The Mascot still occupies its old vertical position")
+    if sum(((after_cloud[y * 466 + x] >> 5) & 63) >= 30
+           for y in range(190, 285) for x in range(168, 298)) < 900:
+        raise AssertionError("The Mascot is missing from its lowered center")
+
+    # pixels: Retired RGB565 frame after a tap has revealed normal status again.
+    # Exception: None for a complete frame.
+    def battery_visible(pixels):
+        return sum(((pixels[y * 466 + x] >> 11) & 31) >= 20
+                   for y in range(38, 60) for x in range(170, 203)) > 25
+
+    tap((232, 55))
+    status = capture("mascot-status-restored", wait_frame(
+        lambda pixels: not cloud_visible(pixels) and battery_visible(pixels), "the restored status layer"))
+    battery_ink = (y * 466 + x for y in range(38, 60) for x in range(170, 203)
+                   if ((status[y * 466 + x] >> 11) & 31) >= 20)
+    if sum(cloud[index] == status[index] for index in battery_ink) > 12:
+        raise AssertionError("Mascot status pixels were painted through the cloud")
+
+    available_mic = device.api.cody_host_audio_test_mic
+    available_mic.argtypes, available_mic.restype = [ctypes.c_bool], None
+    available_mic(True)
+    for point in (live, record):
+        tap(point)
+        time.sleep(.2)
+        checked("Read unpaired voice state", voice_state(voice, len(voice)))
+        if voice[0] != IDLE or voice[3] or voice[4]:
+            raise AssertionError(f"An unpaired voice target accepted {point}")
+
+    select_mode((233, 244))  # Meter requires a saved pairing even from the Mode picker.
+    gate = capture("mascot-meter-pairing-required")
+    for top, bottom in ((149, 199), (209, 237), (237, 265)):
+        if sum(((gate[y * 466 + x] >> 5) & 63) >= 28
+               for y in range(top, bottom) for x in range(112, 354)) < 35:
+            raise AssertionError("Unpaired Meter did not show its pairing explanation")
+    tap((233, 355))  # Later preserves the Mascot mode.
+    time.sleep(.7)
+
+    existing_login = device.api.cody_host_simulate_existing_login
+    existing_login.argtypes, existing_login.restype = [], None
+    existing_login()
+    select_mode((233, 244))
+    linked_meter = capture("mascot-meter-paired-offline")
+    if linked_meter[149 * 466:265 * 466] == gate[149 * 466:265 * 466]:
+        raise AssertionError("A saved pairing did not open Meter while Wi-Fi was offline")
+    select_mode((233, 162))  # Return to Mascot before bringing the station online.
+    online = device.api.cody_host_standalone_live_enable
+    online.argtypes, online.restype = [], ctypes.c_int
+    checked("Enable paired synthetic voice transport", online())
+    connected = capture("mascot-connected-actions", wait_frame(
+        lambda pixels: all(mascot_voice_labels(pixels)) and not cloud_visible(pixels), "both connected actions"))
+
+    # Sample inside both rounded corners. The two flat surfaces share the same y edges.
+    for left, right in ((98, 226), (240, 368)):
+        for row in (362, 404):
+            inset = connected[row * 466 + left + 14:row * 466 + right - 14]
+            if len(set(inset)) != 1 or inset[0] == connected[row * 466 + gap[0]]:
+                raise AssertionError("A connected action does not fill its flat, equal-width slot")
+        fill = connected[362 * 466 + (left + right) // 2]
+        if sum(connected[y * 466 + x] != fill for y in range(374, 396)
+               for x in range(left + 24, right - 24)) < 35:
+            raise AssertionError("A connected action label has no contrast against its fill")
+
+    tap(gap)
+    wait_voice((IDLE,))
+    tap(live)  # This right edge of Live fell inside Record before the new equal slots.
+    wait_voice((CONNECTING,))
+    tap((171, 390))  # Retire the Live owner before exercising Record's outer edge.
+    wait_voice((IDLE,))
+    wait_frame(lambda pixels: all(mascot_voice_labels(pixels)), "the connected actions after End")
+    tap(record)
+    introducing, recording = 1, 2
+    wait_voice((introducing, recording))
+
+
 # directory: New isolated worker directory for simulated NVS, the firmware log and native frames.
 # mode: Select a first-run, menu, WPA2, Notifications, battery or connection journey.
 # Raises on a missing touch transition, stale route, missing Back control or non-retired frame.
@@ -254,9 +407,13 @@ def exercise(directory, mode):
 
     first_standalone_boot = mode in ("--standalone-boot", "--standalone-fresh", "--standalone-tour")
     reset_boot = mode == "--standalone-reset"
-    standalone = first_standalone_boot or reset_boot or mode == "--standalone-restart"
+    focused_mascot = mode == "--standalone-mascot"
+    standalone = first_standalone_boot or reset_boot or focused_mascot or mode == "--standalone-restart"
     if standalone:
         os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
+    if focused_mascot:
+        from verify_cody_standalone_live import seed_home_settings
+        seed_home_settings(directory / "session.nvs", None)
     log = directory / ("reset.log" if reset_boot else "restart.log" if mode == "--standalone-restart" else "native.log")
     notice_audio = mode in NOTICE_AUDIO_CASES
     event_audio = mode in EVENT_AUDIO_CASES
@@ -271,12 +428,13 @@ def exercise(directory, mode):
                           simulated_pairing=None if standalone and mode != "--standalone-fresh" else "ready",
                           simulated_codex=None if standalone else "pairing",
                           audio_mode=audio_mode)
-    if mode == "--standalone-boot":
-        seed = device.api.cody_host_seed_previous_companion
+    if mode == "--standalone-boot" or focused_mascot:
+        seed = (device.api.cody_host_standalone_live_seed if focused_mascot else
+                device.api.cody_host_seed_previous_companion)
         seed.argtypes, seed.restype = [], ctypes.c_int
         error = seed()
         if error:
-            raise RuntimeError(f"Could not seed the previous Companion installation: {error:#x}")
+            raise RuntimeError(f"Could not seed Standalone setup: {error:#x}")
     elif not standalone and mode != "--welcome":
         seed = device.api.cody_host_seed_codex_choice
         seed.argtypes, seed.restype = [], ctypes.c_int
@@ -422,6 +580,12 @@ def exercise(directory, mode):
             subprocess.run(["magick", "-size", f"{width}x{height}", "-depth", "8", "RGB:-",
                             str(directory / f"{name}.png")], input=rgb, check=True, timeout=15)
             return pixels
+
+        if focused_mascot:
+            wait_route("companion-idle")
+            exercise_mascot(device, capture_standalone, tap)
+            print(f"Standalone Mascot cloud, pairing gate and both voice actions passed: {directory}", flush=True)
+            return
 
         motion_sample = device.api.cody_host_simulated_motion_sample
         motion_sample.argtypes = [ctypes.c_int64, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]
@@ -1207,47 +1371,8 @@ def exercise(directory, mode):
             if networks[321 * 466 + 233] != networks[321 * 466 + 260]:
                 raise AssertionError("One page of Wi-Fi networks displayed a page indicator")
             shake_home()
-            if mode == "--standalone-fresh":
-                # pixels: Retired RGB565 frame. The pale fill has clear margins around the caption.
-                # Exception: None for a complete frame.
-                def speech_bubble_visible(pixels):
-                    return all(((pixels[y * 466 + x] >> 5) & 63) >= 42
-                               for x, y in ((138, 394), (327, 394), (233, 420)))
-
-                # visible: Whether the bubble should be drawn or have disappeared.
-                # timeout: Maximum wait in seconds for a complete native frame.
-                # Raises if the requested visibility does not retire.
-                def wait_for_speech_bubble(visible, timeout):
-                    deadline = time.monotonic() + timeout
-                    while time.monotonic() < deadline:
-                        frame = completed_rgb565_frame(device.api)
-                        if speech_bubble_visible(frame[0]) == visible:
-                            return frame
-                        time.sleep(0.08)
-                    raise AssertionError(f"Offline Mascot speech bubble visibility did not become {visible}")
-
-                invitation = capture_standalone("standalone-codex-speech-bubble", wait_for_speech_bubble(True, 5))
-                for top, bottom in ((376, 395), (397, 416)):
-                    if sum(((invitation[y * 466 + x] >> 5) & 63) < 26
-                           for y in range(top, bottom) for x in range(158, 308)) < 35:
-                        raise AssertionError("The Codex speech bubble did not render both text lines")
-                wait_for_speech_bubble(False, 7)
-                voice_state = device.api.cody_host_standalone_live_state
-                voice_state.argtypes, voice_state.restype = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t], ctypes.c_int
-                voice = (ctypes.c_uint32 * 12)()
-                test_mic(True)
-                for point in ((143, 382), (277, 385)):
-                    tap(point)
-                    time.sleep(0.4)
-                    checked("Read offline Home voice state", voice_state(voice, len(voice)))
-                    if voice[0] or voice[3] or voice[4]:
-                        raise AssertionError(f"A hidden recording control responded at {point}")
-                test_mic(False)
             shaken_home = capture_standalone("standalone-shake-home")
-            if any(sum(max(shaken_home[y * 466 + x] >> 11, shaken_home[y * 466 + x] & 31,
-                           (shaken_home[y * 466 + x] >> 6) & 31) >= 20
-                       for y in range(367, 400) for x in range(left, right)) >= 35
-                   for left, right in ((119, 173), (246, 340))):
+            if any(mascot_voice_labels(shaken_home)):
                 raise AssertionError("Offline Mascot Home exposed a recording control")
             device.boot()
             time.sleep(0.9)
@@ -1278,7 +1403,7 @@ def exercise(directory, mode):
             if meter_status(completed_rgb565_frame(device.api)[0]) != meter_status(offer):
                 raise AssertionError("Unpaired Meter admitted counter paging")
             later = audio_tap((233, 355))
-            if later[357 * 466:408 * 466] != shaken_home[357 * 466:408 * 466]:
+            if meter_status(later) == meter_status(offer) or any(mascot_voice_labels(later)):
                 raise AssertionError("Deferring pairing changed the selected Home mode")
             existing_login = device.api.cody_host_simulate_existing_login
             existing_login.argtypes, existing_login.restype = [], None
@@ -2989,13 +3114,13 @@ def main():
         exercise(directory, sys.argv[3] if len(sys.argv) == 4 else "")
         return
     arguments = sys.argv[1:]
-    if arguments not in ([], ["--standalone-boot"], ["--standalone-fresh"], ["--standalone-tour"],
+    if arguments not in ([], ["--standalone-boot"], ["--standalone-fresh"], ["--standalone-tour"], ["--standalone-mascot"],
                          ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
                          ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
-        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --standalone-fresh, --standalone-tour, --boot-menu, --wifi-password, "
+        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --standalone-fresh, --standalone-tour, --standalone-mascot, --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
                          "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
                          "--codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "

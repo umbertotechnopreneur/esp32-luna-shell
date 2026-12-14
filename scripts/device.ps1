@@ -39,6 +39,7 @@ param(
     [ValidateSet('Debug','Release')]
     [string]$BuildMode = 'Debug',
     [ValidateSet('none','distance','wake-word','tts-sd','tts-flash')][string]$Feature = 'none',
+    [ValidateSet('espeak','pico')][string]$TtsEngine = 'espeak',
     [switch]$ActivityClassifier,
     [switch]$ActivityCapture,
     [switch]$AudioAudition,

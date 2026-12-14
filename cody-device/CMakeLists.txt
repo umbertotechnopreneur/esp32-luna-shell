@@ -92,6 +92,11 @@ idf_build_set_property(
 )
 project(esp32_luna_shell)
 
+if(CONFIG_LUNASHELL_TTS_ENGINE_PICO)
+    include(components/LUNASHELL_tts/pico_idf_compat.cmake)
+    cody_configure_pico_compat()
+endif()
+
 if("$ENV{IDF_COMPONENT_MANAGER}" STREQUAL "0")
     # The component manager normally links manifest-only dependencies. Restore
     # those documented edges using public IDF/CMake targets when using the

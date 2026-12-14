@@ -19,10 +19,14 @@
 #include "LUNASHELL_device_snapshot.hpp"
 #include "LUNASHELL_platform.h"
 #include "LUNASHELL_tts_storage.h"
+#if CONFIG_LUNASHELL_TTS_DATA_SD
 #include "asset_registry.h"
+#endif
 #include "native_engine.h"
 #include "bsp/runtime_cores.h"
+#if !CONFIG_LUNASHELL_TTS_ENGINE_PICO
 #include "mem_alloc.h"
+#endif
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -106,6 +110,9 @@ void clear_speech_storage(void *bytes, size_t size)
 // language: Stable requested identity; the flash package admits only English.
 const char *voice_path(SpeechLanguage language)
 {
+#if CONFIG_LUNASHELL_TTS_ENGINE_PICO
+    return language == SpeechLanguage::English ? "en-GB" : nullptr;
+#else
     switch (language) {
     case SpeechLanguage::English: return "/luna-tts/espeak-ng-data/lang/gmw/en";
 #if CONFIG_LUNASHELL_TTS_DATA_SD
@@ -119,6 +126,7 @@ const char *voice_path(SpeechLanguage language)
 #endif
     }
     return nullptr;
+#endif
 }
 
 // text: Borrowed caller input with an explicit size, never unbounded strlen.
@@ -315,6 +323,20 @@ int consume_pcm(short *samples, int count, void *events)
 // Exception: Canonical publication failure remains latched for subsequent admissions.
 void finish_request(SpeechState state, esp_err_t error)
 {
+#if CONFIG_LUNASHELL_TTS_ENGINE_PICO
+    if (s_engine_ready) {
+        const int retirement = luna_tts_pico_retire();
+        s_engine_ready = false;
+        if (retirement != 0) {
+            s_terminal_engine_error = retirement;
+            if (s_status.engine_error == 0) s_status.engine_error = retirement;
+            if (error == ESP_OK) {
+                state = SpeechState::Failed;
+                error = static_cast<esp_err_t>(retirement);
+            }
+        }
+    }
+#endif
     std::lock_guard<std::mutex> lock(s_request_mutex);
     if (s_cancel_id.load() == s_status.request_id && error == ESP_OK) {
         state = SpeechState::Cancelled;
@@ -371,8 +393,8 @@ esp_err_t wait_for_boot_storage()
 }
 #endif
 
-// No parameters: sole worker serializes the non-reentrant engine and its C allocator guard.
-// Exception: Failed engine initialization is retained until restart; absent SD may be retried explicitly.
+// No parameters: sole worker serializes the non-reentrant engine and mixer stream.
+// Exception: Pico arena exhaustion and absent SD can be retried explicitly.
 void execute_request()
 {
     s_callback_error = ESP_OK;
@@ -413,7 +435,12 @@ void execute_request()
         const int result = s_terminal_engine_error != 0 ? s_terminal_engine_error : luna_tts_engine_initialize();
         s_status.engine_error = result;
         if (result != 0) {
+#if CONFIG_LUNASHELL_TTS_ENGINE_PICO
+            // Pico releases its partial arena on failure. A later request may have enough PSRAM.
+            if (result != ENOMEM) s_terminal_engine_error = result;
+#else
             s_terminal_engine_error = result;
+#endif
             error = result == ENOMEM ? ESP_ERR_NO_MEM : static_cast<esp_err_t>(result);
         } else {
             s_engine_ready = true;
@@ -446,7 +473,9 @@ void execute_request()
         s_status.engine_error = result;
         error = s_callback_error != ESP_OK ? s_callback_error :
             result == 0 ? ESP_OK : result == ENOMEM ? ESP_ERR_NO_MEM : static_cast<esp_err_t>(result);
+#if !CONFIG_LUNASHELL_TTS_ENGINE_PICO
         if (luna_espeak_poisoned()) s_terminal_engine_error = result;
+#endif
     }
     if (s_cancel_id.load() == s_status.request_id && error == ESP_OK) {
         s_cancelled = true;
