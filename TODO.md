@@ -27,6 +27,9 @@ This file tracks open implementation and acceptance. See [planned-todo.md](plann
 
 ## Standalone 1B on the 1.75C
 
+- Check the five portrait states, short and long speech pauses, and the Record portrait above the waveform. Verify automatic face-down silence and restoration during real speech and cues without interrupting capture or changing preferences.
+- Check lift from a nap and standby, reversed tilt, a knock, landing, desk power-key-only mode, and standby current at the 10 Hz motion cadence. Confirm single-step paging in all rotations and shake-to-Home outside protected routes.
+
 - Try the offline Home on battery. Stroke the head/cheek, tilt in each orientation, shake once and hold still. Check that a stroke calms a startled Muse and that each gesture earns only one reaction.
 - Compare an abrupt nearby sound with steady room noise, a local effect and the spoken greeting. Adjust sensitivity and echo timing using the actual microphones and speaker.
 - With and without a valid local clock, observe daytime rest, night rest, panel standby and a deliberate wake. Compare low charge, confirmed charging, recovered charge and an unavailable battery reading.

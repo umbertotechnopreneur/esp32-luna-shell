@@ -266,6 +266,8 @@ def main(argv=None):
                        "cody-device/components/CODY_companion/src/diagnostics/CODY_debug_hud.cpp",
                        "scripts/tests/cody_native/status_overlay_contract.cpp",
                        "scripts/tests/cody_native/character_direction_contract.cpp",
+                       "scripts/tests/cody_native/standalone_gestures.cpp",
+                       "cody-device/components/CODY_companion/src/model/CODY_choreography.cpp",
                        "cody-device/components/CODY_companion/src/model/CODY_character_direction.cpp",
                        "cody-device/components/CODY_companion/src/model/CODY_happiness.cpp",
                        "cody-device/components/CODY_companion/src/diagnostics/CODY_status_overlay.cpp",

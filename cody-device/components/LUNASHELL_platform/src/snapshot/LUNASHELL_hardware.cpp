@@ -139,7 +139,7 @@ std::atomic_bool s_diagnostic_microphone_active{false};
 std::atomic_bool s_diagnostic_microphone_spectrum_active{false};
 std::atomic_bool s_ui_motion_monitor_active{false};
 std::atomic_bool s_ui_motion_monitor_standby{false};
-std::atomic_bool s_standby_shake_sampling{false};
+std::atomic_bool s_standby_gesture_sampling{false};
 // Device Standby preserves the user's requested diagnostics and rotation
 // preference, but must not leave their high-rate UI sampling active.
 std::atomic_bool s_ui_sampling_power_suspended{false};
@@ -1321,7 +1321,7 @@ void diagnostic_monitor_task(void *arg)
             (last_diagnostic_sample == 0 ||
              now - last_diagnostic_sample >= diagnostic_period);
         const uint32_t ui_motion_period_ms = ui_motion_standby &&
-            !s_standby_shake_sampling.load(std::memory_order_acquire)
+            !s_standby_gesture_sampling.load(std::memory_order_acquire)
             ? kUiMotionStandbySamplePeriodMs
             : kUiMotionSamplePeriodMs;
         const TickType_t ui_motion_period =
@@ -4294,7 +4294,7 @@ extern "C" esp_err_t LUNASHELL_hardware_set_ui_motion_monitor_standby(bool stand
         "Adaptive UI motion cadence: %s (%lu ms)",
         standby ? "standby" : "active",
         static_cast<unsigned long>(
-            standby && !s_standby_shake_sampling.load(std::memory_order_acquire)
+            standby && !s_standby_gesture_sampling.load(std::memory_order_acquire)
                 ? kUiMotionStandbySamplePeriodMs
                 : kUiMotionSamplePeriodMs
         )
@@ -4302,9 +4302,11 @@ extern "C" esp_err_t LUNASHELL_hardware_set_ui_motion_monitor_standby(bool stand
     return ESP_OK;
 }
 
-extern "C" void LUNASHELL_hardware_set_standby_shake_sampling(bool enabled)
+// enabled: Keep the existing IMU observer at 10 Hz for shake or lift in standby.
+// Exception: None. Only the acquisition worker changes the sampling interval.
+extern "C" void LUNASHELL_hardware_set_standby_gesture_sampling(bool enabled)
 {
-    s_standby_shake_sampling.store(enabled, std::memory_order_release);
+    s_standby_gesture_sampling.store(enabled, std::memory_order_release);
     notify_hardware_monitor();
 }
 

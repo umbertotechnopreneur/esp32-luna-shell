@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <iterator>
 #include <chrono>
 #include <climits>
 #include <cstdlib>
@@ -66,6 +67,9 @@
 namespace {
 
 const char *TAG = "LUNASHELL_audio";
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+std::atomic_bool s_face_down_quiet{false};
+#endif
 constexpr uint32_t AUDIO_LOCK_TIMEOUT_MS = 5000;
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
 constexpr uint32_t VOICE_SAMPLE_RATE_HZ = 16000;
@@ -1037,7 +1041,21 @@ extern "C" esp_err_t LUNASHELL_audio_read_user_input_gain(uint8_t *applied)
     return access_user_audio_control(true, false, 0, applied);
 }
 
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// quiet: Transient posture result from the power worker.
+// Exception: None. Never acquire the codec lock or alter stored user preferences here.
+extern "C" void LUNASHELL_audio_set_face_down_quiet(bool quiet)
+{
+    s_face_down_quiet.store(quiet, std::memory_order_release);
+}
+#endif
+
 namespace {
+#if CONFIG_LUNASHELL_BUILD_AUDIO_OUTPUT_DRIVER_ES8311
+// All writes, including the mixer tail, are serialized by the existing codec mutex.
+static const int16_t kSilentPcm[320]{};
+#endif
+
 // samples: Immutable PCM at the actual transport sample rate.
 // sample_count: Exact count, already validated by the public owner.
 // sample_rate_hz: Actual clock shared with the microphone when open.
@@ -1068,11 +1086,20 @@ esp_err_t write_speaker_pcm_locked(const int16_t *samples, size_t sample_count,
 #else
         const size_t chunk_limit = sample_rate_hz / 50U;
 #endif
-        const size_t chunk_samples = std::min(chunk_limit, sample_count - offset);
+        size_t chunk_samples = std::min(chunk_limit, sample_count - offset);
+        const int16_t *output = samples + offset;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        // Advance the original stream in real time. Codec, echo reference and
+        // reported speaker level must all see the exact same output samples.
+        if (s_face_down_quiet.load(std::memory_order_acquire)) {
+            chunk_samples = std::min(chunk_samples, std::size(kSilentPcm));
+            output = kSilentPcm;
+        }
+#endif
 #if CONFIG_LUNASHELL_BUILD_ENABLE_WAKE_WORD
         if (voice_afe_active) {
             const esp_err_t reference_error = LUNASHELL_voice_afe_push_speaker_pcm16(
-                samples + offset, chunk_samples, sample_rate_hz);
+                output, chunk_samples, sample_rate_hz);
             if (reference_error != ESP_OK) {
                 ESP_LOGE(TAG, "AEC speaker reference enqueue failed (%s)", esp_err_to_name(reference_error));
                 return reference_error;
@@ -1080,14 +1107,14 @@ esp_err_t write_speaker_pcm_locked(const int16_t *samples, size_t sample_count,
         }
 #endif
         const int write_result = esp_codec_dev_write(s_speaker,
-            const_cast<int16_t *>(samples + offset), chunk_samples * sizeof(int16_t));
+            const_cast<int16_t *>(output), chunk_samples * sizeof(int16_t));
         if (write_result != ESP_CODEC_DEV_OK) {
             ESP_LOGE(TAG, "Speaker PCM write failed: codec_result=%d", write_result);
             return static_cast<esp_err_t>(write_result);
         }
         uint32_t absolute_sum = 0;
         for (size_t index = 0; index < chunk_samples; ++index) {
-            const int32_t sample = samples[offset + index];
+            const int32_t sample = output[index];
             absolute_sum += static_cast<uint32_t>(sample < 0 ? -sample : sample);
         }
         const esp_err_t publication_error = LUNASHELL::DeviceSnapshotService::instance().reportPlayback(
@@ -2184,10 +2211,9 @@ esp_err_t retire_mixer_tail(uint32_t rate, int volume)
 {
     const i2s_chan_config_t dma = I2S_CHANNEL_DEFAULT_CONFIG(CONFIG_BSP_I2S_NUM, I2S_ROLE_MASTER);
     size_t remaining = static_cast<size_t>(dma.dma_desc_num + 1U) * dma.dma_frame_num * 2U;
-    const int16_t silence[240]{};
     while (remaining != 0) {
         const size_t frames = std::min<size_t>(remaining, 240);
-        const auto error = write_speaker_pcm_locked(silence, frames, rate, volume);
+        const auto error = write_speaker_pcm_locked(kSilentPcm, frames, rate, volume);
         if (error != ESP_OK) return error;
         remaining -= frames;
     }

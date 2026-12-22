@@ -32,6 +32,10 @@
 #include "LUNASHELL_settings.hpp"
 #include "LUNASHELL_sleep.hpp"
 #include "LUNASHELL_button_hold.hpp"
+#include "LUNASHELL_motion_gestures.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "LUNASHELL_posture.hpp"
+#endif
 #include "LUNASHELL_logger.h"
 
 #include <algorithm>
@@ -1541,12 +1545,26 @@ bool active_display_snapshot_diverged()
     return brightness_differs;
 }
 
-// Keep PWR and motion wake responsive while allowing longer standby sleeps.
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// No parameters. Only the power worker reads these policy gates.
+// Exception: None. Preserve the desk power-key-only and offline sleep policies.
+bool lift_enabled()
+{
+    return s_motion_monitor_started && !s_desk_power_key_only && !s_codex_offline_standby &&
+        !s_shutdown_in_progress;
+}
+#endif
+
+// No parameters. Keep PWR and motion wake responsive in software standby.
+// Exception: None.
 TickType_t power_poll_delay()
 {
     if (s_state != LUNASHELL::DeviceOperatingState::Standby) return kPollTicks;
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
-    if (s_shake_wake_enabled.load(std::memory_order_acquire)) return pdMS_TO_TICKS(100);
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    if (lift_enabled()) return kPolicyTicks;
+#endif
+    if (s_shake_wake_enabled.load(std::memory_order_acquire)) return kPolicyTicks;
 #endif
     return kStandbyPollTicks;
 }
@@ -2338,21 +2356,7 @@ esp_err_t set_standby(
 }
 
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
-// The power task owns this recognizer. It consumes only the raw-gesture
-// projection already published by the IMU acquisition owner.
-struct PowerShakeState {
-    float baseline[3]{};
-    float previous_peak[3]{};
-    int64_t sampled_at_us = 0;
-    int64_t calm_since_us = 0;
-    int64_t burst_started_us = 0;
-    int64_t blocked_until_us = 0;
-    uint8_t alternating_peaks = 0;
-    bool baseline_valid = false;
-    bool armed = false;
-    bool above_threshold = false;
-};
-PowerShakeState s_power_shake{};
+CODY::CompanionShakeState s_power_shake{};
 LUNASHELL::DeviceOperatingState s_shake_observed_power_state = LUNASHELL::DeviceOperatingState::Active;
 uint64_t s_shake_applied_revision = UINT64_MAX;
 
@@ -2381,85 +2385,53 @@ bool admit_shake_transition(uint64_t revision)
     return admitted;
 }
 
-void suspend_power_shake(int64_t now_us)
+// imu: Original power observation, including pre-filter gesture acceleration.
+// now_us: Power worker clock after the read.
+// shake_enabled: Receives the admitted shake preference for active motion policy.
+// Exception: Logs the exact transition failure. A claimed gesture cannot also drive another transition.
+bool handle_power_gestures(const LUNASHELL::ImuSnapshot &imu, int64_t now_us, bool &shake_enabled)
 {
-    s_power_shake = {};
-    s_power_shake.blocked_until_us = now_us + 2000000;
-}
-
-bool power_shake_detected(const LUNASHELL::ImuSnapshot &imu, int64_t now_us)
-{
-    const int64_t timestamp = imu.gesture_sampled_at_us;
-    const bool current = imu.health == LUNASHELL::DeviceHealth::Ready && imu.data_valid &&
-        !imu.data_stale && imu.last_error == ESP_OK && imu.gesture_acceleration_valid &&
-        timestamp == imu.last_success_at_us && timestamp > 0 && now_us >= timestamp &&
-        now_us - timestamp <= 250000;
-    if (!current) {
-        suspend_power_shake(now_us);
-        return false;
+    using State = LUNASHELL::DeviceOperatingState;
+    namespace Gestures = CODY::MotionGestureService;
+    const auto policy = read_shake_policy_request();
+    const bool standby = s_state == State::Standby;
+    const auto timestamp = s_motion_monitor_started ? imu.gesture_timestamp() : 0;
+    shake_enabled = policy.enabled;
+    bool lifted = false;
+    bool needs_cadence = shake_enabled;
+    bool power_owns_shake = standby || s_state == State::Active;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    // Awake shaking belongs exclusively to the display worker.
+    power_owns_shake = standby;
+    shake_enabled = policy.enabled && (!standby || !s_desk_power_key_only);
+    const bool lift = lift_enabled();
+    needs_cadence = shake_enabled || lift;
+    static Gestures::Posture posture{};
+    lifted = posture.observe(imu.gesture_acceleration_mps2, timestamp, now_us, standby && lift);
+#if CONFIG_LUNASHELL_BUILD_ENABLE_AUDIO
+    LUNASHELL_audio_set_face_down_quiet(posture.quiet());
+#endif
+#endif
+    static bool sampling = false;
+    if (sampling != needs_cadence) {
+        LUNASHELL_hardware_set_standby_gesture_sampling(needs_cadence);
+        sampling = needs_cadence;
     }
-    if (timestamp == s_power_shake.sampled_at_us) return false;
-    if (timestamp < s_power_shake.sampled_at_us ||
-        (s_power_shake.sampled_at_us > 0 && timestamp - s_power_shake.sampled_at_us > 250000)) {
-        suspend_power_shake(now_us);
+    if (policy.revision != s_shake_applied_revision || s_shake_observed_power_state != s_state ||
+        !shake_enabled || !power_owns_shake) {
+        CODY::suspend_companion_shake(s_power_shake, now_us);
+        s_shake_applied_revision = policy.revision;
+        s_shake_observed_power_state = s_state;
     }
-    for (float value : imu.gesture_acceleration_mps2) {
-        if (!std::isfinite(value)) {
-            suspend_power_shake(now_us);
-            return false;
-        }
-    }
-    auto &state = s_power_shake;
-    state.sampled_at_us = timestamp;
-    if (!state.baseline_valid) {
-        for (uint8_t i = 0; i < 3; ++i) state.baseline[i] = imu.gesture_acceleration_mps2[i];
-        state.baseline_valid = true;
-        state.calm_since_us = timestamp;
-        return false;
-    }
-    float dynamic[3]{};
-    float magnitude_squared = 0;
-    for (uint8_t i = 0; i < 3; ++i) {
-        dynamic[i] = imu.gesture_acceleration_mps2[i] - state.baseline[i];
-        magnitude_squared += dynamic[i] * dynamic[i];
-        state.baseline[i] += .08f * dynamic[i];
-    }
-    if (magnitude_squared < 4.f) {
-        if (state.calm_since_us == 0) state.calm_since_us = timestamp;
-        if (timestamp - state.calm_since_us >= 500000 && now_us >= state.blocked_until_us) {
-            state.armed = true;
-            state.alternating_peaks = 0;
-        }
-    } else {
-        state.calm_since_us = 0;
-    }
-    if (magnitude_squared < 16.f) state.above_threshold = false;
-    if (!state.armed || magnitude_squared < 49.f || now_us < state.blocked_until_us) return false;
-    bool opposing = false;
-    if (state.alternating_peaks != 0) {
-        float dot = 0, previous_squared = 0;
-        for (uint8_t i = 0; i < 3; ++i) {
-            dot += dynamic[i] * state.previous_peak[i];
-            previous_squared += state.previous_peak[i] * state.previous_peak[i];
-        }
-        opposing = dot < -.35f * std::sqrt(previous_squared * magnitude_squared);
-    }
-    if (state.above_threshold && !opposing) return false;
-    state.above_threshold = true;
-    if (state.alternating_peaks == 0 || timestamp - state.burst_started_us > 900000) {
-        state.burst_started_us = timestamp;
-        state.alternating_peaks = 1;
-    } else if (opposing) {
-        ++state.alternating_peaks;
-    } else {
-        return false;
-    }
-    for (uint8_t i = 0; i < 3; ++i) state.previous_peak[i] = dynamic[i];
-    if (state.alternating_peaks < 3) return false;
-    state.armed = false;
-    state.alternating_peaks = 0;
-    state.calm_since_us = 0;
-    state.blocked_until_us = now_us + 2000000;
+    const bool shaken = !lifted && shake_enabled && power_owns_shake &&
+        Gestures::shake(s_power_shake, imu.gesture_acceleration_mps2, timestamp, now_us, true,
+            Gestures::ShakeAction::Power) && admit_shake_transition(policy.revision);
+    if (!lifted && !shaken) return false;
+    const auto error = set_standby(!standby, LUNASHELL::DeviceStateReason::ImuMotion);
+    CODY::suspend_companion_shake(s_power_shake, esp_timer_get_time());
+    s_shake_observed_power_state = s_state;
+    if (error != ESP_OK) ESP_LOGE(kTag, "%s standby transition failed (%s)",
+        lifted ? "Lift" : "Shake", esp_err_to_name(error));
     return true;
 }
 #endif
@@ -3499,47 +3471,9 @@ void power_task(void *argument)
         const bool wake_on_leg_motion =
             s_leg_wake_enabled.load(std::memory_order_acquire);
 #if CONFIG_LUNASHELL_BUILD_PROFILE_CODY_COMPANION
-        const int64_t shake_now = esp_timer_get_time();
-        const auto shake_policy = read_shake_policy_request();
-        const bool shake_enabled = shake_policy.enabled
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-            && (s_state != LUNASHELL::DeviceOperatingState::Standby || !s_desk_power_key_only)
-#endif
-            ;
-        static bool applied_shake = false;
-        if (shake_policy.revision != s_shake_applied_revision || applied_shake != shake_enabled) {
-            // Apply cadence and reset all pre-change peaks on the power task.
-            LUNASHELL_hardware_set_standby_shake_sampling(shake_enabled);
-            suspend_power_shake(shake_now);
-            s_shake_applied_revision = shake_policy.revision;
-            applied_shake = shake_enabled;
-        }
-        if (s_shake_observed_power_state != s_state) {
-            suspend_power_shake(shake_now);
-            s_shake_observed_power_state = s_state;
-        }
-        bool shake_transition = false;
-        // While Cody Standalone is awake its display owns shake-to-Home.
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        const bool power_owns_shake = s_state == LUNASHELL::DeviceOperatingState::Standby;
-#else
-        const bool power_owns_shake = s_state == LUNASHELL::DeviceOperatingState::Active ||
-            s_state == LUNASHELL::DeviceOperatingState::Standby;
-#endif
-        if (shake_enabled && s_motion_monitor_started &&
-            power_owns_shake &&
-            power_shake_detected(snapshot.imu, shake_now) &&
-            admit_shake_transition(shake_policy.revision)) {
-            const bool enter = s_state == LUNASHELL::DeviceOperatingState::Active;
-            const auto shake_error = set_standby(enter, LUNASHELL::DeviceStateReason::ImuMotion);
-            suspend_power_shake(esp_timer_get_time());
-            s_shake_observed_power_state = s_state;
-            shake_transition = true;
-            if (shake_error != ESP_OK) ESP_LOGE(kTag, "Shake standby transition failed (%s)", esp_err_to_name(shake_error));
-        } else if (!shake_enabled) {
-            suspend_power_shake(shake_now);
-        }
-        const bool other_motion = !shake_transition && !s_codex_offline_standby &&
+        bool shake_enabled = false;
+        const bool gesture_transition = handle_power_gestures(snapshot.imu, esp_timer_get_time(), shake_enabled);
+        const bool other_motion = !gesture_transition && !s_codex_offline_standby &&
             ((leg_mode && wake_on_leg_motion && leg_motion.level > 0) ||
              (!leg_mode && shake_enabled && qualified_motion && s_state == LUNASHELL::DeviceOperatingState::Active));
 #else

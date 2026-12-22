@@ -462,6 +462,7 @@ void update_device_uptime(DeviceDashboardData &data, int64_t now_us)
 // ui: Owns gesture recognition and arrow timeout state.
 // now_us: Monotonic time shared by touch, gesture recognition and the frame owner.
 // shake_allowed: Whether the current display route admits motion navigation.
+// Exception: Preserves the snapshot error and suspends recognition on failure.
 DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiModel &ui, int64_t now_us,
     [[maybe_unused]] bool shake_allowed)
 {
@@ -471,27 +472,18 @@ DeviceNavigationUpdate update_device_navigation(DeviceModel &model, DeviceUiMode
     update.motion_error = snapshots.readMotionPowerObservation(model.motion);
 #endif
 #if CONFIG_LUNASHELL_BUILD_ENABLE_IMU
-    MotionSample sample{};
-    if (update.motion_error == ESP_OK) {
-        const auto &imu = model.motion.imu;
-        if (imu.health == LUNASHELL::DeviceHealth::Ready && imu.data_valid && !imu.data_stale &&
-            imu.last_error == ESP_OK && imu.gesture_acceleration_valid &&
-            imu.gesture_sampled_at_us == imu.last_success_at_us) {
-            sample.stamp = {SampleHealth::Current, InputOrigin::Hardware, imu.gesture_sampled_at_us, ESP_OK};
-            sample.acceleration_mps2[Axis::X] = imu.gesture_acceleration_mps2[0];
-            sample.acceleration_mps2[Axis::Y] = imu.gesture_acceleration_mps2[1];
-            sample.acceleration_mps2[Axis::Z] = imu.gesture_acceleration_mps2[2];
-        }
-    }
-    // Power owns the gesture when shake-to-standby is selected, preventing a
-    // single physical shake from also navigating Home.
+    const auto &imu = model.motion.imu;
     const int64_t observed_at_us = std::max(now_us, esp_timer_get_time());
-    update.shaken = observe_companion_shake(ui.shake, sample, observed_at_us,
+    const auto timestamp = update.motion_error == ESP_OK ? imu.gesture_timestamp() : 0;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        shake_allowed, true);
+    constexpr auto action = MotionGestureService::ShakeAction::QuickHome;
 #else
-        shake_allowed && !LUNASHELL_power_manager_shake_wake_enabled());
+    // Companion may reserve active shaking for its optional sleep command.
+    constexpr auto action = MotionGestureService::ShakeAction::Navigate;
+    shake_allowed = shake_allowed && !LUNASHELL_power_manager_shake_wake_enabled();
 #endif
+    update.shaken = MotionGestureService::shake(ui.shake, imu.gesture_acceleration_mps2,
+        timestamp, observed_at_us, shake_allowed, action);
     if (update.shaken) ui.navigation.interact(observed_at_us);
 #endif
     ui.navigation.update(now_us, kNavigationTimeoutUs);

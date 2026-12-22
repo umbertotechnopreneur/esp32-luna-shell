@@ -38,6 +38,10 @@ int check_status_overlay_contract();
 // No parameters: run the shared character direction admission/composition contracts.
 int check_character_direction_contract();
 
+// No parameters. SIMULATED IMU and audio projections exercise Standalone services.
+// Exception: Reports the violated contract and exits on failure.
+void check_standalone_gestures();
+
 namespace {
 // condition: Contract that must hold for the actual portable firmware implementation.
 // message: Concrete failure retained in the host check output.
@@ -664,6 +668,7 @@ void damage_contracts()
 int main()
 {
     companion_navigation_gesture_contracts();
+    check_standalone_gestures();
     require(CODY::rig_control_at({158, 47}) == CODY::RigControl::None &&
             CODY::rig_control_at({233, 47}) == CODY::RigControl::None &&
             CODY::rig_control_at({308, 47}) == CODY::RigControl::None,

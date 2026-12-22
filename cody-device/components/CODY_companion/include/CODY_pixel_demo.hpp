@@ -110,7 +110,7 @@ esp_err_t set_pixel_demo_viewport(PixelDemoView &view, LogicalRect viewport);
 
 enum class PixelDemoActivity : uint8_t { Showcase, Idle, Thinking, Typing, ConnectionLost };
 
-// Standalone Home supplies one expression selected by its local pet state.
+// A standalone Home expression or voice pose selected by the choreography service.
 struct PixelDemoActing {
     MuseShowcasePose pose{PixelAvatarPose::Idle, 0, false, MuseSymbol::None};
     MusePoseStyle body{};
@@ -128,7 +128,7 @@ bool pixel_demo_head_at(const PixelDemoView &view, CODY2D::Point point);
 // active_us: Existing awake clock, excluding standby.
 // content: Mascot-only scene callback and its centered draw bounds.
 // activity: Owner-admitted Home animation or the independent showcase for other callers.
-// acting: Optional locally directed pose for the standalone Home.
+// acting: Optional directed pose for Home or the voice portrait.
 // audio_level: Current normalized played audio level for the speaking pose.
 // audio_driven: Whether the speaking animation follows real playback and silence.
 // Exception: Rejects a negative or reversed clock.

@@ -114,6 +114,15 @@ struct ImuSnapshot : ComponentSnapshot {
     float gesture_acceleration_mps2[3] = {};
     bool gesture_acceleration_valid = false;
     int64_t gesture_sampled_at_us = 0;
+
+    // No parameters. The gesture consumer still applies its own age limit.
+    // Exception: None. Zero rejects missing or mismatched raw measurements.
+    int64_t gesture_timestamp() const
+    {
+        return health == DeviceHealth::Ready && data_valid && !data_stale && last_error == ESP_OK &&
+            gesture_acceleration_valid && gesture_sampled_at_us == last_success_at_us ?
+            gesture_sampled_at_us : 0;
+    }
 };
 static_assert(sizeof(ImuSnapshot) <= 152,
     "Review acquisition and nested observation stack budgets before growing IMU data");

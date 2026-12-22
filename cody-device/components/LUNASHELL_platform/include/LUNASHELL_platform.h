@@ -131,8 +131,9 @@ esp_err_t LUNASHELL_hardware_set_ui_motion_monitor(bool enabled);
  * Device Standby is active. The normal 10 Hz cadence is restored on wake.
  */
 esp_err_t LUNASHELL_hardware_set_ui_motion_monitor_standby(bool standby);
-// Keep the canonical IMU observer at 10 Hz during standby for enabled shake control.
-void LUNASHELL_hardware_set_standby_shake_sampling(bool enabled);
+// enabled: Keep the existing IMU observer at 10 Hz for shake or lift in standby.
+// Exception: None. Only the acquisition worker changes the sampling interval.
+void LUNASHELL_hardware_set_standby_gesture_sampling(bool enabled);
 /**
  * Quiesce optional diagnostic streams and auto-rotation during Device Standby
  * without changing their requested settings. Low-rate UI motion wake remains
@@ -747,6 +748,12 @@ esp_err_t LUNASHELL_audio_capture_voice_pcm16(
 
 /** Reconfigure the shared speaker/microphone route for the 16 kHz voice AFE. */
 esp_err_t LUNASHELL_audio_prepare_voice_route(void);
+#endif
+
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+// quiet: Apply temporary silence to speaker output only.
+// Exception: None. The mixer observes the flag at a PCM chunk boundary.
+void LUNASHELL_audio_set_face_down_quiet(bool quiet);
 #endif
 
 /** Atomically suspend or restore shared codec streams and the I2S transport. */

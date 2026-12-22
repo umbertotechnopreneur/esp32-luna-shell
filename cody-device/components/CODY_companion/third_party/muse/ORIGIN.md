@@ -25,6 +25,14 @@ the Cody adapter recolors the copied frame after rendering. Theme zero leaves
 the upstream palette unchanged. Mode glows and original state colors remain
 owned by Muse; character appearance stays separate from the device UI palette.
 
+The Standalone voice portrait adapts the smaller automatic mouth and pause
+smile from the [Meta renderer](https://github.com/meta/muse-gadget-sdk/blob/main/esp32/avatar/muse_pixel.c).
+Cody keeps the manual mouth range, suppresses caption motion during real
+playback silence and releases the playback envelope more slowly between syllables.
+The [Meta motion model](https://github.com/meta/muse-gadget-sdk/blob/main/esp32/components/muse/muse_motion_core.c)
+informs the pickup and face-down thresholds. The Cody implementation consumes
+the existing snapshot service using SI acceleration and microsecond timestamps.
+
 The bundled [Apache 2.0 license](LICENSE) applies to the imported source.
 
 > **File name** `ORIGIN.md`<br>

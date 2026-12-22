@@ -32,6 +32,7 @@
 #include "CODY_audio_view.hpp"
 #include "CODY_audio_mix.hpp"
 #include "CODY_pixel_demo.hpp"
+#include "CODY_voice_levels.hpp"
 #include "CODY_muse_presentation_audio.hpp"
 #include "CODY_pet_service.hpp"
 #include "CODY_standalone_pet.hpp"
@@ -39,7 +40,8 @@
 #include "CODY_standalone_profile.hpp"
 #include "CODY_home_clock.hpp"
 #include "CODY_mascot_page.hpp"
-#include "CODY_recorded_voice.hpp"
+#include "CODY_choreography.hpp"
+#include "LUNASHELL_posture.hpp"
 #include "CODY_text_entry.hpp"
 #endif
 #include "CODY_screensaver.hpp"
@@ -254,18 +256,6 @@ struct FrameView {
 #endif
 };
 
-struct TiltPaging {
-    int64_t sampled_at_us = 0;
-    int64_t started_at_us = 0;
-    float neutral_horizontal = 0.f;
-    float neutral_vertical = 0.f;
-    uint32_t route_revision = 0;
-    uint16_t rotation = 0;
-    Layer layer = Layer::Blank;
-    int8_t progress = 0;
-    bool level = false;
-};
-
 struct RetiredFrame {
     Layer layer = Layer::Blank;
     WidgetScreen screen = WidgetScreen::Device;
@@ -347,6 +337,7 @@ struct CharacterModel {
     CODY::DeviceEffectsModel effects{};
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     CODY::StandalonePet pet{};
+    CODY::ChoreographyService choreography{};
     RecordedVoiceUi recorded_voice{};
     CODY::MascotPage mascot_page{};
     MascotSpeech mascot_cached_speech = MascotSpeech::None;
@@ -459,7 +450,8 @@ struct UiState : CODY::DeviceUiModel {
     CODY::StatusOverlay retired_status{};
     uint8_t retired_status_opacity = 0;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    TiltPaging tilt{};
+    CODY::MotionGestureService::TiltPaging tilt{};
+    CODY::MotionGestureService::Posture nap_motion{};
     CODY::HomeModePicker home_modes{};
     CODY::HomeClockView home_clock{};
     CODY::CompanionTapState home_control_tap{};
@@ -1119,6 +1111,7 @@ bool voice_visible(int64_t now_us)
 // motion_error: Result of this tick's snapshot read. Failed reads never supply microphone gain.
 // listening: Whether this phase accepts live microphone gain.
 // capture_start_us: Earliest microphone observation belonging to this recording.
+// Exception: None. Missing samples only decay the displayed wave.
 void prepare_device_voice_ribbon(DeviceRuntime &ui, FrameView &frame, esp_err_t motion_error,
     bool listening, int64_t capture_start_us)
 {
@@ -1133,20 +1126,8 @@ void prepare_device_voice_ribbon(DeviceRuntime &ui, FrameView &frame, esp_err_t 
     }
 
     if (listening) {
-        const auto &audio = ui.model.motion.audio;
-        const auto &microphone = audio.microphone;
-        const bool current = motion_error == ESP_OK && microphone.health == LUNASHELL::DeviceHealth::Ready &&
-            microphone.last_error == ESP_OK && microphone.data_valid && !microphone.data_stale &&
-            microphone.last_success_at_us >= capture_start_us &&
-            now_us >= microphone.last_success_at_us && now_us - microphone.last_success_at_us <= 250000 &&
-            audio.channel_count > 0 && audio.channel_count <= 2;
-        uint32_t mean = 0;
-        if (current) {
-            for (uint8_t channel = 0; channel < audio.channel_count; ++channel) {
-                mean = std::max(mean, audio.channel_mean_level[channel]);
-            }
-        }
-        const int target = static_cast<int>(static_cast<uint64_t>(mean) * 255U / (uint64_t(mean) + 800U));
+        const auto mean = CODY::microphone_mean(ui.model.motion.audio, motion_error, now_us, capture_start_us);
+        const int target = static_cast<int>(mean * 255U / (mean + 800U));
         const int energy = ui.state.voice_ribbon_energy;
         const int64_t response_us = target > energy ? 60000 : 220000;
         // Smoothing changes artwork gain only. Unavailable input is never published as a sample.
@@ -1740,6 +1721,32 @@ void prepare_notification_list(DeviceRuntime &ui)
     }
 }
 
+// ui: Display-owned mascot and canonical motion projection.
+// motion_error: Exact projection result.
+// now_us: Monotonic observation time after acquisition.
+// Exception: None. Unavailable motion lets the renderer release any previous lean.
+void observe_mascot_motion(DeviceRuntime &ui, [[maybe_unused]] esp_err_t motion_error, int64_t now_us)
+{
+    CODY::PixelDemoMotion motion{};
+#if CONFIG_LUNASHELL_BUILD_ENABLE_IMU
+    const auto &imu = ui.model.motion.imu;
+    if (motion_error == ESP_OK && imu.health == LUNASHELL::DeviceHealth::Ready &&
+        imu.data_valid && !imu.data_stale && imu.last_error == ESP_OK) {
+        motion.acceleration_x = imu.acceleration_mps2[0];
+        motion.acceleration_y = imu.acceleration_mps2[1];
+        motion.angular_velocity_x = imu.angular_velocity_dps[0];
+        motion.angular_velocity_y = imu.angular_velocity_dps[1];
+        motion.angular_velocity_z = imu.angular_velocity_dps[2];
+        motion.angular_valid = std::isfinite(motion.angular_velocity_x) &&
+            std::isfinite(motion.angular_velocity_y) && std::isfinite(motion.angular_velocity_z);
+        motion.sampled_at_us = imu.last_success_at_us;
+        motion.rendering_rotation_degrees = ui.model.motion.rendering_rotation_degrees;
+        motion.valid = true;
+    }
+#endif
+    CODY::observe_pixel_demo_motion(ui.character.pixel_demo, motion, now_us);
+}
+
 // ui: Display owner of the existing Muse renderer; no additional avatar allocation.
 // frame: Retains the original message and a separate native character layer.
 // now_us: Monotonic animation scheduling timestamp.
@@ -2141,35 +2148,24 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     const auto detail_top = static_cast<uint16_t>(draft ? 292 : 329);
     const char *heading = "Voice";
     const char *detail = "";
-    auto pose = CODY::PixelAvatarPose::Idle;
-    auto symbol = CODY::MuseSymbol::None;
-    using Pose = CODY::PixelAvatarPose;
-    using Symbol = CODY::MuseSymbol;
-
     switch (phase) {
     case RecordedPhase::LiveConnecting:
         heading = "Live";
         detail = record.view.resuming_live ? "Keep speaking" : "Connecting";
-        pose = record.view.resuming_live ? Pose::Listening : Pose::Thinking;
-        symbol = record.view.resuming_live ? Symbol::None : Symbol::Thinking;
         break;
     case RecordedPhase::Live:
         heading = "Live";
         detail = record.view.announcing ? "Speaking" : "Listening";
-        pose = record.view.announcing ? Pose::Reply : Pose::Listening;
         break;
     case RecordedPhase::Introducing:
         heading = "Cody";
         detail = record.view.announcing ? "Listen, then speak" : "Get ready";
-        pose = record.view.announcing ? Pose::Reply : Pose::Idle;
         break;
     case RecordedPhase::Previewing:
         heading = "Playing recording";
-        pose = record.view.announcing ? Pose::Reply : Pose::Idle;
         break;
     case RecordedPhase::Recording:
         heading = "Listening";
-        pose = Pose::Listening;
         std::snprintf(record.status, sizeof(record.status), "Recording locally  %u:%02u",
             static_cast<unsigned>(record.second / 60), static_cast<unsigned>(record.second % 60));
         detail = record.status;
@@ -2177,24 +2173,19 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     case RecordedPhase::Draft:
         heading = "Recording ready";
         detail = "Send audio or transcribe first";
-        symbol = Symbol::Question;
         break;
     case RecordedPhase::Transcript: heading = "Review transcript"; break;
     case RecordedPhase::Transcribing:
         heading = "Transcribing";
         detail = "Preparing text for review";
-        pose = Pose::Thinking;
-        symbol = Symbol::Thinking;
         break;
     case RecordedPhase::Sending:
         heading = "Thinking";
         detail = "Waiting for a reply";
-        pose = Pose::Thinking;
-        symbol = Symbol::Thinking;
         break;
-    case RecordedPhase::Speaking: heading = "Speaking"; pose = Pose::Reply; break;
+    case RecordedPhase::Speaking: heading = "Speaking"; break;
     case RecordedPhase::Answer: heading = "Cody's reply"; break;
-    default: heading = "Voice unavailable"; pose = Pose::Error; symbol = Symbol::Sweat; break;
+    default: heading = "Voice unavailable"; break;
     }
 
     auto error = add_recorded_line(record, heading, {78, 54, 310, 29}, CODY::Theme::accent_cyan);
@@ -2229,57 +2220,29 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     auto &content = frame.presentation.content;
     CODY::ScreenContent::bind(content, kRecordVoiceBounds, &record, record.revision, draw_recorded_voice);
 
-    if (phase == RecordedPhase::Recording && visible_error == ESP_OK) {
+    const bool recording = phase == RecordedPhase::Recording && visible_error == ESP_OK;
+    if (recording) {
         const int64_t capture_start_us = now_us - static_cast<int64_t>(record.view.elapsed_ms) * 1000;
         prepare_device_voice_ribbon(ui, frame, motion_error, true, capture_start_us);
-        return ESP_OK;
     }
 
     auto &muse = ui.character.pixel_demo;
-    const bool work = phase == RecordedPhase::Transcribing || phase == RecordedPhase::Sending;
-    if (!muse.manual || muse.manual_pose != pose || muse.manual_symbol != symbol ||
-        muse.manual_working != work) {
-        muse.manual = true;
-        muse.manual_playing = true;
-        muse.manual_pose = pose;
-        muse.manual_symbol = symbol;
-        muse.manual_working = work;
-        muse.manual_elapsed_us = 0;
-        muse.manual_needs_compose = true;
-    }
+    muse.manual = false;
     muse.override_background = true;
     muse.background_color = CODY::Theme::surface_pairing;
-    muse.suppress_particles = text_mode;
-    // Reserve a separate caption row even when the pose or manga effects change.
-    const CODY::LogicalRect portrait = text_mode ? CODY::LogicalRect{197, 80, 72, 72} :
+    muse.suppress_particles = text_mode || recording;
+    // Keep the listening portrait between the heading and the live waveform.
+    const CODY::LogicalRect portrait = recording ? CODY::LogicalRect{191, 90, 84, 84} :
+        text_mode ? CODY::LogicalRect{197, 80, 72, 72} :
         draft ? CODY::LogicalRect{133, 88, 200, 200} : CODY::LogicalRect{115, 88, 236, 236};
-    const bool audio_driven = pose == Pose::Reply && visible_error == ESP_OK;
-    const auto &audio = ui.model.motion.audio;
-    const auto &playback = audio.playback;
-    const int64_t playback_now_us = esp_timer_get_time();
-    const bool playback_current = audio_driven && motion_error == ESP_OK &&
-        playback.health == LUNASHELL::DeviceHealth::Ready && playback.data_valid && !playback.data_stale &&
-        playback.last_error == ESP_OK && playback.state == LUNASHELL::PlaybackState::Playing &&
-        playback.level_valid && playback.mean_level <= 32768U && playback.last_success_at_us > 0 &&
-        playback.last_success_at_us <= playback_now_us && playback_now_us - playback.last_success_at_us <= 250000;
-    uint32_t mean_level = playback_current ? playback.mean_level : 0;
-    const auto &microphone = audio.microphone;
-    const bool microphone_current = pose == Pose::Listening && phase == RecordedPhase::Live &&
-        visible_error == ESP_OK && motion_error == ESP_OK &&
-        microphone.health == LUNASHELL::DeviceHealth::Ready && microphone.data_valid && !microphone.data_stale &&
-        microphone.last_error == ESP_OK && microphone.last_success_at_us > 0 &&
-        microphone.last_success_at_us <= playback_now_us && playback_now_us - microphone.last_success_at_us <= 250000 &&
-        audio.channel_count > 0 && audio.channel_count <= 2;
-    if (microphone_current) {
-        for (uint8_t channel = 0; channel < audio.channel_count; ++channel) {
-            mean_level = std::max(mean_level, audio.channel_mean_level[channel]);
-        }
-    }
-    const float audio_level = static_cast<float>(mean_level) / (static_cast<float>(mean_level) + 800.0f);
+    const int64_t observed_us = esp_timer_get_time();
+    const auto cue = ui.character.choreography.voice(record.view, visible_error, ui.model.motion.audio,
+        motion_error, observed_us);
+    observe_mascot_motion(ui, motion_error, observed_us);
     error = CODY::set_pixel_demo_viewport(muse, portrait);
     if (error == ESP_OK) {
         error = CODY::prepare_pixel_demo(muse, ui.state.awake_us, frame.message_mascot_content,
-            CODY::PixelDemoActivity::Showcase, nullptr, audio_level, audio_driven);
+            CODY::PixelDemoActivity::Showcase, &cue.art, cue.level, cue.art.pose.pose == CODY::PixelAvatarPose::Reply);
     }
     if (error == ESP_OK) {
         frame.message_mascot = true;
@@ -2516,71 +2479,6 @@ esp_err_t prepare_codex_pairing(DeviceRuntime &ui, FrameView &frame, int64_t now
         pending || phase == CodexPairingPhase::Linked ? phase : CodexPairingPhase::Error, now_us) : error;
 }
 
-// pet: Single local expression and measured energy selected for the visible Home.
-// now_us: Monotonic frame time after acquisition.
-// Exception: None. All offsets stay within the existing Muse art controls.
-CODY::PixelDemoActing standalone_muse_acting(const CODY::StandalonePetView &pet, int64_t now_us)
-{
-    using Expression = CODY::StandalonePetExpression;
-    using Energy = CODY::StandalonePetEnergy;
-    CODY::PixelDemoActing art{};
-    const int64_t age = std::max<int64_t>(0, now_us - pet.expression_started_at_us) / 1000;
-    art.pose.pose_ms = static_cast<uint32_t>(std::min<int64_t>(age, UINT32_MAX));
-    switch (pet.expression) {
-    case Expression::Calm:
-    case Expression::WantsAffection:
-        if (pet.energy == Energy::Hungry) {
-            art.pose.symbol = CODY::MuseSymbol::Tension;
-            art.face.mouth = CODY::MuseMouthStyle::Thoughtful;
-            art.body.eye_openness = 0.72f;
-        } else if (pet.energy == Energy::Feeding) {
-            art.face.mouth = CODY::MuseMouthStyle::Grin;
-            art.body.right_hand_y = -2.0f;
-        } else if (pet.expression == Expression::WantsAffection) {
-            art.pose.symbol = CODY::MuseSymbol::Question;
-            art.body.gaze_y = -0.4f;
-        }
-        break;
-    case Expression::Content:
-        art.pose.symbol = CODY::MuseSymbol::Heart;
-        art.pose.emotion = CODY::MuseEmotion::Joy;
-        art.face.left_eye = art.face.right_eye = CODY::MuseEyeStyle::Happy;
-        art.body.body_x = 1.2f;
-        break;
-    case Expression::Startled:
-        art.pose.pose = CODY::PixelAvatarPose::Error;
-        art.pose.symbol = CODY::MuseSymbol::Sweat;
-        art.pose.emotion = CODY::MuseEmotion::Fear;
-        art.body.left_hand_y = art.body.right_hand_y = -4.0f;
-        break;
-    case Expression::Playful: {
-        const float t = std::min(1.0f, art.pose.pose_ms / 560.0f);
-        art.body.body_y = -24.0f * t * (1.0f - t);
-        art.body.left_hand_y = art.body.right_hand_y = art.body.body_y * 0.6f;
-        art.face.mouth = CODY::MuseMouthStyle::Grin;
-        art.pose.symbol = CODY::MuseSymbol::Exclamation;
-        break;
-    }
-    case Expression::Dozing:
-    case Expression::Sleeping:
-        art.resting = true;
-        art.dim = pet.night && pet.expression == Expression::Sleeping;
-        art.body.motion = 0.35f;
-        art.body.breathing_speed = 0.8f;
-        art.body.eye_openness = 0.35f;
-        art.pose.symbol = CODY::MuseSymbol::Sleep;
-        if (pet.expression == Expression::Sleeping) {
-            art.pose.pose = CODY::PixelAvatarPose::Sleep;
-            art.pose.pose_ms = 1020; // Hold the eyes-closed frame before the power-off fade.
-            art.face.left_eye = art.face.right_eye = CODY::MuseEyeStyle::Closed;
-        }
-        break;
-    case Expression::Waking:
-        art.pose.pose = CODY::PixelAvatarPose::Waking;
-        break;
-    }
-    return art;
-}
 #endif
 
 // frame: Receives one visible surface and its native content.
@@ -2975,33 +2873,27 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         const auto viewport_error = CODY::set_pixel_demo_viewport(ui.character.pixel_demo, viewport);
         if (viewport_error != ESP_OK) return viewport_error;
         ui.character.muse_frame_due_us = now_us + kMuseFramePeriodUs;
-        CODY::PixelDemoMotion motion{};
-#if CONFIG_LUNASHELL_BUILD_ENABLE_IMU
-        const auto &imu = ui.model.motion.imu;
-        if (motion_error == ESP_OK && imu.health == LUNASHELL::DeviceHealth::Ready &&
-            imu.data_valid && !imu.data_stale && imu.last_error == ESP_OK) {
-            motion.acceleration_x = imu.acceleration_mps2[0];
-            motion.acceleration_y = imu.acceleration_mps2[1];
-            motion.angular_velocity_x = imu.angular_velocity_dps[0];
-            motion.angular_velocity_y = imu.angular_velocity_dps[1];
-            motion.angular_velocity_z = imu.angular_velocity_dps[2];
-            motion.angular_valid = std::isfinite(motion.angular_velocity_x) &&
-                std::isfinite(motion.angular_velocity_y) && std::isfinite(motion.angular_velocity_z);
-            motion.sampled_at_us = imu.last_success_at_us;
-            motion.rendering_rotation_degrees = ui.model.motion.rendering_rotation_degrees;
-            motion.valid = true;
-        }
-#endif
-        CODY::observe_pixel_demo_motion(ui.character.pixel_demo, motion, esp_timer_get_time());
+        observe_mascot_motion(ui, motion_error, esp_timer_get_time());
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         const bool receiving = ui.state.retired.valid && ui.state.retired.layer == Layer::Mascot && motion_error == ESP_OK;
         auto &pet = ui.character.pet;
         const auto &data = ui.model.dashboard;
+        using Expression = CODY::StandalonePetExpression;
+        const bool resting = pet.view().expression == Expression::Dozing || pet.view().expression == Expression::Sleeping;
+        const auto &observation = ui.model.motion.imu;
+        // During a visible nap the display worker owns wake. The power worker
+        // takes over in software standby, with an independent rest baseline.
+        if (ui.state.nap_motion.observe(observation.gesture_acceleration_mps2,
+                receiving && resting && !shaken ? observation.gesture_timestamp() : 0, now_us, true)) {
+            pet.wake(now_us);
+            ui.state.screensaver_last_touch_us = now_us;
+            LUNASHELL_power_manager_note_activity();
+        }
         const auto result = pet.advance(now_us, true, data.hardware_error == ESP_OK ? &data.hardware : nullptr,
             receiving && shaken ? ui.model.motion.imu.gesture_sampled_at_us : 0,
             receiving ? ui.model.motion.audio.last_external_sound_at_us : 0);
         if (result != ESP_OK) return result;
-        const auto art = standalone_muse_acting(pet.view(), now_us);
+        const auto art = CODY::ChoreographyService::home(pet.view(), now_us);
         if (art.resting) ui.character.muse_frame_due_us = now_us + 160000;
         const bool mascot_awake = ui.character.pixel_demo.elapsed_us >= CODY::kPixelDemoWakingUs;
         const int64_t tap_age = ui.state.mascot_tap_at_us < 0 ? -1 : now_us - ui.state.mascot_tap_at_us;
@@ -5923,6 +5815,8 @@ esp_err_t apply_command(Command command)
     CODY::suspend_companion_shake(ui.state.shake, now_us);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     ui.state.tilt = {};
+    ui.state.nap_motion = {};
+    ui.character.choreography = {};
     ui.state.screensaver_motion_until_us = 0;
 #endif
     if (command == Command::Ready || command == Command::Wake) ui.state.navigation.interact(now_us);
@@ -6054,11 +5948,14 @@ esp_err_t prepare_lifecycle(bool sleeping)
     return request_command(sleeping ? Command::Sleep : Command::Wake);
 }
 
-// No parameters: offline standby uses the same dark frame and hardware owner.
+#if CONFIG_LUNA_SHELL_CODY_ENABLE_CODEX
+// No parameters. Offline standby uses the same dark frame and hardware owner.
+// Exception: Preserves the lifecycle handoff failure.
 esp_err_t prepare_offline_standby()
 {
     return prepare_lifecycle(true);
 }
+#endif
 
 // ui: Display owner holding the last retired layer and the authenticated notice observation.
 // frame_now_us: Monotonic time of that completed presentation.
@@ -6127,101 +6024,41 @@ void admit_event_cody(DeviceRuntime &ui, int64_t frame_now_us)
 // Exception: Preserves the requested navigation transition error.
 esp_err_t observe_standalone_tilt(DeviceRuntime &ui, int64_t now_us, esp_err_t motion_error, bool shaken)
 {
-    auto &tilt = ui.state.tilt;
-    const auto clear = [&tilt] { tilt.progress = 0; tilt.started_at_us = 0; };
     const auto &imu = ui.model.motion.imu;
-    const int64_t sampled_at = imu.last_success_at_us;
-    if (shaken || ui.state.asleep || motion_error != ESP_OK || imu.health != LUNASHELL::DeviceHealth::Ready ||
-        !imu.data_valid || imu.data_stale || imu.last_error != ESP_OK || sampled_at <= 0 ||
-        sampled_at > now_us || now_us - sampled_at > 350000) {
-        tilt.level = false;
-        clear();
-        return ESP_OK;
-    }
-
-    float horizontal = -imu.acceleration_mps2[1];
-    float vertical = -imu.acceleration_mps2[0];
-    const float z = imu.acceleration_mps2[2];
-    const float magnitude = horizontal * horizontal + vertical * vertical + z * z;
+    const bool current = motion_error == ESP_OK && !shaken && !ui.state.asleep &&
+        imu.health == LUNASHELL::DeviceHealth::Ready && imu.data_valid && !imu.data_stale && imu.last_error == ESP_OK;
     const auto rotation = ui.model.motion.rendering_rotation_degrees;
-    switch (rotation) {
-    case 90: std::swap(horizontal, vertical); vertical = -vertical; break;
-    case 180: horizontal = -horizontal; vertical = -vertical; break;
-    case 270: std::swap(horizontal, vertical); horizontal = -horizontal; break;
-    default: break;
-    }
-    if (tilt.rotation != rotation || sampled_at < tilt.sampled_at_us ||
-        (tilt.sampled_at_us != 0 && sampled_at - tilt.sampled_at_us > 350000)) {
-        tilt = {};
-        tilt.rotation = rotation;
-    }
-    const bool fresh = sampled_at > tilt.sampled_at_us;
-    tilt.sampled_at_us = sampled_at;
-
-    // Gravity from a steady hold admits paging. Translational bursts belong to shake.
-    if (!std::isfinite(magnitude) || magnitude < 7.8f * 7.8f || magnitude > 11.6f * 11.6f) {
-        clear();
-        return ESP_OK;
-    }
-    // A screen held upright has a large steady vertical gravity component.
-    // Reject a diagonal push relative to the user's grip, not to a flat desk.
-    if (!tilt.level && fresh && std::abs(horizontal) < 2.15f) {
-        tilt.neutral_horizontal = horizontal;
-        tilt.neutral_vertical = vertical;
-        tilt.level = true;
-    }
-    if (tilt.level && std::abs(horizontal - tilt.neutral_horizontal) < 1.45f) {
-        if (fresh) tilt.neutral_vertical = vertical;
-        clear();
-        return ESP_OK;
-    }
-    horizontal -= tilt.neutral_horizontal;
-
     const auto layer = ui.state.retired.layer;
     const bool meter_page = layer == Layer::Counter || layer == Layer::ModelCosts;
     const bool audio = layer == Layer::Audio && ui.state.audio_view.page != CODY::AudioPage::Combined &&
         ui.state.audio_view.test.phase == CODY::AudioTestPhase::Idle;
-    if (!tilt.level || ui.state.pressed || !ui.state.retired.valid ||
-        (layer != Layer::Scene && !meter_page && !audio)) {
-        clear();
-        return ESP_OK;
-    }
-    const uint32_t route = layer == Layer::Scene ? ui.state.completed_scene.content.control_revision :
+    const bool scene = layer == Layer::Scene &&
+        (CODY::onboarding_uses_tilt_paging() || CODY::onboarding_standalone_tutorial_active());
+    const uint32_t route_revision = scene ? ui.state.completed_scene.content.control_revision :
         audio ? static_cast<uint32_t>(ui.state.audio_page) : ui.state.counter_page;
-    // Reverse paging after rotation and grip calibration. The vector and every
-    // destination share this sign. Touch and the mascot still use their own axes.
-    const int sign = horizontal < 0 ? 1 : -1;
-    const auto direction = sign > 0 ? CODY::LateralNavigation::Next : CODY::LateralNavigation::Previous;
-    if (tilt.layer != layer || tilt.route_revision != route || tilt.progress * sign < 0) clear();
-    tilt.layer = layer;
-    tilt.route_revision = route;
-    const auto step = sign < 0 ? WidgetStep::Previous : WidgetStep::Next;
-    const auto page = adjacent_counter_page(ui.state.counter_page, ui.state.counter_mask, step, false);
-    const bool available = audio ? (sign > 0) == (ui.state.audio_page == CODY::AudioPage::Speaker) :
-        meter_page ? page != ui.state.counter_page : CODY::onboarding_tilt_available(direction);
-    const bool pageable = audio ||
-        (meter_page ? ui.state.counter_mask != 0 : CODY::onboarding_uses_tilt_paging());
-    const float threshold = tilt.started_at_us == 0 ? 2.55f : 1.9f;
-    if (!pageable || std::abs(horizontal) < threshold ||
-        std::abs(vertical - tilt.neutral_vertical) > std::abs(horizontal) * 0.88f) {
-        clear();
-        return ESP_OK;
-    }
-    if (!fresh) return ESP_OK;
-
-    if (tilt.started_at_us == 0) tilt.started_at_us = sampled_at;
-    const auto held_us = sampled_at - tilt.started_at_us;
-    // Keep a short indication at the edge of a carousel without initiating a transition.
-    tilt.progress = static_cast<int8_t>(sign * std::min<int64_t>(available ? 16 : 4, 1 + held_us * 16 / 610000));
-    if (!available || held_us < 650000) return ESP_OK;
-
-    tilt.level = false;
-    clear();
+    using Direction = CODY::LateralNavigation;
+    const auto adjacent = [&](WidgetStep step) {
+        return adjacent_counter_page(ui.state.counter_page, ui.state.counter_mask, step, false);
+    };
+    const bool enabled = ui.state.retired.valid && !ui.state.pressed &&
+        (audio || scene || (meter_page && ui.state.counter_mask != 0));
+    const CODY::MotionGestureService::PageRoute route{
+        static_cast<uint8_t>(layer), route_revision, enabled,
+        enabled && (audio ? ui.state.audio_page == CODY::AudioPage::Microphone :
+            meter_page ? adjacent(WidgetStep::Previous) != ui.state.counter_page :
+            CODY::onboarding_tilt_available(Direction::Previous)),
+        enabled && (audio ? ui.state.audio_page == CODY::AudioPage::Speaker :
+            meter_page ? adjacent(WidgetStep::Next) != ui.state.counter_page :
+            CODY::onboarding_tilt_available(Direction::Next))};
+    const int sign = CODY::MotionGestureService::turn_page(ui.state.tilt, imu.acceleration_mps2,
+        current ? imu.last_success_at_us : 0, now_us, rotation, route);
+    if (sign == 0) return ESP_OK;
+    const auto direction = sign > 0 ? Direction::Next : Direction::Previous;
     LUNASHELL_power_manager_note_activity();
     ESP_LOGI(kTag, "Tilt page %s at %u degrees", sign > 0 ? "right" : "left", unsigned(rotation));
     if (audio) return activate(sign > 0 ? Target::AudioMicrophonePage : Target::AudioSpeakerPage);
     if (meter_page) {
-        ui.state.counter_page = page;
+        ui.state.counter_page = adjacent(sign < 0 ? WidgetStep::Previous : WidgetStep::Next);
         invalidate();
         return ESP_OK;
     }
@@ -6542,7 +6379,7 @@ esp_err_t update_and_draw(int64_t now_us)
     FrameView frame{};
     error = prepare_current_view(frame, frame_now_us, navigation.motion_error, navigation.shaken);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    if (frame.layer == ui.state.tilt.layer) frame.tilt_progress = ui.state.tilt.progress;
+    if (static_cast<uint8_t>(frame.layer) == ui.state.tilt.layer) frame.tilt_progress = ui.state.tilt.progress;
 #endif
     if (error == ESP_OK) error = render(frame);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
@@ -8156,6 +7993,9 @@ void device_ui_worker(void *context)
         } else if (animating) {
             wait_ms = 33;
         } else if (ui.state.retired.valid && (ui.state.retired.layer == Layer::Mascot || ui.state.retired.layer == Layer::Animation ||
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+            (ui.state.retired.layer == Layer::RecordedVoice && !ui.character.recorded_voice.editing) ||
+#endif
             (ui.state.retired.layer == Layer::CodyNow && ui.state.cody_now.animating) ||
             ui.state.retired.message_symbol != CODY::MuseSymbol::None ||
             (ui.state.retired.layer == Layer::Scene && (CODY::onboarding_pc_alert_detail_active() ||

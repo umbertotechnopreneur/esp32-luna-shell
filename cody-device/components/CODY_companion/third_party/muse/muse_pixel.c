@@ -1121,6 +1121,7 @@ void muse_pixel_reset_animation(uint32_t seed)
 }
 
 // p: Pose, clocks and artistic inputs supplied by the presentation owner.
+// Exception: None. The caller supplies a validated pose and animation clock.
 void muse_pixel_render(const muse_pose_t *p)
 {
     static bool s_luts;
@@ -1349,12 +1350,17 @@ void muse_pixel_render(const muse_pose_t *p)
         break;
     case MUSE_MODE_SPEAKING:
         mouth = MOUTH_TALK;
-        /* Real audio drives articulation; caption-only replies have a visual
-         * speaking rhythm so their mouth no longer stays fixed shut. */
-        mouth_open = speech->mouth;
-        if (mouth_open > .16f && mouth_open < .55f &&
-            (!speech->heard_voice || level < speech->energy * .8f)) mouth = MOUTH_O;
-        if (speech->eye_wide > .4f) style = EYES_WIDE;
+        /* Keep manual and caption-only artwork at its authored range. */
+        mouth_open = p->audio_driven ? clampf(speech->mouth * (2.0f / 3.0f), 0, .45f) : speech->mouth;
+        if (p->audio_driven && speech->heard_voice && speech->quiet > .52f) {
+            style = EYES_HAPPY;
+            mouth = MOUTH_GRIN;
+            mouth_open = 0;
+        } else {
+            if (mouth_open > .16f && mouth_open < .55f &&
+                (!speech->heard_voice || level < speech->energy * .8f)) mouth = MOUTH_O;
+            if (speech->eye_wide > .4f) style = EYES_WIDE;
+        }
         break;
     case MUSE_MODE_ERROR:
         style = EYES_X;
@@ -1371,7 +1377,7 @@ void muse_pixel_render(const muse_pose_t *p)
         mode != MUSE_MODE_ERROR) {
         style = EYES_HAPPY;
         mouth = MOUTH_GRIN;
-    } else if (p->art && p->art->symbol == MUSE_SYMBOL_SWEAT) {
+    } else if (mode != MUSE_MODE_ERROR && p->art && p->art->symbol == MUSE_SYMBOL_SWEAT) {
         mouth = MOUTH_HMM;
     }
 

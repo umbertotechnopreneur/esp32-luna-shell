@@ -76,11 +76,13 @@ static inline void muse_speaking_update(muse_speaking_t *s, bool speaking, float
      * start from the current pose even if the first visible frame arrives late. */
     float advance = speaking ? muse_speak_clamp(mode_t - s->mode_t, 0, .2f) : dt;
     s->mode_t = mode_t;
-    s->energy += ((speaking ? level : 0) - s->energy) * muse_speak_clamp(dt * 18, 0, 1);
-    if (speaking && audio_driven) s->heard_voice = true;
+    /* Release between syllables without extending the raw silence timer. */
+    float response = speaking && audio_driven && level < s->energy ? 9.0f : 18.0f;
+    s->energy += ((speaking ? level : 0) - s->energy) * muse_speak_clamp(dt * response, 0, 1);
     if (level > .06f && speaking) { s->heard_voice = true; s->quiet = 0; }
     else s->quiet += advance;
-    bool pause = speaking && s->heard_voice && s->quiet > .28f;
+    bool pause = speaking && ((audio_driven && !s->heard_voice) ||
+                               (s->heard_voice && s->quiet > .28f));
     if (!speaking || pause) {
         s->action = MUSE_SPEAK_REST;
         s->time = 0;
@@ -173,7 +175,7 @@ static inline void muse_speaking_update(muse_speaking_t *s, bool speaking, float
     s->nod += (nod - s->nod) * blend;
 
     float mouth = speaking ? muse_speak_clamp((s->energy - .035f) * 1.5f, 0, 1) : 0;
-    if (speaking && !s->heard_voice) {
+    if (speaking && !audio_driven && !s->heard_voice) {
         /* Caption-paced replies may have silent PCM. Give them visible
          * articulation, with varied syllables and a short phrase breath. Once
          * actual voice is heard, its pauses remain closed instead of being

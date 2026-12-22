@@ -707,6 +707,31 @@ A battery notice or a settings error takes priority. A recorded message stays
 in review until the user taps **Send**. An in-progress recording or draft keeps
 its review controls if Wi-Fi drops.
 
+### Standalone movement on the Waveshare 1.75C
+
+| Action | What happens |
+| --- | --- |
+| Rest | Cody breathes, blinks, shifts its gaze and keeps the existing pet reactions and naps. |
+| Listen | Live uses the microphone level. Record keeps the waveform and adds a small listening portrait above it. |
+| Think | Cody looks aside while waiting for a reply and uses the busy hand pose during transcription. |
+| Speak | Played audio drives the mouth, hands, brows and nods. After 280 ms of silence the hands relax. A pause over 520 ms brings a closed-eye smile after speech. |
+| Error | A brief head shake, crossed eyes and a sweat mark accompany the original error. |
+| Place face down | After 600 ms at rest, the speaker goes quiet. Turn the glass back up to hear the current point in playback. Microphone, session, quiet hours and stored volume stay unchanged. |
+| Pick up | After a stable rest, turn toward a reading angle or lift from an already readable position. Two distinct readings at least 40 ms apart confirm the movement. A downward impulse blocks wake until the device settles for 600 ms. |
+
+Face-down quiet and lift are automatic on Standalone. Lift wakes a visible nap
+or ordinary software standby. Power-key-only desk mode, offline standby and
+full power-off retain their existing wake rules. The existing standby motion
+observer runs at 10 Hz while lift is enabled. An invalid sample or an IMU gap
+over 350 ms clears the temporary quiet state and any pending pickup. Pickup
+does not start recording.
+
+The [choreography service](../../cody-device/components/CODY_companion/src/model/CODY_choreography.cpp)
+selects the pose and audio source. The [motion gesture service](../../cody-device/components/LUNASHELL_platform/include/LUNASHELL_motion_gestures.hpp)
+handles paging and shake. Its [posture recognizer](../../cody-device/components/LUNASHELL_platform/include/LUNASHELL_posture.hpp)
+uses the same acquisition timestamps. The display and power workers keep separate
+histories across sleep transitions.
+
 A deliberate shake uses three opposing motion peaks to return to the selected
 Home mode. Audio settings, speaker and microphone tests, and voice sessions
 keep their current screen during motion. On the first shake back to Mascot,
