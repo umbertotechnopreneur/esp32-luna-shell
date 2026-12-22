@@ -45,12 +45,13 @@ esp_err_t validate_viewport(CODY2D::Rect viewport)
 // audio_level: Normalized energy from the caller.
 // working: Active-work variant of Thinking.
 // style: Independent pose, face, particle, symbol and transition settings.
+// audio_driven: Whether audio and its silence own the speaking animation.
 // Exception: Logs rejected composition input and clears the frame.
 void compose_pixel_avatar(PixelAvatarFrame &frame, PixelAvatarPose pose,
     uint32_t time_ms, uint32_t pose_ms, uint32_t reaction_ms, float audio_level, bool working,
-    MuseVisualStyle style)
+    MuseVisualStyle style, bool audio_driven)
 {
-    const auto status = compose_muse_frame(frame, {pose, time_ms, pose_ms, reaction_ms, audio_level, working, style});
+    const auto status = compose_muse_frame(frame, {pose, time_ms, pose_ms, reaction_ms, audio_level, working, style, audio_driven});
     if (status == PixelAvatarComposeStatus::Ok) {
         return;
     }

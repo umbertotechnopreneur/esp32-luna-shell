@@ -290,7 +290,7 @@ PixelAvatarComposeStatus compose_muse_frame(PixelAvatarFrame &frame, PixelAvatar
     const muse_pose_t pose{
         kMuseModes[mode], input.time_ms / 1000.0f, input.pose_ms / 1000.0f,
         std::clamp(input.audio_level, 0.0f, 1.0f), happy, input.working ? 1.0f : 0.0f,
-        &art,
+        &art, input.audio_driven,
     };
     muse_pixel_render(&pose);
     muse_pixel_copy_frame(frame.cells.data(), frame.palette.data(), frame.dim_palette.data());

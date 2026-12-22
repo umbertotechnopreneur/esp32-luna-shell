@@ -158,9 +158,11 @@ bool pixel_demo_head_at(const PixelDemoView &view, CODY2D::Point point)
 // content: Mascot-only scene callback and its centered draw bounds.
 // activity: Current Home work pose admitted by the display owner, or standalone showcase.
 // acting: Optional local pet expression; its timing and state come from the display owner.
+// audio_level: Normalized current playback level supplied by the display owner.
+// audio_driven: Whether actual playback and silence own the speaking animation.
 // Exception: Rejects a negative or reversed clock.
 esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content, PixelDemoActivity activity,
-    const PixelDemoActing *acting)
+    const PixelDemoActing *acting, float audio_level, bool audio_driven)
 {
     if (active_us < 0 || (view.visible && active_us < view.observed_active_us)) {
         ESP_LOGE(kTag, "Mascot clock rejected (%s)", esp_err_to_name(ESP_ERR_INVALID_ARG));
@@ -254,7 +256,7 @@ esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneConten
     } else {
         compose_pixel_avatar(view.frames[view.write_buffer], pose.pose,
             static_cast<uint32_t>((view.manual ? view.manual_elapsed_us : view.elapsed_us) / 1000U), pose.pose_ms,
-            reaction_ms, 0.0f, pose.working, style);
+            reaction_ms, audio_level, pose.working, style, audio_driven);
     }
 
     if (acting && acting->dim) {

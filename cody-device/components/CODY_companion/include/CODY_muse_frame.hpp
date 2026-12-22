@@ -48,6 +48,7 @@ struct PixelAvatarInput {
     float audio_level = 0.0f;
     bool working = false;
     MuseVisualStyle style{};
+    bool audio_driven = false; // Preserve measured silence during a real voice turn.
 };
 
 // frame: Caller-owned indexed output, replaced completely on success.

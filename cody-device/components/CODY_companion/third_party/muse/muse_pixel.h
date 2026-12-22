@@ -91,6 +91,7 @@ typedef struct {
     float working;   /* 0 or 1 in THINKING: a call's Muse is busy on work it was asked
                       * for, nothing playing. A renderer that ignores it shows THINKING. */
     const muse_art_t *art; /* NULL selects original rendering defaults. */
+    bool audio_driven; /* Silence is a measured speech level, not caption-only playback. */
 } muse_pose_t;
 
 /* Accent colour of a mode (for the surrounding UI), as 0xRRGGBB. */

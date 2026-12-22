@@ -47,7 +47,15 @@ static inline float muse_speak_pulse(float t, float length, float rise, float fa
     return muse_speak_ease(t / rise) * (1 - muse_speak_ease((t - length + fall) / fall));
 }
 
-static inline void muse_speaking_update(muse_speaking_t *s, bool speaking, float dt, float mode_t, float level)
+/* s: Retained gesture state.
+ * speaking: Whether the speaking pose owns the character.
+ * dt: Elapsed animation time in seconds.
+ * mode_t: Elapsed time in the current pose in seconds.
+ * level: Normalized audio level.
+ * audio_driven: Treat silence as playback silence rather than a caption rhythm.
+ * Exception: None. */
+static inline void muse_speaking_update(muse_speaking_t *s, bool speaking, float dt, float mode_t, float level,
+                                        bool audio_driven)
 {
     dt = muse_speak_clamp(dt, 0, .2f);
     level = muse_speak_clamp(level, 0, 1);
@@ -69,6 +77,7 @@ static inline void muse_speaking_update(muse_speaking_t *s, bool speaking, float
     float advance = speaking ? muse_speak_clamp(mode_t - s->mode_t, 0, .2f) : dt;
     s->mode_t = mode_t;
     s->energy += ((speaking ? level : 0) - s->energy) * muse_speak_clamp(dt * 18, 0, 1);
+    if (speaking && audio_driven) s->heard_voice = true;
     if (level > .06f && speaking) { s->heard_voice = true; s->quiet = 0; }
     else s->quiet += advance;
     bool pause = speaking && s->heard_voice && s->quiet > .28f;

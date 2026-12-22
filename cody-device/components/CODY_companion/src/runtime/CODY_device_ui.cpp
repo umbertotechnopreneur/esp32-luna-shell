@@ -2115,7 +2115,7 @@ esp_err_t draw_recorded_voice(const void *owner, CODY2D::Surface strip, uint16_t
 // ui: Display-owned recorded voice view and mascot.
 // frame: Receives the content and the disjoint portrait viewport.
 // now_us: Monotonic display time.
-// motion_error: Result of the current device microphone snapshot read.
+// motion_error: Result of the current device audio and motion snapshot read.
 // Exception: Returns the original text, control or portrait preparation error.
 esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t now_us, esp_err_t motion_error)
 {
@@ -2253,8 +2253,34 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     // Reserve a separate caption row even when the pose or manga effects change.
     const CODY::LogicalRect portrait = text_mode ? CODY::LogicalRect{197, 80, 72, 72} :
         draft ? CODY::LogicalRect{133, 88, 200, 200} : CODY::LogicalRect{115, 88, 236, 236};
+    const bool audio_driven = pose == Pose::Reply && visible_error == ESP_OK;
+    const auto &audio = ui.model.motion.audio;
+    const auto &playback = audio.playback;
+    const int64_t playback_now_us = esp_timer_get_time();
+    const bool playback_current = audio_driven && motion_error == ESP_OK &&
+        playback.health == LUNASHELL::DeviceHealth::Ready && playback.data_valid && !playback.data_stale &&
+        playback.last_error == ESP_OK && playback.state == LUNASHELL::PlaybackState::Playing &&
+        playback.level_valid && playback.mean_level <= 32768U && playback.last_success_at_us > 0 &&
+        playback.last_success_at_us <= playback_now_us && playback_now_us - playback.last_success_at_us <= 250000;
+    uint32_t mean_level = playback_current ? playback.mean_level : 0;
+    const auto &microphone = audio.microphone;
+    const bool microphone_current = pose == Pose::Listening && phase == RecordedPhase::Live &&
+        visible_error == ESP_OK && motion_error == ESP_OK &&
+        microphone.health == LUNASHELL::DeviceHealth::Ready && microphone.data_valid && !microphone.data_stale &&
+        microphone.last_error == ESP_OK && microphone.last_success_at_us > 0 &&
+        microphone.last_success_at_us <= playback_now_us && playback_now_us - microphone.last_success_at_us <= 250000 &&
+        audio.channel_count > 0 && audio.channel_count <= 2;
+    if (microphone_current) {
+        for (uint8_t channel = 0; channel < audio.channel_count; ++channel) {
+            mean_level = std::max(mean_level, audio.channel_mean_level[channel]);
+        }
+    }
+    const float audio_level = static_cast<float>(mean_level) / (static_cast<float>(mean_level) + 800.0f);
     error = CODY::set_pixel_demo_viewport(muse, portrait);
-    if (error == ESP_OK) error = CODY::prepare_pixel_demo(muse, ui.state.awake_us, frame.message_mascot_content);
+    if (error == ESP_OK) {
+        error = CODY::prepare_pixel_demo(muse, ui.state.awake_us, frame.message_mascot_content,
+            CODY::PixelDemoActivity::Showcase, nullptr, audio_level, audio_driven);
+    }
     if (error == ESP_OK) {
         frame.message_mascot = true;
         ui.character.muse_frame_due_us = now_us + kMuseFramePeriodUs;

@@ -20,11 +20,12 @@ namespace CODY {
 // audio_level: Normalized energy supplied by the audio owner when available.
 // working: Whether Thinking represents active work.
 // style: Validated pose, particle, symbol and transition parameters.
+// audio_driven: Treat silence as real speech silence instead of caption-only rhythm.
 // Exception: Invalid pose, audio or visual settings log the cause and clear the frame.
 void compose_pixel_avatar(PixelAvatarFrame &frame, PixelAvatarPose pose,
     uint32_t time_ms, uint32_t pose_ms, uint32_t reaction_ms,
     float audio_level = 0.0f, bool working = false,
-    MuseVisualStyle style = {});
+    MuseVisualStyle style = {}, bool audio_driven = false);
 
 // One scratch span per grid row, reduced to a bounded transfer plan.
 struct PixelAvatarDamage {

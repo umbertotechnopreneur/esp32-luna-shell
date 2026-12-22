@@ -129,9 +129,12 @@ bool pixel_demo_head_at(const PixelDemoView &view, CODY2D::Point point);
 // content: Mascot-only scene callback and its centered draw bounds.
 // activity: Owner-admitted Home animation or the independent showcase for other callers.
 // acting: Optional locally directed pose for the standalone Home.
+// audio_level: Current normalized played audio level for the speaking pose.
+// audio_driven: Whether the speaking animation follows real playback and silence.
 // Exception: Rejects a negative or reversed clock.
 esp_err_t prepare_pixel_demo(PixelDemoView &view, int64_t active_us, SceneContent &content,
-    PixelDemoActivity activity = PixelDemoActivity::Showcase, const PixelDemoActing *acting = nullptr);
+    PixelDemoActivity activity = PixelDemoActivity::Showcase, const PixelDemoActing *acting = nullptr,
+    float audio_level = 0.0f, bool audio_driven = false);
 
 // view: Fully retired mascot frame whose grid becomes the damage baseline.
 void retire_pixel_demo(PixelDemoView &view);

@@ -1139,7 +1139,7 @@ void muse_pixel_render(const muse_pose_t *p)
     float level = p->level;
     float t = p->t;
     bool working = mode == MUSE_MODE_THINKING && p->working > 0.5f;
-    muse_speaking_update(speech, mode == MUSE_MODE_SPEAKING, dt, p->mode_t, level);
+    muse_speaking_update(speech, mode == MUSE_MODE_SPEAKING, dt, p->mode_t, level, p->audio_driven);
 
     update_palette(working ? &WORKING_SCHEME : &SCHEMES[mode], dt, p->art);
     float blink = eyes_update(p, dt);
