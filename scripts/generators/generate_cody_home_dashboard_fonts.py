@@ -58,7 +58,7 @@ def bake(pixels, first, last):
 # Raises OSError or ValueError before publishing assets when source/metrics are rejected.
 def main():
     fonts = [("small_font", *bake(14, 32, 126)), ("heading_font", *bake(20, 32, 126)),
-             ("value_font", *bake(32, 46, 75))]
+             ("value_font", *bake(32, 46, 75)), ("small_roller_font", *bake(16, 32, 126))]
     heading = fonts[1][2]
     for caption in ("Ready to team up", "Let's get to work", "Waiting for you", "Compacting"):
         if (len(caption) - 1) * heading['advance'] + heading['width'] > 400:
@@ -70,6 +70,7 @@ namespace CODY::HomeFonts {
 extern const CODY2D::MonoFont small_font;
 extern const CODY2D::MonoFont heading_font;
 extern const CODY2D::MonoFont value_font;
+extern const CODY2D::MonoFont small_roller_font;
 } // namespace CODY::HomeFonts
 """
     lines = ['// Cody Dashboard Sans; derived from Telex, SIL OFL 1.1. See ../OFL.txt.',
@@ -89,7 +90,7 @@ extern const CODY2D::MonoFont value_font;
             'first_character', 'character_count', 'width', 'height', 'advance', 'row_bytes', 'coverage_bits'))
         suffix = ''
         if proportional:
-            space_advance = 6 if name == 'small_font' else 8
+            space_advance = 6 if name in ('small_font', 'small_roller_font') else 8
             dimensions = ', '.join(str(metrics[key]) for key in (
                 'first_character', 'width', 'height', 'row_bytes', 'coverage_bits'))
             lines.append(f'static constexpr auto {name}_metrics = '

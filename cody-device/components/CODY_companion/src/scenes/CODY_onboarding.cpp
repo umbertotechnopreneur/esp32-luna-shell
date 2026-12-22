@@ -15,6 +15,8 @@
  * VBWR E */
 
 #include "CODY_onboarding.hpp"
+#include "CODY_button_group.hpp"
+#include "CODY_qr_panel.hpp"
 #if defined(CODY_HOST_REAL_AUDIO) && !defined(ESP_PLATFORM)
 #include "cody_host_studio.h"
 #include "cody_host_studio_events.hpp"
@@ -125,6 +127,7 @@ constexpr char kInstallUrl[] = "https://play.google.com/store/apps/details?id=co
 constexpr char kAppleInstallUrl[] = "https://apps.apple.com/app/esp-ble-provisioning/id1473590141";
 constexpr CODY2D::Rect kHomePairButton{83, 282, 300, 52};
 constexpr CODY2D::Rect kHomeLocalWifiButton{83, 340, 300, 52};
+constexpr auto kHomeWifiActions = UI::footer_action_row(342);
 constexpr CODY2D::Rect kHomeMenuMascot{157, 125, 152, 152};
 constexpr CODY2D::Rect kRestartMascot{137, 190, 192, 192};
 constexpr CODY2D::Rect kIntroApple{105, 304, 116, 75};
@@ -134,24 +137,19 @@ constexpr CODY2D::Rect kAndroidButton{83, 154, 145, 42};
 constexpr CODY2D::Rect kAppleButton{238, 154, 145, 42};
 // Largest centered square below the title whose corners remain inside the round panel.
 constexpr CODY2D::Rect kLargeQrBounds{89, 128, 288, 288};
-constexpr uint16_t kQrModulesMax = 77; // Version 15.
-constexpr uint16_t kQrBytes = (kQrModulesMax * kQrModulesMax + 7U) / 8U;
-constexpr uint16_t kQrQuietModules = 4;
 constexpr CODY2D::Rect kInstallQrBounds{137, 140, 192, 192};
 constexpr CODY2D::Rect kSessionQrBounds = kLargeQrBounds;
 constexpr uint16_t kSessionCaptionTop = 156;
 constexpr CODY2D::Rect kFooterBounds{123, 390, 220, 44};
 constexpr CODY2D::Rect kOptionsFooterBounds = kDeviceFirstSetup
     ? CODY2D::Rect{123, 382, 220, 52} : kFooterBounds;
-constexpr CODY2D::Rect kResetCancelBounds{93, 250, 280, 56};
-constexpr CODY2D::Rect kResetConfirmBounds{93, 310, 280, 56};
+constexpr auto kMaintenanceActions = UI::footer_action_row(310, 56);
 constexpr CODY2D::Rect kSingleActionBounds{113, 352, 240, 72};
-constexpr CODY2D::Rect kFirstRunNetworkBounds{93, 317, 280, 52};
+constexpr auto kFirstRunActions = UI::footer_action_row(350);
 constexpr CODY2D::Rect kLeftCardBounds{73, 260, 154, 104};
 constexpr CODY2D::Rect kRightCardBounds{239, 260, 154, 104};
 constexpr uint16_t kCodexChoiceTitleTop = 224;
-constexpr CODY2D::Rect kCodexChoiceConnectBounds{93, 285, 280, 52};
-constexpr CODY2D::Rect kCodexChoiceSkipBounds{93, 348, 280, 48};
+constexpr auto kCodexChoiceActions = UI::footer_action_row(345);
 constexpr CODY2D::Rect kOptionsBounds{153, 376, 160, 52};
 constexpr CODY2D::Rect kKeepPcBounds{83, 302, 90, 90};
 constexpr CODY2D::Rect kPairPcBounds{181, 302, 104, 90};
@@ -207,10 +205,8 @@ constexpr CODY2D::Rect kOfflineGlyph{203, 88, 60, 60};
 constexpr CODY2D::Rect kGuideGlyph{206, 66, 54, 54};
 constexpr uint16_t kGuideTitleTop = 130;
 constexpr uint16_t kGuideCaptionTop = 186;
-constexpr CODY2D::Rect kGuideDownloadBounds{93, 274, 280, 62};
-constexpr CODY2D::Rect kGuidePairBounds{93, 348, 280, 64};
-constexpr CODY2D::Rect kOfflineSetupBounds{93, 272, 280, 58};
-constexpr CODY2D::Rect kOfflineLaterBounds{153, 350, 160, 50};
+constexpr auto kPairingGuideActions = UI::footer_action_row(348);
+constexpr auto kOfflineActions = UI::footer_action_row(350);
 constexpr uint16_t kOfflineHintTop = 250;
 // One grid keeps the category rows aligned with the Options menu.
 constexpr uint16_t kOptionsTitleTop = 82;
@@ -414,10 +410,6 @@ struct TimeoutCleanup {
     uint32_t retired_generation = 0;
     uint32_t attempt = 0;
 };
-struct QrModules {
-    uint8_t bits[kQrBytes]{};
-    uint16_t side = 0;
-};
 struct Command {
     Work work = Work::InstallQr;
     uint32_t generation = 0;
@@ -432,7 +424,7 @@ struct Result {
     bool preference_changed = false;
     bool setup_saved = false;
     uint32_t speech_request_id = 0;
-    QrModules qr{};
+    QrPanel::Modules qr{};
     char codex_code[7]{};
 #if CONFIG_LUNASHELL_CODY_RELAY_PROBE
     RelayProbeResult relay{};
@@ -494,7 +486,7 @@ struct ContentView {
     EventChoiceControl event_choices[3]{};
     uint8_t event_choice_count = 0;
     bool chat_waiting = false;
-    QrModules qr{};
+    QrPanel::Modules qr{};
     CODY2D::Rect qr_bounds{};
     bool wifi_pairing_progress = false;
     bool wifi_waiting_for_ip = false;
@@ -1052,10 +1044,10 @@ RelayProbeResult s_relay_result{};
 bool s_relay_attempted = false;
 #endif
 // Startup encodes the static About link before the action worker owns the library.
-QrModules *s_encoding_target = nullptr;
+QrPanel::Modules *s_encoding_target = nullptr;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
 // Only the public, constant sign-in URL is encoded. The temporary code stays on page one.
-QrModules s_device_login_qr{};
+QrPanel::Modules s_device_login_qr{};
 esp_err_t s_device_login_error = ESP_ERR_INVALID_STATE;
 #endif
 #if defined(CODY_DEVICE_UI_ONLY)
@@ -1063,7 +1055,7 @@ constexpr char kAboutProjectUrl[] = "https://github.com/umbertotechnopreneur/esp
 constexpr char kAboutProjectHeading[] = "Cody on GitHub";
 // Leave the shared page marks below the complete four-module QR quiet zone.
 constexpr CODY2D::Rect kAboutProjectBounds{117, 128, 232, 232};
-QrModules s_about_project_qr{};
+QrPanel::Modules s_about_project_qr{};
 esp_err_t s_about_project_error = ESP_ERR_INVALID_STATE;
 #endif
 
@@ -1227,7 +1219,7 @@ void copy_qr_modules(esp_qrcode_handle_t handle)
         return;
     }
     const int side = esp_qrcode_get_size(handle);
-    if (side < 21 || side > kQrModulesMax) {
+    if (side < 21 || side > QrPanel::kMaxSide) {
         return;
     }
     s_encoding_target->side = static_cast<uint16_t>(side);
@@ -1243,7 +1235,7 @@ void copy_qr_modules(esp_qrcode_handle_t handle)
 
 // payload: Counted by the underlying library; never logged or published in snapshots.
 // qr: Receives compact modules, never a full RGB framebuffer.
-esp_err_t encode_qr(const char *payload, QrModules &qr)
+esp_err_t encode_qr(const char *payload, QrPanel::Modules &qr)
 {
     wipe(&qr, sizeof(qr));
     esp_qrcode_config_t config = ESP_QRCODE_CONFIG_DEFAULT();
@@ -2031,14 +2023,14 @@ esp_err_t action_label(OnboardingAction action, const char *&label)
         label = nullptr;
         break;
     case OnboardingAction::ShowQr:
-        label = s_home_wifi_flow ? "Download app" : kDeviceFirstSetup ? "App download QR" : "Show QR";
+        label = s_home_wifi_flow || kDeviceFirstSetup ? "Download app" : "Show QR";
         break;
     case OnboardingAction::OpenPairingGuide:
         label = "Tap to pair";
         break;
     case OnboardingAction::PairCody:
         label = s_home_wifi_flow && s_route == Route::Invitation05 ? wifi_menu_art::kPairText :
-            kDeviceFirstSetup ? "Show pairing QR" : "Pair Cody";
+            kDeviceFirstSetup ? "Pairing QR" : "Pair Cody";
         break;
     case OnboardingAction::AndroidApp:
         label = "Android";
@@ -2496,11 +2488,10 @@ esp_err_t prepare_relay_footer()
 esp_err_t prepare_codex_choice_button(OnboardingAction action, const char *label, bool enabled,
     CODY2D::CapsuleControl &control, CODY2D::TextLine &second)
 {
-    const bool connect = action == OnboardingAction::AcceptCodex;
-    const auto error = prepare_button(action, label, connect ? kCodexChoiceConnectBounds : kCodexChoiceSkipBounds,
-        enabled, false, control, second);
-    if (error == ESP_OK) UI::style_themed_button(control, onboarding_button_tone(action), standalone_ui_accent());
-    return error;
+    const auto index = action == OnboardingAction::AcceptCodex ? 0U : 1U;
+    second = {};
+    return UI::prepare_filled_button(control, Typography::secondary(), label, kCodexChoiceActions[index],
+        onboarding_button_tone(action), standalone_ui_accent(), enabled);
 }
 
 // action: Semantic pairing command or Options home navigation.
@@ -2600,8 +2591,8 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
         if (action == OnboardingAction::PairCody) {
             s_view.action_second_line = {};
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-            return UI::prepare_choice(s_view.action, Typography::system(), label, kHomePairButton,
-                standalone_ui_accent(), false, enabled, CODY2D::ActionIcon::Bluetooth);
+            return UI::prepare_filled_button(s_view.action, Typography::secondary(), label, kHomeWifiActions[0],
+                UI::ButtonTone::Secondary, standalone_ui_accent(), enabled, CODY2D::ActionIcon::Bluetooth);
 #else
             return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Bluetooth, UI::ButtonTone::Secondary,
                 kHomePairButton, enabled, s_view.action);
@@ -2618,23 +2609,28 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
                     s_startup_connection.presented.phase == StartupConnectionPhase::Ready ? "Continue" : "Use offline",
                     kFooterBounds, enabled, Icon::ChevronRight,
                     s_view.action, s_view.action_second_line);
-            return prepare_icon_pill(action, label, kOfflineLaterBounds, enabled, Icon::ChevronRight,
-                s_view.action, s_view.action_second_line);
+            s_view.action_second_line = {};
+            return UI::prepare_filled_button(s_view.action, Typography::secondary(), label, kOfflineActions[1],
+                onboarding_button_tone(action), standalone_ui_accent(), enabled);
         }
         if (s_home_wifi_flow && s_route == Route::Install06) {
             return prepare_button(action, label, kAppleButton, enabled, false,
                 s_view.action, s_view.action_second_line);
         }
         if (s_route == Route::Invitation05) {
-            return prepare_icon_pill(action, label, kGuidePairBounds, enabled, Icon::Bluetooth,
-                s_view.action, s_view.action_second_line);
+            s_view.action_second_line = {};
+            return UI::prepare_filled_button(s_view.action, Typography::secondary(), label, kPairingGuideActions[1],
+                onboarding_button_tone(action), standalone_ui_accent(), enabled, Icon::Bluetooth);
         }
         if (s_route == Route::Hello04 || s_route == Route::Install06) {
             const auto icon = s_route == Route::Hello04 ?
                 (s_first_run_intro == FirstRunIntro::Welcome ? Icon::ChevronRight : Icon::Wifi) : Icon::Bluetooth;
-            const auto bounds = s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect ?
-                kFirstRunNetworkBounds : single_action_bounds();
-            return prepare_icon_pill(action, label, bounds, enabled, icon,
+            if (s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect) {
+                s_view.action_second_line = {};
+                return UI::prepare_filled_button(s_view.action, Typography::secondary(), label, kFirstRunActions[0],
+                    onboarding_button_tone(action), standalone_ui_accent(), enabled, icon);
+            }
+            return prepare_icon_pill(action, label, single_action_bounds(), enabled, icon,
                 s_view.action, s_view.action_second_line);
         }
     }
@@ -2654,8 +2650,8 @@ esp_err_t prepare_action(OnboardingAction action, bool enabled)
         if (label && !card && !is_codex_event_route(s_route) && s_route != Route::Lost32 &&
             !(s_route == Route::ConnectCodex12 && action == OnboardingAction::Retry)) {
             s_view.action_second_line = {};
-            return UI::prepare_choice(s_view.action, Typography::system(), label, bounds, standalone_ui_accent(),
-                onboarding_button_tone(action) != UI::ButtonTone::Secondary, enabled);
+            return UI::prepare_filled_button(s_view.action, Typography::system(), label, bounds,
+                onboarding_button_tone(action), standalone_ui_accent(), enabled);
         }
 #endif
         error = prepare_button(action, label, bounds, enabled, card,
@@ -2684,10 +2680,9 @@ esp_err_t prepare_alternative(OnboardingAction action, bool enabled)
         return prepare_codex_choice_button(action, label, enabled, s_view.alternative, s_view.alternative_second_line);
     }
     if (s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect && action == OnboardingAction::Later) {
-        error = prepare_button(action, label, kFooterBounds, enabled, false,
-            s_view.alternative, s_view.alternative_second_line);
-        if (error == ESP_OK) UI::style_themed_button(s_view.alternative, onboarding_button_tone(action), standalone_ui_accent());
-        return error;
+        s_view.alternative_second_line = {};
+        return UI::prepare_filled_button(s_view.alternative, Typography::secondary(), label, kFirstRunActions[1],
+            onboarding_button_tone(action), standalone_ui_accent(), enabled);
     }
     if (kDeviceFirstSetup && s_route == Route::CodexReplace) {
         return prepare_saved_pc_action(action, enabled, s_view.alternative, s_view.alternative_second_line);
@@ -2695,8 +2690,8 @@ esp_err_t prepare_alternative(OnboardingAction action, bool enabled)
     if (s_home_wifi_flow && s_route == Route::Invitation05 && action == OnboardingAction::LocalWifi) {
         s_view.alternative_second_line = {};
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        return UI::prepare_choice(s_view.alternative, Typography::system(), label, kHomeLocalWifiButton,
-            standalone_ui_accent(), true, enabled, CODY2D::ActionIcon::Wifi);
+        return UI::prepare_filled_button(s_view.alternative, Typography::secondary(), label, kHomeWifiActions[1],
+            UI::ButtonTone::Positive, standalone_ui_accent(), enabled);
 #else
         return wifi_menu_art::prepare_choice(label, CODY2D::ActionIcon::Wifi, UI::ButtonTone::Positive,
             kHomeLocalWifiButton, enabled, s_view.alternative);
@@ -2707,12 +2702,14 @@ esp_err_t prepare_alternative(OnboardingAction action, bool enabled)
             s_view.alternative, s_view.alternative_second_line);
     }
     if (kDeviceFirstSetup && s_route == Route::Invitation05 && action == OnboardingAction::ShowQr) {
-        return prepare_icon_pill(action, label, kGuideDownloadBounds, enabled, CODY2D::ActionIcon::Qr,
-            s_view.alternative, s_view.alternative_second_line);
+        s_view.alternative_second_line = {};
+        return UI::prepare_filled_button(s_view.alternative, Typography::secondary(), label, kPairingGuideActions[0],
+            onboarding_button_tone(action), standalone_ui_accent(), enabled, CODY2D::ActionIcon::Qr);
     }
     if (kDeviceFirstSetup && s_route == Route::NetworkWait && action == OnboardingAction::NetworkSetup) {
-        return prepare_icon_pill(action, label, kOfflineSetupBounds, enabled, CODY2D::ActionIcon::Wifi,
-            s_view.alternative, s_view.alternative_second_line);
+        s_view.alternative_second_line = {};
+        return UI::prepare_filled_button(s_view.alternative, Typography::secondary(), label, kOfflineActions[0],
+            onboarding_button_tone(action), standalone_ui_accent(), enabled, CODY2D::ActionIcon::Wifi);
     }
     if (s_route == Route::SetupMenu) {
         if (kDeviceFirstSetup) {
@@ -2725,56 +2722,6 @@ esp_err_t prepare_alternative(OnboardingAction action, bool enabled)
         s_view.alternative, s_view.alternative_second_line);
 }
 
-// qr: Compact immutable module map from the encoder.
-// bounds: Route-owned square viewport; quiet zones and integer modules stay intact.
-// strip: Already clipped caller-owned content tile.
-// first_row: Logical y origin of the tile.
-// first_column: Logical x origin of the tile.
-// Exception: Rejects unsupported QR geometry before grid arithmetic or pixel writes.
-esp_err_t draw_qr_rows(const QrModules &qr, CODY2D::Rect bounds, CODY2D::Surface strip,
-                       uint16_t first_row, uint16_t first_column)
-{
-    if (qr.side == 0) {
-        return ESP_OK;
-    }
-    if (qr.side < 21 || qr.side > kQrModulesMax || (qr.side - 21U) % 4U != 0 ||
-        bounds.width != bounds.height || bounds.x + bounds.width > 466 || bounds.y + bounds.height > 466) {
-        ESP_LOGE(kTag, "QR module extent rejected: side=%u (%s)", qr.side, esp_err_to_name(ESP_ERR_INVALID_SIZE));
-        return ESP_ERR_INVALID_SIZE;
-    }
-    const uint16_t grid_side = qr.side + 2U * kQrQuietModules;
-    const uint16_t scale = bounds.width / grid_side;
-    if (scale == 0) {
-        ESP_LOGE(kTag, "QR viewport cannot fit side=%u (%s)", qr.side, esp_err_to_name(ESP_ERR_INVALID_SIZE));
-        return ESP_ERR_INVALID_SIZE;
-    }
-    const uint16_t inset = (bounds.width - grid_side * scale) / 2U;
-    const uint16_t top = std::max(first_row, bounds.y);
-    const uint16_t bottom = std::min<uint16_t>(first_row + strip.height, bounds.y + bounds.height);
-    const uint16_t left = std::max(first_column, bounds.x);
-    const uint16_t right = std::min<uint16_t>(first_column + strip.width, bounds.x + bounds.width);
-    if (left >= right) return ESP_OK;
-    for (uint16_t row = top; row < bottom; ++row) {
-        // Rows within one QR module are identical, including the quiet area.
-        if (row > top && row >= bounds.y + inset && (row - bounds.y - inset) % scale != 0) {
-            auto *output = strip.pixels + (row - first_row) * strip.stride + (left - first_column);
-            std::memcpy(output, output - strip.stride, (right - left) * sizeof(*output));
-            continue;
-        }
-        for (uint16_t column = left; column < right; ++column) {
-            const int module_x = (static_cast<int>(column) - bounds.x - inset) / scale - kQrQuietModules;
-            const int module_y = (static_cast<int>(row) - bounds.y - inset) / scale - kQrQuietModules;
-            const bool inside = column >= bounds.x + inset && row >= bounds.y + inset &&
-                module_x >= 0 && module_y >= 0 && module_x < qr.side && module_y < qr.side;
-            const uint32_t bit = inside ? module_y * qr.side + module_x : 0;
-            const bool dark = inside && (qr.bits[bit / 8U] & (1U << (bit % 8U))) != 0;
-            strip.pixels[(row - first_row) * strip.stride + column - first_column] =
-                CODY2D::rgb565_native_to_stored(dark ? Theme::qr_dark : Theme::qr_light, strip.byte_order);
-        }
-    }
-    return ESP_OK;
-}
-
 #if defined(CODY_DEVICE_UI_ONLY)
 // state: Immutable static project QR.
 // strip: Caller-owned content tile.
@@ -2784,8 +2731,8 @@ esp_err_t draw_qr_rows(const QrModules &qr, CODY2D::Rect bounds, CODY2D::Surface
 esp_err_t draw_about_project_rows(const void *state, CODY2D::Surface strip,
                                  uint16_t first_row, uint16_t first_column)
 {
-    const auto &qr = *static_cast<const QrModules *>(state);
-    return draw_qr_rows(qr, kAboutProjectBounds, strip, first_row, first_column);
+    const auto &qr = *static_cast<const QrPanel::Modules *>(state);
+    return QrPanel::draw_rows(qr, kAboutProjectBounds, strip, first_row, first_column);
 }
 #endif
 
@@ -3034,7 +2981,7 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
         if (panel_error != ESP_OK) return panel_error;
     }
     esp_err_t error = view.wifi_menu ? draw_wifi_menu(view, strip, first_row, first_column) :
-        draw_qr_rows(view.qr, view.qr_bounds, strip, first_row, first_column);
+        QrPanel::draw_rows(view.qr, view.qr_bounds, strip, first_row, first_column);
     if (view.qr.side != 0) return error;
     if (error == ESP_OK && (view.restart_mascot || view.startup_mascot)) {
         error = draw_pixel_avatar_rows(s_wifi_mascot, kRestartMascot, strip, first_row, first_column);
@@ -3079,9 +3026,7 @@ esp_err_t draw_content(const void *state, CODY2D::Surface strip,
         !(s_home_wifi_flow && s_route == Route::Pairing07)) {
         // Reveal the complete action atomically after the main line finishes.
         const bool settings_footer = s_route == Route::MakeItYours10 && view.action.caption.valid;
-        if (view.action.bracket_gap) {
-            error = UI::draw_text_action(view.action, strip, first_row, first_column, 16);
-        } else if (UI::has_button_face(view.action) || s_route == Route::Lost32 ||
+        if (UI::has_button_face(view.action) || s_route == Route::Lost32 ||
             (s_route == Route::ConnectCodex12 && s_codex_error_visible && view.action_id == OnboardingAction::Retry)) {
             error = CODY2D::draw_capsule_rows(view.action, strip, first_row, first_column);
         } else if (settings_footer) {
@@ -3297,8 +3242,8 @@ static esp_err_t attach_muse_setup(SceneFrame &scene)
             color ? "Cody's color" : "Connect to Wi-Fi", {111, 57, 244, 28}, Theme::text_bright, heading, 32);
         using Tone = UI::ButtonTone;
         const auto button = [&](size_t index, const char *label, CODY2D::Rect bounds, Tone tone) {
-            if (error == ESP_OK) error = UI::prepare_choice(s_muse_buttons[index], Typography::system(),
-                label, bounds, standalone_ui_accent(), tone == Tone::Positive, true);
+            if (error == ESP_OK) error = UI::prepare_filled_button(s_muse_buttons[index], Typography::system(),
+                label, bounds, tone, standalone_ui_accent(), true);
         };
         if (color) {
             button(0, s_muse_editing ? "Save" : "Next", kMuseNext, Tone::Positive);
@@ -3399,9 +3344,7 @@ esp_err_t attach_content(SceneFrame &scene)
                 static_cast<uint16_t>(kSetupOptionsBounds.y + kSetupOptionsBounds.height)};
         }
     } else if (s_route == Route::CodexChoice) {
-        content.bounds = {kCodexChoiceConnectBounds.x, s_view.lines[0].bounds.y,
-            static_cast<uint16_t>(kCodexChoiceConnectBounds.x + kCodexChoiceConnectBounds.width),
-            static_cast<uint16_t>(kCodexChoiceSkipBounds.y + kCodexChoiceSkipBounds.height)};
+        content.bounds = {73, s_view.lines[0].bounds.y, 393, 395};
         content.bottom_action_visible = false;
     } else if (s_route == Route::CodexReplace) {
         content.bottom_action_bounds = {153, 376, 313, 428};
@@ -3459,12 +3402,8 @@ esp_err_t attach_content(SceneFrame &scene)
                 static_cast<uint16_t>(icon.y + icon.height)};
         }
         if (s_route == Route::Invitation05) {
-            content.bounds = {kGuideDownloadBounds.x, kGuideCaptionTop,
-                static_cast<uint16_t>(kGuideDownloadBounds.x + kGuideDownloadBounds.width),
-                static_cast<uint16_t>(kGuideDownloadBounds.y + kGuideDownloadBounds.height)};
-            content.bottom_action_bounds = {kGuidePairBounds.x, kGuidePairBounds.y,
-                static_cast<uint16_t>(kGuidePairBounds.x + kGuidePairBounds.width),
-                static_cast<uint16_t>(kGuidePairBounds.y + kGuidePairBounds.height)};
+            content.bounds = {73, kGuideCaptionTop, 393, 398};
+            content.bottom_action_bounds = {239, 348, 393, 398};
             content.control_bounds[1] = content.bottom_action_bounds;
         } else if (s_route == Route::Install06) {
             content.bounds.top = 139;
@@ -3477,14 +3416,9 @@ esp_err_t attach_content(SceneFrame &scene)
     if (kDeviceFirstSetup && s_route == Route::NetworkWait && !s_startup_network_passive) {
         // The animated Muse has its own display layer. These slots belong to the
         // offline caption and its actions even when there is no static header icon.
-        content.bounds = {kOfflineSetupBounds.x, kOfflineHintTop,
-            static_cast<uint16_t>(kOfflineSetupBounds.x + kOfflineSetupBounds.width),
-            static_cast<uint16_t>(kOfflineSetupBounds.y + kOfflineSetupBounds.height)};
-        content.bottom_action_bounds = {kOfflineLaterBounds.x, kOfflineLaterBounds.y,
-            static_cast<uint16_t>(kOfflineLaterBounds.x + kOfflineLaterBounds.width),
-            static_cast<uint16_t>(kOfflineLaterBounds.y + kOfflineLaterBounds.height)};
-        content.control_bounds[0] = {kOfflineSetupBounds.x, kOfflineSetupBounds.y,
-            content.bounds.right, content.bounds.bottom};
+        content.bounds = {73, kOfflineHintTop, 393, 400};
+        content.bottom_action_bounds = {239, 350, 393, 400};
+        content.control_bounds[0] = {73, 350, 227, 400};
         content.control_bounds[1] = content.bottom_action_bounds;
     }
     if (kDeviceFirstSetup && s_route == Route::Online09) {
@@ -3498,13 +3432,9 @@ esp_err_t attach_content(SceneFrame &scene)
         // slots as the rest of the guide; controls remain in the footer.
         content.bounds = {83, 277, 383, kSingleActionBounds.y};
         if (s_route == Route::Hello04 && s_first_run_intro == FirstRunIntro::Connect) {
-            content.bottom_action_bounds = {kFooterBounds.x, kFooterBounds.y,
-                static_cast<uint16_t>(kFooterBounds.x + kFooterBounds.width),
-                static_cast<uint16_t>(kFooterBounds.y + kFooterBounds.height)};
+            content.bottom_action_bounds = {73, 350, 393, 400};
             content.control_bounds[0] = kBackDamage;
-            content.control_bounds[1] = {kFirstRunNetworkBounds.x, kFirstRunNetworkBounds.y,
-                static_cast<uint16_t>(kFirstRunNetworkBounds.x + kFirstRunNetworkBounds.width),
-                static_cast<uint16_t>(kFirstRunNetworkBounds.y + kFirstRunNetworkBounds.height)};
+            content.control_bounds[1] = content.bottom_action_bounds;
         }
     }
     if (s_view.startup_mascot) {
@@ -3825,8 +3755,8 @@ esp_err_t prepare_quick_guide_content(SceneFrame &scene)
         auto &close = s_view.preferences[0];
         close = {};
         close.action = OnboardingAction::BackToSettings;
-        const auto caption_error = UI::prepare_choice(close.control, Typography::system(), "Close guide",
-            {137, 310, 192, 48}, standalone_ui_accent(), true, !s_command_pending);
+        const auto caption_error = UI::prepare_filled_button(close.control, Typography::system(), "Close guide",
+            {137, 310, 192, 48}, UI::ButtonTone::Primary, standalone_ui_accent(), !s_command_pending);
         if (caption_error != ESP_OK) return caption_error;
         s_view.preference_count = 1;
         return prepare_action(OnboardingAction::None, false);
@@ -3949,27 +3879,13 @@ esp_err_t prepare_maintenance_content(SceneFrame &scene)
         const OnboardingAction actions[]{OnboardingAction::Cancel,
             restart ? OnboardingAction::ConfirmRestart : OnboardingAction::ConfirmFactoryReset};
         const char *labels[]{"Cancel", restart ? "Restart device" : "Factory reset"};
-        const CODY2D::Rect bounds[]{kResetCancelBounds, kResetConfirmBounds};
         for (size_t index = 0; index < std::size(actions); ++index) {
             auto &row = s_view.preferences[index];
             row = {};
             row.action = actions[index];
-            CODY2D::TextLine unused{};
-            auto error = prepare_button(row.action, labels[index], bounds[index], true, false, row.control, unused);
-            if (error == ESP_OK) {
-                row.control.icon = index == 0 ? CODY2D::ActionIcon::Close : CODY2D::ActionIcon::Check;
-                row.control.icon_color = index == 0 ? kPairingCaption :
-                    restart ? Theme::accent_cyan : Theme::accent_error_icon;
-                row.control.icon_center = {static_cast<int16_t>(bounds[index].x + 18U),
-                    static_cast<int16_t>(bounds[index].y + bounds[index].height / 2U)};
-                error = CODY2D::prepare_text_line(SceneData::body_font,
-                    {labels[index], static_cast<uint16_t>(std::strlen(labels[index]))},
-                    {static_cast<int16_t>(bounds[index].x + 48U),
-                     static_cast<int16_t>(bounds[index].y + (bounds[index].height - SceneData::body_font.height) / 2U)},
-                    kPairingTitle, row.control.caption);
-            }
+            const auto error = UI::prepare_filled_button(row.control, Typography::secondary(), labels[index],
+                kMaintenanceActions[index], onboarding_button_tone(row.action), standalone_ui_accent(), true);
             if (error != ESP_OK) return error;
-            UI::style_themed_button(row.control, onboarding_button_tone(row.action), standalone_ui_accent());
             ++s_view.preference_count;
         }
         return prepare_action(OnboardingAction::None, false);
@@ -4888,7 +4804,12 @@ esp_err_t prepare_options_content(SceneFrame &scene,
     if (s_options_page == OptionsPage::Alarms && kDeviceFirstSetup) {
         error = UI::prepare_text(Typography::secondary(), "When your allowance drops to",
             {kPreferenceLeft, 221, kPreferenceWidth, 28}, Theme::text_secondary, s_view.lines[0], 32);
-        if (error == ESP_OK) error = UI::prepare_text_with_fallback(Typography::system(), "70%, 50%, 20%, 10% or 5%",
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        constexpr char thresholds[] = "50%, 25%, 20%, 10% or 5%";
+#else
+        constexpr char thresholds[] = "70%, 50%, 20%, 10% or 5%";
+#endif
+        if (error == ESP_OK) error = UI::prepare_text_with_fallback(Typography::system(), thresholds,
             {kPreferenceLeft, 250, kPreferenceWidth, 32}, Theme::text_bright, s_view.lines[1], 32, &Typography::secondary());
         if (error != ESP_OK) return error;
         s_view.line_count = 2;
@@ -5929,10 +5850,11 @@ esp_err_t enter_route(Route route, SceneFrame &scene, const LUNASHELL::WifiSnaps
             route == Route::SetupMenu ? OnboardingAction::ConnectCodex : OnboardingAction::NetworkSetup;
         if (route == Route::CodexChoice) {
             const auto hint_top = static_cast<uint16_t>(prepared.title.bounds.y + prepared.title.bounds.height);
-            if (hint_top >= kCodexChoiceConnectBounds.y) return ESP_ERR_INVALID_SIZE;
-            const auto hint_height = static_cast<uint16_t>(kCodexChoiceConnectBounds.y - hint_top);
+            constexpr uint16_t hint_bottom = 285;
+            if (hint_top >= hint_bottom) return ESP_ERR_INVALID_SIZE;
+            const auto hint_height = static_cast<uint16_t>(hint_bottom - hint_top);
             error = UI::prepare_text(Typography::secondary(), "Use the same Wi-Fi as your PC",
-                {kCodexChoiceConnectBounds.x, hint_top, kCodexChoiceConnectBounds.width, hint_height},
+                {93, hint_top, 280, hint_height},
                 kPairingCaption, s_view.lines[0], 31);
             if (error == ESP_OK) {
                 s_view.line_count = 1;
@@ -7473,7 +7395,7 @@ esp_err_t update_timeout_cleanup(SceneFrame &scene,
 // bounds: Logical QR viewport. strip, row and column identify the newly drawn tile.
 esp_err_t draw_openai_setup_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column)
 {
-    return draw_qr_rows(s_view.qr, bounds, strip, row, column);
+    return QrPanel::draw_rows(s_view.qr, bounds, strip, row, column);
 }
 
 // No parameters. Exception: Return the startup encoder result before starting an authorization.
@@ -7490,12 +7412,7 @@ esp_err_t codex_pairing_qr_status()
 esp_err_t draw_codex_pairing_qr(CODY2D::Rect bounds, CODY2D::Surface strip, uint16_t row, uint16_t column)
 {
     if (s_device_login_error != ESP_OK) return s_device_login_error;
-    const auto &qr = s_device_login_qr;
-    const uint16_t modules = qr.side + 2U * kQrQuietModules;
-    const uint16_t used_side = (bounds.width / modules) * modules;
-    const uint16_t inset = (bounds.width - used_side) / 2U;
-    return draw_qr_rows(qr, {static_cast<uint16_t>(bounds.x + inset), static_cast<uint16_t>(bounds.y + inset),
-        used_side, used_side}, strip, row, column);
+    return QrPanel::draw_rows(s_device_login_qr, bounds, strip, row, column, true);
 }
 #endif
 
@@ -8395,16 +8312,8 @@ esp_err_t draw_local_wifi_rows(const void *state, CODY2D::Surface strip,
 esp_err_t prepare_local_wifi_button(const char *label, CODY2D::Rect bounds, bool enabled,
     CODY2D::CapsuleControl &control, UI::ButtonTone tone = UI::ButtonTone::Secondary)
 {
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    const bool paired = s_local_wifi.failure_visible && local_wifi_password_retry(s_local_wifi);
-    return UI::prepare_choice(control, Typography::system(), label, bounds, standalone_ui_accent(),
-        tone == UI::ButtonTone::Positive || (!paired && !s_local_wifi.confirm.caption.valid),
-        enabled);
-#else
-    const auto error = UI::prepare_keyboard_action(control, Typography::system(), label, bounds, tone, 32);
-    if (error == ESP_OK) control.enabled = enabled;
-    return error;
-#endif
+    return UI::prepare_filled_button(control, Typography::system(), label, bounds, tone,
+        standalone_ui_accent(), enabled);
 }
 
 // scene: Receives the retained Wi-Fi view and its complete control bounds.
@@ -8499,7 +8408,8 @@ esp_err_t attach_local_wifi(SceneFrame &scene)
             if (error == ESP_OK) error = prepare_local_wifi_button(password_retry ?
                 ScreenText::kShowNetworks : scan_label,
                 show_selection ? WifiLayout::kSelectedScan : WifiLayout::kScan,
-                !s_command_pending, view.scan);
+                !s_command_pending, view.scan, view.confirm.caption.valid ? UI::ButtonTone::Secondary :
+                    UI::ButtonTone::Primary);
         } else if (error == ESP_OK && view.page == LocalWifiPage::ConfirmOpen) {
             error = prepare_local_wifi_button(ScreenText::kConnect, WifiLayout::kOpenConfirmation, true,
                 view.confirm, UI::ButtonTone::Positive);
@@ -8922,9 +8832,10 @@ esp_err_t handle_local_wifi_touch(SceneFrame &scene, CODY2D::Point point, bool p
     const auto hit = [&](CODY2D::Point p) -> LocalWifiControl {
         if (back.contains(p)) return LocalWifiControl::Back;
         if (view.page == LocalWifiPage::Networks) {
-            for (size_t i = 0; i < std::size(view.rows); ++i) {
-                if (FlatMenuRow::contains(view.rows[i], p)) return static_cast<LocalWifiControl>(i);
-            }
+            const auto count = std::size(view.rows);
+            const auto row = FlatMenu::row_at(count, p,
+                [&](size_t index) -> const CODY2D::CapsuleControl & { return view.rows[index]; });
+            if (row < count) return static_cast<LocalWifiControl>(row);
             if (view.scan.caption.valid && CODY2D::capsule_contains(view.scan, p)) return LocalWifiControl::Scan;
         }
         if (view.confirm.caption.valid && CODY2D::capsule_contains(view.confirm, p)) {
@@ -12682,12 +12593,9 @@ esp_err_t handle_onboarding_touch(SceneFrame &scene, CODY2D::Point point,
             return ESP_OK;
         }
         if (s_route == Route::MakeItYours10 && s_view.actions_visible && !s_command_pending) {
-            for (uint8_t index = 0; index < s_view.preference_count; ++index) {
-                if (FlatMenuRow::contains(s_view.preferences[index].control, point)) {
-                    s_options_tap_admitted = true;
-                    break;
-                }
-            }
+            const auto count = s_view.preference_count;
+            s_options_tap_admitted = FlatMenu::row_at(count, point,
+                [](size_t index) -> const CODY2D::CapsuleControl & { return s_view.preferences[index].control; }) < count;
         }
         const bool choice_route = s_route == Route::CodexChoice || s_route == Route::SetupMenu ||
             s_route == Route::NetworkWait || s_route == Route::CodexReplace || s_route == Route::CodexForget ||

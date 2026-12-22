@@ -33,6 +33,7 @@ struct ResetCountdownView {
     int16_t utc_offset_minutes = 0;
     bool local_time = false;
     bool saved = false;
+    bool quota_hidden = false;
 };
 
 // The display owner retains all borrowed text and tile faces through frame retirement.
@@ -48,12 +49,17 @@ struct ResetCountdownPresentation {
     };
     std::array<Tile, 4> tiles{};
     std::array<Caption, 8> captions{};
+    std::array<CODY2D::TextLine, 6> quota_digits{};
+    char quota_text[7]{};
+    Caption reset_date{};
+    Caption reset_time{};
     ResetCountdownView view{};
     const CODY2D::MonoFont *title_font = nullptr;
     const CODY2D::MonoFont *body_font = nullptr;
     uint32_t revision = 0;
     uint8_t tile_count = 0;
     uint8_t caption_count = 0;
+    uint8_t quota_digit_count = 0;
     bool valid = false;
 };
 static_assert(sizeof(ResetCountdownPresentation) <= 2048,
@@ -82,16 +88,6 @@ bool reset_countdown_ring_visible(const ResetCountdownPresentation &presentation
 // Exception: Returns the original surface error or rejects a tile outside the canvas.
 esp_err_t draw_reset_countdown_ring_rows(uint16_t remaining,
     CODY2D::Surface strip, uint16_t first_row, uint16_t first_column = 0);
-
-// remaining: Canonical remaining allowance in basis points, or zero to omit its arc.
-// battery_percent: Canonical charge from zero to 100, or -1 to omit its ring.
-// strip: Borrowed RGB565 tile carrying original stride and storage byte order.
-// first_row: Logical y of the tile.
-// first_column: Logical x of the tile.
-// opacity: Whole-ring visibility for temporary QR chrome.
-// Exception: Returns the original surface error or rejects invalid values and canvas bounds.
-esp_err_t draw_device_perimeter_rows(uint16_t remaining, int8_t battery_percent,
-    CODY2D::Surface strip, uint16_t first_row, uint16_t first_column, uint8_t opacity = 255);
 
 // presentation: Immutable screen and exact remaining basis points.
 // strip: Borrowed RGB565 tile carrying original stride and storage byte order.

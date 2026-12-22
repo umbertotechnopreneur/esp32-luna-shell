@@ -22,12 +22,13 @@ public:
     // reset_local: Optional local projection of the same reset instant from the time owner.
     // saved: Historical allowance selected explicitly by the offline dashboard.
     // settled_local_date: Prefer an available local date for a single non-animated capture.
+    // quota_hidden: Hide the percentage reel during the off phase of its alert.
     // Exception: Returns the original font, layout or frame preparation error.
     esp_err_t prepare(const LUNASHELL::CodexWeeklyLimitSnapshot &allowance,
                       const LUNASHELL::ClockSnapshot &clock, int64_t animation_time_us,
                       const CODY2D::MonoFont &title_font, const CODY2D::MonoFont &body_font,
                       SceneContent &content, const LUNASHELL::ClockLocalCalendar *reset_local = nullptr,
-                      bool saved = false, bool settled_local_date = false);
+                      bool saved = false, bool settled_local_date = false, bool quota_hidden = false);
 
     // No parameters. Retires the animation before the route leaves or reopens.
     void reset_animation();

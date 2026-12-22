@@ -1,4 +1,6 @@
 #include "CODY_device_view.hpp"
+#include "CODY_button_group.hpp"
+#include "CODY_screen_content.hpp"
 #include "CODY_screen_resources.hpp"
 #include "CODY_title_style.hpp"
 #include "CODY_typography.hpp"
@@ -39,11 +41,9 @@ constexpr CODY2D::Rect kVoiceResultDetail{73, 294, 320, 28};
 static_assert(kVoiceDetail.y + kVoiceDetail.height <= kVoiceRibbonDamageTop,
     "Dictation captions must stay above the animation band");
 constexpr CODY2D::Rect kSingleAction{103, 269, 260, 50};
-constexpr CODY2D::Rect kFirstAction{103, 255, 260, 50};
-constexpr CODY2D::Rect kSecondAction{103, 322, 260, 50};
+constexpr auto kFooterActions = UI::footer_action_row(330);
 constexpr CODY2D::Rect kDashboardSingleAction{113, 288, 240, 72};
-constexpr CODY2D::Rect kDashboardFirstAction{73, 260, 154, 104};
-constexpr CODY2D::Rect kDashboardSecondAction{239, 260, 154, 104};
+constexpr auto kDashboardActions = UI::footer_action_row(260, 104);
 constexpr uint16_t kWhite = UI::Palette::text;
 constexpr uint16_t kAccent = UI::Palette::cyan;
 constexpr uint16_t kMuted = UI::Palette::muted;
@@ -121,14 +121,8 @@ esp_err_t draw_message_rows(const void *state, CODY2D::Surface strip, uint16_t f
         if (error != ESP_OK) return error;
     }
 #endif
-    for (const auto &line : plain.captions) {
-        if (line.valid) {
-            const auto error = CODY2D::draw_text_rows(line, line.text.length, strip, first_row, first_column);
-            if (error != ESP_OK) {
-                return error;
-            }
-        }
-    }
+    const auto captions = ScreenContent::draw_lines(plain.captions, strip, first_row, first_column);
+    if (captions != ESP_OK) return captions;
     for (const auto &action : plain.actions) {
         if (action.enabled) {
             const esp_err_t error = UI::draw_text_action(action, strip, first_row, first_column);
@@ -146,14 +140,10 @@ esp_err_t draw_message_rows(const void *state, CODY2D::Surface strip, uint16_t f
 void attach_message(const PlainView &plain, DeviceFrameContent &frame)
 {
     const bool qr = plain.layout == DeviceMessageLayout::CodexPairingQr;
-    frame.content.bounds = qr ?
-        DamageRect{kPairingQrBounds.x, kPairingQrBounds.y, 393, 393} : kMessageBounds;
+    const auto bounds = qr ? DamageRect{kPairingQrBounds.x, kPairingQrBounds.y, 393, 393} : kMessageBounds;
+    ScreenContent::bind(frame.content, bounds, &plain, plain.revision, draw_message_rows, plain.title);
     if (qr) frame.content.bottom_action_bounds = {kPairingTimer.x, kPairingTimer.y,
         kPairingTimer.x + kPairingTimer.width, kPairingTimer.y + kPairingTimer.height};
-    frame.content.revision = plain.revision;
-    frame.content.state = &plain;
-    frame.content.draw_rows = draw_message_rows;
-    frame.content.heading = plain.title;
 }
 
 // plain: Retains the original device code, including any separators, until frame retirement.
@@ -168,7 +158,10 @@ esp_err_t prepare_pairing_step(PlainView &plain)
 
     const auto accent = standalone_ui_accent();
     const bool code = plain.layout == DeviceMessageLayout::CodexPairingCode;
+    const bool first = text[3][0] != '\0';
     const bool second = text[4][0] != '\0';
+    const bool two_actions = first && second && !code;
+    const auto &action_font = two_actions ? Typography::secondary() : Typography::system();
     const auto &prominent = code ? Typography::monospace_large() : Typography::system();
     auto error = UI::prepare_text_with_fallback(prominent, text[1].data(), {73, 149, 320, 50},
         code ? UI::ElectricBlue::ink : accent, plain.captions[0], 31, &Typography::monospace());
@@ -176,13 +169,18 @@ esp_err_t prepare_pairing_step(PlainView &plain)
         {73, 209, 320, 28}, UI::ElectricBlue::ink, plain.captions[1], 31);
     if (error == ESP_OK && text[5][0]) error = UI::prepare_text(Typography::secondary(), text[5].data(),
         {73, 237, 320, 28}, UI::ElectricBlue::ink, plain.captions[2], 31);
-    if (error == ESP_OK && text[3][0]) error = UI::prepare_choice(plain.actions[0], Typography::system(), text[3].data(),
-        {103, static_cast<uint16_t>(second ? 276 : 298), 260, 52}, accent, true, true);
-    if (error == ESP_OK && second) error = UI::prepare_choice(plain.actions[1], Typography::system(),
-        text[4].data(), code ? CODY2D::Rect{85, 330, 190, 50} : CODY2D::Rect{123, 330, 220, 50},
-        accent, false, true);
-    if (error == ESP_OK && code) error = UI::prepare_choice(plain.actions[2], Typography::system(),
-        "Menu", {281, 330, 100, 50}, accent, false, true);
+    if (error == ESP_OK && first)
+        error = UI::prepare_filled_button(plain.actions[0], action_font, text[3].data(),
+            two_actions ? kFooterActions[0] : CODY2D::Rect{103, static_cast<uint16_t>(code ? 276 : 298), 260, 52},
+            UI::ButtonTone::Primary, accent, true);
+    if (error == ESP_OK && second)
+        error = UI::prepare_filled_button(plain.actions[1], action_font, text[4].data(),
+            code ? CODY2D::Rect{85, 330, 190, 50} :
+                two_actions ? kFooterActions[1] : CODY2D::Rect{123, 330, 220, 50},
+            UI::ButtonTone::Secondary, accent, true);
+    if (error == ESP_OK && code)
+        error = UI::prepare_filled_button(plain.actions[2], Typography::system(), "Menu", {281, 330, 100, 50},
+            UI::ButtonTone::Secondary, accent, true);
     return error;
 }
 
@@ -631,15 +629,14 @@ esp_err_t prepare_device_message(DeviceView &view, DeviceFrameContent &frame,
     const bool two_actions = plain.text[3][0] != '\0' && plain.text[4][0] != '\0';
     const bool dashboard_actions = layout == DeviceMessageLayout::Dashboard;
     const auto single_bounds = dashboard_actions ? kDashboardSingleAction : kSingleAction;
-    const auto first_bounds = dashboard_actions ? kDashboardFirstAction : kFirstAction;
-    const auto second_bounds = dashboard_actions ? kDashboardSecondAction : kSecondAction;
+    const auto &footer = dashboard_actions ? kDashboardActions : kFooterActions;
     const auto primary = voice_layout ? UI::ButtonTone::Positive : UI::ButtonTone::Primary;
     const auto secondary = voice_layout ? UI::ButtonTone::Attention : UI::ButtonTone::Secondary;
     if (error == ESP_OK) {
-        error = prepare_action(plain.text[3].data(), two_actions ? first_bounds : single_bounds, primary, plain.actions[0]);
+        error = prepare_action(plain.text[3].data(), two_actions ? footer[0] : single_bounds, primary, plain.actions[0]);
     }
     if (error == ESP_OK) {
-        error = prepare_action(plain.text[4].data(), two_actions ? second_bounds : single_bounds, secondary, plain.actions[1]);
+        error = prepare_action(plain.text[4].data(), two_actions ? footer[1] : single_bounds, secondary, plain.actions[1]);
     }
     if (dashboard_actions && !two_actions) {
         for (auto &action : plain.actions) {
@@ -703,10 +700,11 @@ int device_action_at(const DeviceView &view, CODY2D::Point point)
 // data: Current read-only device model projection.
 // now_us: Monotonic time for countdown and title freshness.
 // vouchers: Live expiry viewport for Credits, empty on other routes.
+// quota_hidden: Off phase of the Meter percentage alert.
 // Exception: Returns the original preparation or unsupported screen error.
 esp_err_t prepare_device_dashboard(DeviceView &view, DeviceFrameContent &frame,
     WidgetScreen screen, TokenHistoryInterval interval, const DeviceDashboardData &data, int64_t now_us,
-    const VoucherList &vouchers)
+    const VoucherList &vouchers, bool quota_hidden)
 {
     frame = {};
     if (screen == WidgetScreen::Device) {
@@ -722,7 +720,7 @@ esp_err_t prepare_device_dashboard(DeviceView &view, DeviceFrameContent &frame,
     if (screen == WidgetScreen::Reset) {
         const bool saved = device_saved_page_epoch(data, screen) > 0;
         return view.countdown.prepare(saved ? data.saved.weekly : data.weekly, data.clock, now_us,
-            title_font, body_font, frame.content, &data.reset_local, saved);
+            title_font, body_font, frame.content, &data.reset_local, saved, false, quota_hidden);
     }
 
     if (screen == WidgetScreen::Context) {

@@ -40,6 +40,18 @@
       "coverage_bits": 4,
       "coverage_bytes": 19200,
       "coverage_sha256": "79e34ebf890ce5ed55881b7707dc338c64fb856c5fbdb8ad081956c0b5e305ab"
+    },
+    "small_roller_font": {
+      "pixel_size": 16,
+      "first_character": 32,
+      "character_count": 95,
+      "width": 18,
+      "height": 21,
+      "advance": 18,
+      "row_bytes": 9,
+      "coverage_bits": 4,
+      "coverage_bytes": 17955,
+      "coverage_sha256": "23157ec8b16b7f1db00a2dd4f3ddbd3c245e2068166ef1229142c1722e875f9c"
     }
   }
 }

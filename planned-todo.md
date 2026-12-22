@@ -23,6 +23,16 @@ Activate a stable ID in [TODO.md](TODO.md) before starting deferred work.
 
 Promoted to active work after 1C. The source checkpoint adds the temporary HTTPS configuration page and restores the original offline Home screensaver. Build, browser and board acceptance remain open in the [active 1C.1 checklist](TODO.md#standalone-1c1-on-the-175c). The next implementation milestone is 1D, the first recorded exchange. [Standalone project](docs/cody/standalone-voice-design.md#milestone-1c1--local-web-setup)
 
+## CODY-STANDALONE-METER — Voucher expiry
+
+The [Standalone Meter layout](docs/cody/layout.md#standalone-navigation)
+covers the weekly quota, reset, reported credits and scrollable Model costs.
+The direct authenticated usage source currently imports quota, reset and
+balance. Add voucher expiry when that source provides a confirmed current
+observation. If more than one active voucher has a date, show the earliest
+expiry. The snapshot and presentation must distinguish unavailable data,
+zero vouchers and a voucher with no expiry.
+
 ## CODY-NEXT - Domain model and Muse implementation plan
 
 This is the implementation plan for Cody's multi-chat domain model and Muse

@@ -103,6 +103,10 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LUNA_SHELL_CODY_STANDALONE)
         "src/runtime/CODY_recorded_voice.cpp"
         "src/runtime/CODY_recorded_voice_client.cpp"
         "src/scenes/CODY_openai_setup_view.cpp")
+    # GTS Root R4 and GlobalSign ECC Root CA - R4 from the SDK trust store.
+    # Fingerprints match https://pki.goog/repo/cps/5.22/GTS-CPS.html.
+    target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/tls/meter-roots.pem" TEXT
+        RENAME_TO "cody_meter_trusted_roots")
     foreach(slide IN ITEMS controls tilt personalize wifi codex)
         target_add_binary_data(${COMPONENT_LIB}
             "${PROJECT_DIR}/assets/cody/onboarding/generated/oobe-${slide}.rgb565" BINARY

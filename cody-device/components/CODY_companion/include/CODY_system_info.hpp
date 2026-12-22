@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "CODY_metric_readout.hpp"
 #include "CODY_scene.hpp"
 #include "CODY_widget_state.hpp"
 
@@ -63,14 +64,9 @@ struct SystemInfoPresentation {
         char text[32]{};
         CODY2D::TextLine line{};
     };
-    struct Bar {
-        CODY2D::Rect bounds{};
-        uint16_t top = 0;
-        uint16_t bottom = 0;
-    };
 
     std::array<Caption, 14> captions{};
-    std::array<Bar, 10> bars{};
+    std::array<MetricReadout::Bar, 10> bars{};
     Values values{};
     const CODY2D::MonoFont *title_font = nullptr;
     const CODY2D::MonoFont *body_font = nullptr;

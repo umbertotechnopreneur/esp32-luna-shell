@@ -42,7 +42,7 @@ struct CapsuleControl {
     uint16_t lip_color = 0;
     uint8_t lip_height = 0; // Zero keeps a flat face. The lip stays in the full touch bounds.
     uint16_t border_bottom_color = 0; // Zero keeps a uniform border.
-    uint8_t bracket_gap = 0; // Space reserved at each end of a selected text action, zero for plain text.
+    uint8_t border_width = 2; // Inset in logical pixels when a border color is present.
 };
 
 // control: Immutable logical bounds, palette role and optional prepared caption.

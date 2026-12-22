@@ -235,7 +235,8 @@ inline void style_raised_button(CODY2D::CapsuleControl &control, ButtonTone tone
 
 // control: Prepared action whose hit target and caption are retained.
 // tone: Visual role of this action.
-// accent: Active Standalone palette color; zero uses the legacy material.
+// accent: Active Standalone palette color; zero uses the raised material.
+// Exception: None. The caller supplies admitted control bounds.
 inline void style_themed_button(CODY2D::CapsuleControl &control, ButtonTone tone, uint16_t accent)
 {
     if (!accent) {
@@ -245,25 +246,16 @@ inline void style_themed_button(CODY2D::CapsuleControl &control, ButtonTone tone
     if (tone == ButtonTone::Destructive) accent = Theme::accent_error_icon;
     if (tone == ButtonTone::Attention) accent = Theme::accent_warm;
     const bool primary = tone == ButtonTone::Primary || tone == ButtonTone::Positive;
-    control.top_color = control.bottom_color = ElectricBlue::tint(accent, primary ? 88 : 35);
-    control.border_color = primary ? accent : ElectricBlue::tint(accent, 140);
-    control.border_bottom_color = ElectricBlue::tint(accent, primary ? 142 : 80);
+    control.top_color = ElectricBlue::tint(accent, primary ? 112 : 62);
+    control.bottom_color = ElectricBlue::tint(accent, primary ? 70 : 33);
+    control.border_color = primary ? accent : ElectricBlue::tint(accent, 160);
+    control.border_bottom_color = ElectricBlue::tint(accent, primary ? 166 : 105);
+    control.border_width = 1;
     control.lip_height = 0;
-    control.caption.color = control.icon_color = ElectricBlue::ink;
-}
-
-// Use the keyboard submit geometry and center the caption above the key's lip.
-inline esp_err_t prepare_keyboard_action(CODY2D::CapsuleControl &control, const CODY2D::MonoFont &font,
-    const char *label, CODY2D::Rect bounds, ButtonTone tone, size_t maximum)
-{
-    if (bounds.height <= kRaisedButtonLipHeight) return ESP_ERR_INVALID_SIZE;
-    control = CODY2D::CapsuleControl{bounds};
-    control.corner_radius = std::min<uint16_t>(kKeyboardActionRadius, bounds.height / 2U);
-    auto face = bounds;
-    face.height -= kRaisedButtonLipHeight;
-    const auto error = prepare_text(font, label, face, raised_button_ink(tone), control.caption, maximum);
-    if (error == ESP_OK) style_raised_button(control, tone);
-    return error;
+    if (control.corner_radius == 0) {
+        control.corner_radius = std::min<uint16_t>(17, control.bounds.height / 2U);
+    }
+    control.caption.color = control.icon_color = control.enabled ? ElectricBlue::ink : ElectricBlue::muted;
 }
 
 // Existing content-view gradients; these are distinct from the setup palette roles.
@@ -325,33 +317,6 @@ inline bool has_button_face(const CODY2D::CapsuleControl &control)
     return control.lip_height != 0 || control.border_bottom_color != 0;
 }
 
-// control: Centered label, optionally preceded by a 24 px icon. The gap includes the bracket.
-// strip: Borrowed native tile.
-// first_row: Tile y origin.
-// first_column: Tile x origin.
-// Exception: Returns the first native fill failure.
-inline esp_err_t draw_choice_brackets(const CODY2D::CapsuleControl &control, CODY2D::Surface strip,
-    uint16_t first_row, uint16_t first_column)
-{
-    const auto &label = control.caption.bounds;
-    const int start = control.icon == CODY2D::ActionIcon::None ? label.x : control.icon_center.x - 12;
-    const int left = start - control.bracket_gap;
-    const int right = label.x + label.width + control.bracket_gap;
-    const int top = label.y + (static_cast<int>(label.height) - 20) / 2;
-    if (first_row >= top + 20 || first_row + strip.height <= top) return ESP_OK;
-    for (int side = 0; side < 2; ++side) {
-        const auto x = static_cast<uint16_t>(side ? right - 6 : left);
-        const auto stem = static_cast<uint16_t>(side ? right - 2 : left);
-        const auto y = static_cast<uint16_t>(top);
-        for (const auto part : {CODY2D::Rect{stem, y, 2, 20}, CODY2D::Rect{x, y, 6, 2},
-                CODY2D::Rect{x, static_cast<uint16_t>(y + 18), 6, 2}}) {
-            const auto error = fill_rows(strip, first_row, first_column, part, control.caption.color);
-            if (error != ESP_OK) return error;
-        }
-    }
-    return ESP_OK;
-}
-
 // control: Prepared face, optional existing icon and unchanged interaction geometry.
 // strip: Borrowed RGB565 tile.
 // first_row: Logical tile y origin.
@@ -367,45 +332,47 @@ inline esp_err_t draw_text_action(const CODY2D::CapsuleControl &control, CODY2D:
         const auto error = CODY2D::draw_capsule_rows(face, strip, first_row, first_column);
         return error == ESP_OK ? draw_action_icon(control, strip, first_row, first_column, icon_size) : error;
     }
-    auto error = draw_action_icon(control, strip, first_row, first_column, icon_size);
-    if (error == ESP_OK && control.enabled && control.bracket_gap)
-        error = draw_choice_brackets(control, strip, first_row, first_column);
+    const auto error = draw_action_icon(control, strip, first_row, first_column, icon_size);
     if (error != ESP_OK || !control.caption.valid) return error;
     return CODY2D::draw_text_rows(control.caption, control.caption.text.length, strip, first_row, first_column);
 }
 
-// control: Receives a flat action with a complete touch target, including the unpainted space.
-// font: Native label font.
-// label: Text borrowed until frame retirement.
-// bounds: Full action area.
-// accent: Active theme.
-// primary: Emphasize the main choice.
-// enabled: Touch admission.
-// icon: Optional original 24 px glyph, centered together with the label.
-// Exception: Reports invalid bounds or an unrenderable caption.
-inline esp_err_t prepare_choice(CODY2D::CapsuleControl &control, const CODY2D::MonoFont &font,
-    const char *label, CODY2D::Rect bounds, uint16_t accent, bool primary, bool enabled,
+// control: Receives the shared filled action and its touch geometry.
+// font: Immutable native glyphs.
+// label: Caption retained through frame retirement.
+// bounds: Complete control rectangle.
+// tone: Visual priority of the action.
+// accent: Active Standalone theme color, or zero for the raised material.
+// enabled: Whether the control admits touch.
+// icon: Optional existing 24-pixel glyph preceding the label.
+// Exception: Returns the original caption or geometry failure.
+inline esp_err_t prepare_filled_button(CODY2D::CapsuleControl &control, const CODY2D::MonoFont &font,
+    const char *label, CODY2D::Rect bounds, ButtonTone tone, uint16_t accent, bool enabled,
     CODY2D::ActionIcon icon = CODY2D::ActionIcon::None)
 {
-    const uint16_t prefix = icon == CODY2D::ActionIcon::None ? 0 : 32;
-    if (bounds.width <= prefix || bounds.height < 20) return ESP_ERR_INVALID_SIZE;
+    constexpr uint16_t icon_size = 24;
+    constexpr uint16_t icon_gap = 8;
+    const uint16_t prefix = icon == CODY2D::ActionIcon::None ? 0 : icon_size + icon_gap;
+    if (bounds.height < 20 || bounds.width < bounds.height || bounds.width <= prefix)
+        return ESP_ERR_INVALID_SIZE;
+
     control = CODY2D::CapsuleControl{bounds};
     control.enabled = enabled;
+    if (!accent) control.corner_radius = std::min<uint16_t>(kKeyboardActionRadius, bounds.height / 2U);
+    style_themed_button(control, tone, accent);
     auto slot = bounds;
+    slot.height -= control.lip_height;
     slot.x += prefix;
     slot.width -= prefix;
-    const auto color = !enabled ? ElectricBlue::muted : primary ?
-        CODY2D::blend_rgb565(ElectricBlue::ink, accent, 38) : ElectricBlue::rgb565(0xb5bfd4);
-    const auto error = prepare_text(font, label, slot, color, control.caption, 32);
+    if (prefix && slot.height < icon_size) return ESP_ERR_INVALID_SIZE;
+
+    const auto error = prepare_text(font, label, slot, control.caption.color, control.caption, 32);
     if (error != ESP_OK) return error;
     if (prefix) {
         control.icon = icon;
-        control.icon_color = color;
-        control.icon_center = {static_cast<int16_t>(control.caption.origin.x - 20),
-            static_cast<int16_t>(bounds.y + bounds.height / 2)};
+        control.icon_center = {static_cast<int16_t>(control.caption.origin.x - icon_gap - icon_size / 2),
+            static_cast<int16_t>(slot.y + slot.height / 2)};
     }
-    const int space = (slot.width - control.caption.bounds.width) / 2;
-    if (enabled && primary && space >= 8) control.bracket_gap = static_cast<uint8_t>(std::min(16, space));
     return ESP_OK;
 }
 

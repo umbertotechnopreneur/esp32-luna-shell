@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 Umberto Giacobbi */
 #include "CODY_openai_setup_view.hpp"
+#include "CODY_screen_content.hpp"
+#include "CODY_button_group.hpp"
 
 #include "sdkconfig.h"
 
@@ -27,36 +29,31 @@ constexpr CODY2D::Rect kRight{237, 367, 110, 49};
 constexpr CODY2D::Rect kSingle{158, 367, 150, 49};
 constexpr CODY2D::Rect kMiddle{128, 294, 210, 49};
 
-struct Button {
-    Control action = Control::None;
-    CODY2D::Rect bounds{};
-    const char *caption = nullptr;
-    Tone tone = Tone::Secondary;
-};
+using Button = UI::ActionButton<Control>;
 
 using Buttons = std::array<Button, 3>;
 
 // page: Input and rasterization share its action slots, including on terminal pages.
 Buttons page_buttons(Page page)
 {
-    const Button cancel{Control::Back, kLeft, "Cancel"};
-    const Button done{Control::Done, kRight, "Done", Tone::Primary};
+    const Button cancel{Control::Back, "Cancel", kLeft};
+    const Button done{Control::Done, "Done", kRight, Tone::Primary};
     switch (page) {
     case Page::Starting:
-        return {{{Control::Back, kSingle, "Cancel"}}};
+        return {{{Control::Back, "Cancel", kSingle}}};
     case Page::Scan:
-        return {{cancel, {Control::Details, kRight, "Details", Tone::Primary}}};
+        return {{cancel, {Control::Details, "Details", kRight, Tone::Primary}}};
     case Page::Connection:
-        return {{cancel, {Control::Scan, kRight, "QR code", Tone::Primary}}};
+        return {{cancel, {Control::Scan, "QR code", kRight, Tone::Primary}}};
     case Page::Review:
-        return {{{Control::Reject, kLeft, "Reject"}, {Control::Approve, kRight, "Approve", Tone::Positive}}};
+        return {{{Control::Reject, "Reject", kLeft}, {Control::Approve, "Approve", kRight, Tone::Positive}}};
     case Page::Failed:
-        return {{{Control::Retry, kLeft, "Retry"}, done, {Control::Wifi, kMiddle, "Set up Wi-Fi"}}};
+        return {{{Control::Retry, "Retry", kLeft}, done, {Control::Wifi, "Set up Wi-Fi", kMiddle}}};
     case Page::Expired:
     case Page::Rejected:
-        return {{{Control::Retry, kLeft, "Restart"}, done}};
+        return {{{Control::Retry, "Restart", kLeft}, done}};
     case Page::Saved:
-        return {{{Control::Done, kSingle, "Done", Tone::Primary}}};
+        return {{{Control::Done, "Done", kSingle, Tone::Primary}}};
     case Page::Saving:
         return {};
     }
@@ -66,9 +63,8 @@ Buttons page_buttons(Page page)
 struct PreparedPage {
     Page page = Page::Starting;
     std::array<CODY2D::TextLine, 12> lines{};
-    std::array<CODY2D::CapsuleControl, 3> buttons{};
+    UI::ButtonGroup<Control, 3> buttons{};
     uint8_t line_count = 0;
-    uint8_t button_count = 0;
     char url[48]{};
     char ip_line[20]{};
     char password[kOpenAISetupPasswordLength + 1]{};
@@ -193,12 +189,8 @@ esp_err_t prepare_page(PreparedPage &view, const OpenAISetupViewModel &model)
     if (error != ESP_OK) return error;
     const auto accent = standalone_ui_accent();
     for (const Button &button : page_buttons(model.page)) {
-        if (button.action == Control::None) continue;
-        auto &face = view.buttons[view.button_count];
-        error = UI::prepare_choice(face, Typography::system(), button.caption, button.bounds, accent,
-            button.tone == Tone::Primary || button.tone == Tone::Positive, true);
+        error = view.buttons.add(button, Typography::system(), accent);
         if (error != ESP_OK) return error;
-        ++view.button_count;
     }
     return ESP_OK;
 }
@@ -212,14 +204,9 @@ esp_err_t draw_page(const void *state, CODY2D::Surface strip, uint16_t row, uint
 {
     const auto &view = *static_cast<const PreparedPage *>(state);
     auto error = view.page == Page::Scan ? draw_openai_setup_qr(kQrTile, strip, row, column) : ESP_OK;
-    for (uint8_t i = 0; i < view.line_count && error == ESP_OK; ++i) {
-        const auto &line = view.lines[i];
-        error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
-    }
-    for (uint8_t i = 0; i < view.button_count && error == ESP_OK; ++i) {
-        error = UI::draw_text_action(view.buttons[i], strip, row, column);
-    }
-    return error;
+    if (error == ESP_OK)
+        error = ScreenContent::draw_lines({view.lines.data(), view.line_count}, strip, row, column);
+    return error == ESP_OK ? view.buttons.draw(strip, row, column) : error;
 }
 
 } // namespace
@@ -231,16 +218,13 @@ esp_err_t attach_openai_setup_view(SceneFrame &scene, const OpenAISetupViewModel
 {
     auto &view = s_views[s_next_view];
     view.line_count = 0;
-    view.button_count = 0;
+    view.buttons.clear();
     const auto error = prepare_page(view, model);
     if (error != ESP_OK) return error;
     SceneContent content{};
-    content.bounds = {79, 43, 387, 418};
+    ScreenContent::bind(content, {79, 43, 387, 418}, &view, model.revision, draw_page);
     content.body_bands = kBands;
     content.body_band_count = std::size(kBands);
-    content.state = &view;
-    content.draw_rows = draw_page;
-    content.revision = model.revision;
     content.control_revision = model.revision;
     content.text_generation = model.revision;
     const auto attached = set_scene_content(scene, content);
@@ -253,17 +237,10 @@ esp_err_t attach_openai_setup_view(SceneFrame &scene, const OpenAISetupViewModel
 // y: Logical touch row.
 OpenAISetupControl openai_setup_control_at(const OpenAISetupViewModel &model, int x, int y)
 {
-    if (model.page == Page::Scan && x >= kQrTile.x && x < kQrTile.x + kQrTile.width &&
-        y >= kQrTile.y && y < kQrTile.y + kQrTile.height) {
-        return Control::Details;
-    }
-    for (const Button &button : page_buttons(model.page)) {
-        const auto &b = button.bounds;
-        if (button.action != Control::None && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
-            return button.action;
-        }
-    }
-    return Control::None;
+    if (x < 0 || y < 0 || x >= 466 || y >= 466) return Control::None;
+    const CODY2D::Point point{static_cast<int16_t>(x), static_cast<int16_t>(y)};
+    if (model.page == Page::Scan && UI::rect_contains(kQrTile, point)) return Control::Details;
+    return UI::action_at(page_buttons(model.page), point);
 }
 
 // No parameters. Called when a setup session exits or is cancelled.
@@ -274,7 +251,7 @@ void clear_openai_setup_view()
         wipe(view.url, sizeof(view.url));
         wipe(view.ip_line, sizeof(view.ip_line));
         view.line_count = 0;
-        view.button_count = 0;
+        view.buttons.clear();
     }
     s_next_view = 0;
 }

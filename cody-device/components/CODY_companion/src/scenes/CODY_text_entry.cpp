@@ -290,7 +290,7 @@ esp_err_t clipped_rect(Rect area, uint16_t ink, CODY2D::Surface strip, uint16_t 
     return CODY2D::fill_rect(strip, box(left - column, top - row, right - left, bottom - top), ink);
 }
 
-// bounds: Full delete key, including its unpainted touch area.
+// bounds: Full delete key, including the area around its glyph.
 // strip: Borrowed tile and its byte order.
 // row: Logical y origin of the tile.
 // column: Logical x origin of the tile.
@@ -332,6 +332,10 @@ void style_key(CODY2D::CapsuleControl &control, uint8_t key, bool active, uint16
     if (!accent) {
         UI::style_raised_button(control, active ? UI::ButtonTone::Primary : key_tone(key));
         if (active) control.border_color = control.lip_color;
+        return;
+    }
+    if (key == Delete) {
+        UI::style_themed_button(control, UI::ButtonTone::Secondary, accent);
         return;
     }
     control.caption.color = key < Page ? UI::ElectricBlue::ink : accent;
@@ -506,9 +510,11 @@ esp_err_t prepare_text_entry_view(const TextEntry &entry, const char *title, con
         auto &control = view.keys[key];
         control.bounds = bounds;
         if (bounds.width == 0 || key == Back) continue;
-        if (accent && (key == Submit || (key >= Case && key <= Symbols))) {
-            error = UI::prepare_choice(control, Typography::system(), key_label(entry, key, submit_label).characters,
-                bounds, accent, key == Submit || key == view.active_mode_key, true);
+        if (key == Submit || (accent && key >= Case && key <= Symbols)) {
+            const auto label = key_label(entry, key, submit_label);
+            const auto tone = key == view.active_mode_key ? UI::ButtonTone::Primary : key_tone(key);
+            error = UI::prepare_filled_button(control, Typography::system(), label.characters, bounds, tone, accent, true);
+            control.corner_radius = radius(key);
             continue;
         }
         if (key != Delete) {

@@ -2958,9 +2958,8 @@ esp_err_t read_codex_account_sample(const Observation &stored, Observation &outp
         return release_error;
     }
     if (direct) {
-        constexpr uint64_t kDirectMeterLeaseUs = 90'000'000;
         if (current.data_valid && (current.last_success_at_us <= 0 || now_us < current.last_success_at_us ||
-            static_cast<uint64_t>(now_us - current.last_success_at_us) >= kDirectMeterLeaseUs)) {
+            now_us - current.last_success_at_us >= kCodexMeterLeaseUs)) {
             current.data_valid = false;
             current.data_stale = true;
             current.health = DeviceHealth::Degraded;

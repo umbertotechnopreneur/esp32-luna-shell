@@ -244,16 +244,21 @@ esp_err_t prepare_system(View &view)
         std::snprintf(text, sizeof(text), "CPU %u", static_cast<unsigned>(index + 1));
         auto error = add_system_label(view, text, {93, static_cast<uint16_t>(137 + offset), 100, 25}, kMuted);
         if (error != ESP_OK) { return error; }
-        if (cpu.status.state == State::Current) {
-            std::snprintf(text, sizeof(text), "%u%%", static_cast<unsigned>(cpu.percent));
+        char status[32]{};
+        const bool current = cpu.status.state == State::Current;
+        if (!current) format_status(cpu.status, status);
+        const MetricReadout::Percentage reading{
+            static_cast<uint16_t>(cpu.percent * 100U), current ? nullptr : status};
+        reading.format(text);
+        if (reading.available()) {
             error = add_caption(view, Typography::monospace_large(), text, {260, static_cast<uint16_t>(129 + offset), 113, 40}, kWhite);
-            if (error == ESP_OK) { error = add_bar(view, {93, static_cast<uint16_t>(169 + offset), 280, 8}, kTrack, kTrack); }
-            const auto width = static_cast<uint16_t>(280U * cpu.percent / 100U);
-            if (error == ESP_OK && width != 0) {
-                error = add_bar(view, {93, static_cast<uint16_t>(169 + offset), width, 8}, kCyan, kIndigo);
-            }
+            const auto progress = MetricReadout::progress_track({93, static_cast<uint16_t>(169 + offset), 280, 8},
+                reading.basis_points, kTrack, kCyan, kIndigo);
+            if (error == ESP_OK)
+                error = add_bar(view, progress.track.bounds, progress.track.top_color, progress.track.bottom_color);
+            if (error == ESP_OK && progress.fill.bounds.width != 0)
+                error = add_bar(view, progress.fill.bounds, progress.fill.top_color, progress.fill.bottom_color);
         } else {
-            format_status(cpu.status, text);
             error = add_caption(view, *view.body_font, text, {205, static_cast<uint16_t>(129 + offset), 188, 40}, kMuted);
         }
         if (error != ESP_OK) { return error; }
@@ -407,27 +412,6 @@ esp_err_t prepare_firmware(View &view)
     return ESP_OK;
 }
 
-// bar: Prepared capacity or decoration rectangle.
-// strip: Valid borrowed RGB565 tile.
-// first_row: Logical y origin of the tile.
-// first_column: Logical x origin of the tile.
-void draw_bar(const View::Bar &bar, CODY2D::Surface strip, uint16_t first_row, uint16_t first_column)
-{
-    const auto &bounds = bar.bounds;
-    const int left = std::max<int>(first_column, bounds.x);
-    const int right = std::min<int>(first_column + strip.width, bounds.x + bounds.width);
-    const int top = std::max<int>(first_row, bounds.y);
-    const int bottom = std::min<int>(first_row + strip.height, bounds.y + bounds.height);
-    if (left >= right) { return; }
-    for (int y = top; y < bottom; ++y) {
-        const auto weight = static_cast<uint8_t>(bar.top == bar.bottom || bounds.height == 1
-            ? 0 : (y - bounds.y) * 255 / (bounds.height - 1));
-        const auto color = CODY2D::rgb565_native_to_stored(CODY2D::blend_rgb565(bar.bottom, bar.top, weight), strip.byte_order);
-        auto *row = strip.pixels + (y - first_row) * strip.stride + left - first_column;
-        std::fill_n(row, right - left, color);
-    }
-}
-
 // view: Page identity and admitted heading icon rectangle.
 // strip: Valid borrowed RGB565 tile.
 // first_row: Logical y origin of the tile.
@@ -521,7 +505,7 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     if (!view.valid) { return result("draw state", ESP_ERR_INVALID_STATE); }
     auto error = CODY2D::validate_surface(strip);
     if (error != ESP_OK) { return result("draw tile", error); }
-    for (size_t index = 0; index < view.bar_count; ++index) { draw_bar(view.bars[index], strip, first_row, first_column); }
+    for (size_t index = 0; index < view.bar_count; ++index) { MetricReadout::draw_bar(view.bars[index], strip, first_row, first_column); }
     error = view.values.page == InfoPage::VibeWare
         ? draw_vibeware_logo(strip, first_row, first_column)
         : draw_icon(view, strip, first_row, first_column);

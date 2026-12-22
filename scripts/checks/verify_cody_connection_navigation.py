@@ -19,8 +19,10 @@ sys.path.insert(0, str(ROOT / "cody-device/simulator/windows"))
 OUTPUT = ROOT / "artifacts/simulator/connection-navigation"
 BOOT_ABOUT = (151, 333)
 BOOT_CODEX = (316, 333)
-CODEX_CHOICE_CONNECT = (233, 311)
-CODEX_CHOICE_NOT_NOW = (233, 372)
+CODEX_CHOICE_CONNECT = (150, 370)
+CODEX_CHOICE_NOT_NOW = (316, 370)
+PRIMARY_FOOTER = (150, 355)
+SECONDARY_FOOTER = (316, 355)
 NOTICE_AUDIO_CASES = ("--notification-quiet-audio", "--notification-audio-control")
 VOICE_CASES = ("--test-voice", "--test-voice-host-output")
 AUDIO_TEST_NOON = int(datetime(2026, 11, 15, 12, tzinfo=timezone.utc).timestamp())
@@ -264,8 +266,9 @@ def meter_connection_gate_visible(pixels):
 # device: Native Standalone worker with completed setup and no saved pairing.
 # capture: Writes a complete retired frame to the native navigation artifacts.
 # tap: Sends a stationary logical touch through the display owner.
+# swipe: Sends pressed samples and a release through the display owner.
 # Raises if speech, status layering, pairing admission, geometry or either voice action is wrong.
-def exercise_mascot(device, capture, tap):
+def exercise_mascot(device, capture, tap, swipe):
     from cody_native_display import completed_rgb565_frame
     from cody_native_snapshot import checked
     from verify_cody_standalone_live import CONNECTING, IDLE
@@ -373,10 +376,10 @@ def exercise_mascot(device, capture, tap):
             raise AssertionError(f"{name}: a hidden voice target accepted a touch: {list(voice)}")
         return status_frame
 
-    # name: Screenshot basename for the current blocked Meter request.
-    # Raises unless the retired frame contains the explanatory page and its exit control.
-    def capture_blocked_meter(name):
-        return capture(name, wait_frame(meter_connection_gate_visible, "the Meter connection requirement"))
+    # name: Screenshot basename for the unavailable popup over the Mode picker.
+    def capture_meter_notice(name):
+        time.sleep(.55)
+        return capture(name)
 
     peaceful = capture("mascot-character-only", wait_frame(mascot_only, "only the centered character"))
     require_centered_figure(peaceful)
@@ -474,8 +477,10 @@ def exercise_mascot(device, capture, tap):
         raise AssertionError(f"The local microphone test lost its one-second clip: {list(test)}")
 
     select_mode((233, 244))  # The Mode picker must keep an unpaired account out of Meter.
-    unpaired_gate = capture_blocked_meter("mascot-meter-pairing-required")
-    tap((233, 355))  # Later preserves the Mascot mode.
+    unpaired_gate = capture_meter_notice("mascot-meter-pairing-required")
+    tap((233, 244))
+    time.sleep(.35)
+    tap((233, 162))  # Keep Mascot after dismissing the popup.
     wait_frame(mascot_only, "Mascot after leaving unpaired Meter")
 
     existing_login = device.api.cody_host_simulate_existing_login
@@ -483,8 +488,10 @@ def exercise_mascot(device, capture, tap):
     existing_login()
     require_closed_voice_targets("mascot-saved-login-offline")
     select_mode((233, 244))
-    offline_gate = capture_blocked_meter("mascot-meter-saved-login-offline")
-    tap((233, 355))
+    offline_gate = capture_meter_notice("mascot-meter-saved-login-offline")
+    tap((233, 244))
+    time.sleep(.35)
+    tap((233, 162))
     wait_frame(mascot_only, "Mascot after leaving saved offline Meter")
 
     device.boot()
@@ -519,7 +526,7 @@ def exercise_mascot(device, capture, tap):
     checked("Simulate a failed Codex request with Wi-Fi still up", verified_codex(False))
     require_closed_voice_targets("mascot-saved-login-online-failed")
     select_mode((233, 244))
-    unverified_gate = capture_blocked_meter("mascot-meter-online-unverified")
+    unverified_gate = capture_meter_notice("mascot-meter-online-unverified")
 
     weekly_reset = device.api.cody_host_simulated_weekly_reset
     weekly_reset.argtypes, weekly_reset.restype = [ctypes.c_int64, ctypes.c_uint16], ctypes.c_int
@@ -527,21 +534,56 @@ def exercise_mascot(device, capture, tap):
     def meter_body(pixels):
         return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(149, 265))
 
-    checked("Publish synthetic Meter usage", weekly_reset(AUDIO_TEST_NOON + 3 * 86400, 7500))
+    checked("Publish synthetic Meter usage", weekly_reset(AUDIO_TEST_NOON + 3 * 86400, 2400))
     checked("Verify synthetic Codex on current Wi-Fi", verified_codex(True))
     blocked_bodies = tuple(meter_body(frame) for frame in (unpaired_gate, offline_gate, unverified_gate))
-    available_gate = capture("mascot-meter-open-offer", wait_frame(
-        lambda pixels: meter_body(pixels) not in blocked_bodies, "the verified Open Meter offer"))
-    offer_bodies = (*blocked_bodies, meter_body(available_gate))
-    tap((233, 302))
-    capture("mascot-meter-verified", wait_frame(
-        lambda pixels: meter_body(pixels) not in offer_bodies and not mascot_only(pixels),
+    tap((233, 244))  # Dismiss the earlier unavailable popup.
+    time.sleep(.35)
+    mode_body = meter_body(completed_rgb565_frame(device.api)[0])
+    tap((233, 244))  # Verified selection opens the Meter directly.
+    meter = capture("mascot-meter-verified", wait_frame(
+        lambda pixels: meter_body(pixels) not in (*blocked_bodies, mode_body) and not mascot_only(pixels),
         "the verified Meter dashboard"))
+
+    # Keep the reset instant fixed. A fuller quota must brighten the outer ring
+    # without changing the inner battery sample at the same angle.
+    quota_pixel, battery_pixel = 459 * 466 + 233, 453 * 466 + 233
+    checked("Change only the synthetic weekly balance", weekly_reset(AUDIO_TEST_NOON + 3 * 86400, 7500))
+    higher_quota = wait_frame(lambda pixels: pixels[quota_pixel] != meter[quota_pixel],
+                              "the quota ring to follow remaining balance")
+    if higher_quota[0][battery_pixel] != meter[battery_pixel]:
+        raise AssertionError("Changing the weekly quota changed the battery ring")
+
+    # pixels: Retired frame; the fixed title, status, and perimeter are outside the list.
+    def cost_rows(pixels):
+        return tuple(pixels[y * 466 + 73:y * 466 + 393] for y in range(143, 391))
+
+    swipe((343, 223), (123, 223))
+    first_costs = capture("mascot-model-costs-first", wait_frame(
+        lambda pixels: sum((pixels[y * 466 + x] >> 11) >= 23 and (pixels[y * 466 + x] & 31) < 12
+                           for y in range(271, 301) for x in range(252, 370)) > 30,
+        "the first Nixie model rates"))
+    tap((233, 190))
+    time.sleep(0.3)
+    if cost_rows(completed_rgb565_frame(device.api)[0]) != cost_rows(first_costs):
+        raise AssertionError("Tapping a model row changed the list")
+    for _ in range(3):
+        swipe((233, 370), (233, 165))
+    time.sleep(0.3)
+    last_costs = capture("mascot-model-costs-last")
+    if cost_rows(last_costs) == cost_rows(first_costs):
+        raise AssertionError("Dragging vertically did not scroll Model costs")
+    swipe((233, 370), (233, 165))
+    time.sleep(0.3)
+    if cost_rows(completed_rgb565_frame(device.api)[0]) != cost_rows(last_costs):
+        raise AssertionError("Model costs scrolled past its last row")
+    swipe((125, 223), (330, 223))
+    wait_frame(lambda pixels: cost_rows(pixels) != cost_rows(last_costs) and
+               meter_body(pixels) not in (*blocked_bodies, mode_body), "Meter after leaving Model costs")
     checked("Disconnect Wi-Fi with Meter already open", wifi(False))
-    offline_body = meter_body(offline_gate)
     capture("mascot-meter-connection-lost", wait_frame(
-        lambda pixels: meter_body(pixels) == offline_body, "Meter to retire the saved-offline explanation"))
-    tap((233, 355))  # Change mode retains the saved Meter selection until Mascot is chosen.
+        meter_connection_gate_visible, "Meter to retire the saved-offline explanation"))
+    tap(SECONDARY_FOOTER)  # Change mode retains the saved Meter selection until Mascot is chosen.
     time.sleep(.65)
     tap((233, 162))
     wait_frame(mascot_only, "Mascot after leaving an interrupted Meter")
@@ -604,10 +646,11 @@ def exercise(directory, mode):
     first_standalone_boot = mode in ("--standalone-boot", "--standalone-fresh", "--standalone-tour")
     reset_boot = mode == "--standalone-reset"
     focused_mascot = mode == "--standalone-mascot"
-    standalone = first_standalone_boot or reset_boot or focused_mascot or mode == "--standalone-restart"
+    focused_meter = mode == "--standalone-meter"
+    standalone = first_standalone_boot or reset_boot or focused_mascot or focused_meter or mode == "--standalone-restart"
     if standalone:
         os.environ["CODY_SIMULATOR_PROFILE"] = "standalone"
-    if focused_mascot:
+    if focused_mascot or focused_meter:
         from verify_cody_standalone_live import seed_home_settings
         seed_home_settings(directory / "session.nvs", None)
     log = directory / ("reset.log" if reset_boot else "restart.log" if mode == "--standalone-restart" else "native.log")
@@ -624,8 +667,8 @@ def exercise(directory, mode):
                           simulated_pairing=None if standalone and mode != "--standalone-fresh" else "ready",
                           simulated_codex=None if standalone else "pairing",
                           audio_mode=audio_mode)
-    if mode == "--standalone-boot" or focused_mascot:
-        seed = (device.api.cody_host_standalone_live_seed if focused_mascot else
+    if mode == "--standalone-boot" or focused_mascot or focused_meter:
+        seed = (device.api.cody_host_standalone_live_seed if focused_mascot or focused_meter else
                 device.api.cody_host_seed_previous_companion)
         seed.argtypes, seed.restype = [], ctypes.c_int
         error = seed()
@@ -638,7 +681,7 @@ def exercise(directory, mode):
         if error:
             raise RuntimeError(f"Could not resume the simulated tour: {error:#x}")
     device.apply_snapshot({"network": {"connected": False, "ssid": "", "rssi": None},
-                           "battery": {"level_percent": 100 if first_standalone_boot else 75},
+                           "battery": {"level_percent": 100 if first_standalone_boot or focused_meter else 75},
                            "clock": {"epoch_seconds": AUDIO_TEST_NOON if standalone or test_voice or touch_voice or event_audio else None,
                                      "utc_offset_minutes": 0 if standalone or test_voice or touch_voice or event_audio else None}})
     device.start()
@@ -777,9 +820,105 @@ def exercise(directory, mode):
                             str(directory / f"{name}.png")], input=rgb, check=True, timeout=15)
             return pixels
 
+        if focused_meter:
+            import math
+
+            wait_route("companion-idle")
+            device.boot()
+            time.sleep(1.0)
+            tap((316, 245))  # Mode in the BOOT menu.
+            time.sleep(.7)
+            picker = capture("01-mode")
+            tap((233, 244))
+            time.sleep(.65)
+            notice = capture("02-meter-unavailable")
+            if picker.crop((95, 201, 371, 289)).tobytes() == notice.crop((95, 201, 371, 289)).tobytes():
+                raise AssertionError("Meter did not open a popup inside Mode")
+            if heading(picker) != heading(notice):
+                raise AssertionError("Unavailable Meter left the Mode picker")
+            tap((233, 244))  # Dismiss the popup on the same screen.
+            time.sleep(.6)
+
+            login = device.api.cody_host_simulate_existing_login
+            login.argtypes, login.restype = [], None
+            login()
+            wifi = device.api.cody_host_standalone_review_wifi
+            wifi.argtypes, wifi.restype = [ctypes.c_bool], ctypes.c_int
+            checked("Supply synthetic Wi-Fi", wifi(True))
+            weekly = device.api.cody_host_simulated_weekly_reset
+            weekly.argtypes, weekly.restype = [ctypes.c_int64, ctypes.c_uint16], ctypes.c_int
+            checked("Supply 18% quota remaining", weekly(AUDIO_TEST_NOON + 3 * 86400, 1800))
+            verify = device.api.cody_host_simulate_codex_connection
+            verify.argtypes, verify.restype = [ctypes.c_bool], ctypes.c_int
+            checked("Verify synthetic Codex", verify(True))
+            tap((233, 244))
+            time.sleep(1.25)
+            quota = capture("03-meter-quota-18")
+            quota_label = quota.crop((145, 90, 321, 110)).convert("RGB")
+            if not any(65 < max(pixel) < 210 and max(pixel) - min(pixel) < 36 for pixel in quota_label.getdata()):
+                raise AssertionError("Quota left did not render as a small gray label")
+
+            def sample_ring(radius, degrees):
+                angle = math.radians(degrees)
+                x = round(232.5 + radius * math.sin(angle))
+                y = round(232.5 - radius * math.cos(angle))
+                return quota.getpixel((x, y))[:3]
+
+            lit = [max(sample_ring(226, angle)) for angle in (10, 40, 62)]
+            empty = [max(sample_ring(226, angle)) for angle in (68, 110, 200, 310)]
+            if min(lit) - max(empty) < 65:
+                raise AssertionError(f"The 18% quota arc did not end at 65 degrees: {lit}, {empty}")
+            if min(sample_ring(219, angle)[1] for angle in (10, 80, 160, 240, 320)) < 70:
+                raise AssertionError("The 100% inner battery ring is not continuous")
+
+            swipe((343, 220), (122, 220))
+            time.sleep(.6)
+            catalog = capture("04-meter-model-costs")
+            for y in (271, 317):
+                expected = [False, True, True, True, True]
+                lit_tubes = []
+                for x in range(252, 370, 24):
+                    if catalog.getpixel((x + 11, y + 2)) == catalog.getpixel((x + 22, y + 2)):
+                        raise AssertionError("An unlit Nixie position was not drawn")
+                    lit_tubes.append(any(r > 145 and g > 50 and b < 110 for r, g, b in
+                                         catalog.crop((x, y, x + 22, y + 30)).convert("RGB").getdata()))
+                if lit_tubes != expected:
+                    raise AssertionError(f"Unexpected Nixie alignment at y={y}: {lit_tubes}")
+            swipe((231, 371), (231, 145))
+            time.sleep(.55)
+            capture("05-meter-model-costs-in-out")
+            for _ in range(3):
+                swipe((231, 371), (231, 112))
+            time.sleep(.55)
+            bottom = capture("05-meter-costs-scrolled")
+            body = (73, 82, 393, 392)
+            if catalog.crop(body).tobytes() == bottom.crop(body).tobytes():
+                raise AssertionError("Catalog did not scroll")
+            swipe((231, 371), (231, 112))
+            time.sleep(.45)
+            if device.frame()[0].crop(body).tobytes() != bottom.crop(body).tobytes():
+                raise AssertionError("Catalog scrolled beyond its last model")
+            swipe((120, 220), (345, 220))
+            time.sleep(.65)
+            device.boot()
+            time.sleep(.85)
+            tap((316, 245))
+            time.sleep(.6)
+            tap((233, 326))
+            time.sleep(.8)
+            clock = capture("06-rolling-clock")
+            clock_body = (68, 94, 398, 394)
+            for _ in range(2):
+                tap((233, 240))
+                time.sleep(.35)
+            if device.frame()[0].crop(clock_body).tobytes() != clock.crop(clock_body).tobytes():
+                raise AssertionError("A tap changed the rolling clock")
+            print(f"Standalone Meter and rolling clock native captures: {directory}", flush=True)
+            return
+
         if focused_mascot:
             wait_route("companion-idle")
-            exercise_mascot(device, capture_standalone, tap)
+            exercise_mascot(device, capture_standalone, tap, swipe)
             print(f"Standalone Mascot cloud, pairing gate and both voice actions passed: {directory}", flush=True)
             return
 
@@ -802,13 +941,14 @@ def exercise(directory, mode):
                 time.sleep(0.055)
 
         # pixels: Native name or password editor. Both must fill the same four slots.
-        # Raises when a shortcut is missing, off-center or enclosed by a filled key.
+        # Raises when a shortcut loses its gradient face or centered glyph.
         def check_keyboard(pixels):
             for left in (50, 143, 236, 329):
-                for y in range(337, 357):
-                    line = pixels[y * 466:(y + 1) * 466]
-                    if line[left + 4] != line[left - 1] or line[left + 82] != line[left + 87]:
-                        raise AssertionError("A shortcut regained a filled key")
+                row = pixels[347 * 466:348 * 466]
+                if row[left + 4] == row[left - 1] or row[left + 82] == row[left + 87]:
+                    raise AssertionError("A shortcut lost its filled key")
+                if pixels[334 * 466 + left + 18] == pixels[360 * 466 + left + 18]:
+                    raise AssertionError("A shortcut lost its vertical gradient")
                 if not any(pixels[y * 466 + x] != pixels[y * 466 + left + 4]
                            for y in range(335, 359) for x in range(left + 30, left + 57)):
                     raise AssertionError("Missing centered keyboard shortcut")
@@ -1547,7 +1687,7 @@ def exercise(directory, mode):
                 if settings_tile(completed_rgb565_frame(device.api)[0]) != settings_tile(themed_menu):
                     raise AssertionError("The offline Pairing status did not return to Menu")
             navigate((316, 150), "pair-invitation")
-            tap((233, 359))
+            tap((316, 367))
             time.sleep(1.4)
             tap((233, 170))
             time.sleep(0.55)
@@ -1591,19 +1731,16 @@ def exercise(directory, mode):
             def meter_status(pixels):
                 return tuple(pixels[y * 466 + 80:y * 466 + 386] for y in range(149, 265))
 
-            if meter_status(offer) == meter_status(picker) or any(
-                    sum(((offer[y * 466 + x] >> 5) & 63) >= 28
-                        for y in range(top, bottom) for x in range(112, 354)) < 35
-                    for top, bottom in ((149, 199), (209, 237), (237, 265))):
-                raise AssertionError("Unpaired Meter did not show the pairing requirement and its two-line explanation")
-            tap((426, 233))
+            if meter_status(offer) == meter_status(picker) or offer[75 * 466:105 * 466] != picker[75 * 466:105 * 466]:
+                raise AssertionError("Unpaired Meter did not show a popup over Mode")
             swipe((340, 215), (116, 215))
             time.sleep(0.65)
             if meter_status(completed_rgb565_frame(device.api)[0]) != meter_status(offer):
                 raise AssertionError("Unpaired Meter admitted counter paging")
-            later = audio_tap((233, 355))
-            if meter_status(later) == meter_status(offer) or any(mascot_voice_labels(later)):
-                raise AssertionError("Deferring pairing changed the selected Home mode")
+            audio_tap((233, 244))
+            mascot = audio_tap((233, 162))
+            if any(mascot_voice_labels(mascot)):
+                raise AssertionError("Returning to Mascot exposed offline voice controls")
             existing_login = device.api.cody_host_simulate_existing_login
             existing_login.argtypes, existing_login.restype = [], None
             existing_login()
@@ -1613,7 +1750,7 @@ def exercise(directory, mode):
             tap((233, 244))  # Even a saved account needs a live Codex verification.
             time.sleep(1.05)
             offline_gate = capture_standalone("standalone-meter-saved-offline")
-            if not meter_connection_gate_visible(offline_gate):
+            if meter_status(offline_gate) != meter_status(offer):
                 raise AssertionError("A saved account opened Meter while Wi-Fi was offline")
 
             wifi = device.api.cody_host_standalone_review_wifi
@@ -1621,7 +1758,7 @@ def exercise(directory, mode):
             if wifi(True):
                 raise AssertionError("Could not reconnect the synthetic Wi-Fi station")
             time.sleep(0.65)
-            if not meter_connection_gate_visible(completed_rgb565_frame(device.api)[0]):
+            if meter_status(completed_rgb565_frame(device.api)[0]) != meter_status(offline_gate):
                 raise AssertionError("Wi-Fi alone unlocked Meter for a saved account")
             verified_codex = device.api.cody_host_simulate_codex_connection
             verified_codex.argtypes, verified_codex.restype = [ctypes.c_bool], ctypes.c_int
@@ -1629,11 +1766,12 @@ def exercise(directory, mode):
                 raise AssertionError("Could not verify Codex on the synthetic Wi-Fi connection")
             if weekly_reset(AUDIO_TEST_NOON + 3 * 86400, 7500):
                 raise AssertionError("Could not publish the verified Meter's weekly usage")
-            time.sleep(0.65)
-            tap((233, 302))  # Open the verified Meter from its connection page.
-            time.sleep(0.8)
+            tap((233, 244))  # Dismiss the earlier unavailable popup.
+            time.sleep(.45)
+            tap((233, 244))  # Open verified Meter directly.
+            time.sleep(.8)
             meter = capture_standalone("standalone-meter")
-            if meter_connection_gate_visible(meter) or meter_status(meter) == meter_status(offline_gate):
+            if meter_status(meter) == meter_status(offline_gate):
                 raise AssertionError("Verified Codex did not unlock Meter for the saved account")
 
             # pixels: Retired RGB565 frame excluding status indicators and the outer perimeter.
@@ -1659,45 +1797,30 @@ def exercise(directory, mode):
                                    "clock": {"epoch_seconds": friday, "utc_offset_minutes": 420}})
             tap((233, 325))  # Clock.
             time.sleep(0.7)
-            clock_dials = []
-            for face in ("split-roll", "twin-roll", "classic", "instrument", "minimal", "contrast"):
-                device.refresh_simulated_sensors()
-                pixels = capture_standalone(f"standalone-clock-{face}")
-                calendar_bands = ((83, 137), (152, 216), (372, 392)) if "roll" in face else (
-                    (78, 104), (106, 131), (372, 392))
-                if not all(any((pixels[y * 466 + x] >> 5) & 63 > 32
-                               for y in range(top, bottom) for x in range(140, 326))
-                           for top, bottom in calendar_bands):
-                    raise AssertionError(f"Clock {face} was missing its weekday, date or UTC offset")
-                dial = tuple(pixels[y * 466 + x] for y in range(147, 342, 3) for x in range(83, 383, 3))
-                if any(sum(a != b for a, b in zip(dial, previous)) < 75 for previous in clock_dials):
-                    raise AssertionError(f"Clock {face} did not present a distinct dial")
-                if "roll" not in face:
-                    for (x, y), (outside_x, outside_y) in (
-                        ((233, 136), (233, 132)), ((233, 351), (233, 356)),
-                        ((125, 244), (120, 244)), ((340, 244), (345, 244)),
-                    ):
-                        if pixels[y * 466 + x] == pixels[outside_y * 466 + outside_x]:
-                            raise AssertionError(f"Clock {face} did not draw all sides of its dial")
-                clock_dials.append(dial)
-                tap((233, 238))
-                time.sleep(0.32)
-            pixels = completed_rgb565_frame(device.api)[0]
-            wrapped_dial = tuple(pixels[y * 466 + x] for y in range(147, 342, 3) for x in range(83, 383, 3))
-            if wrapped_dial != clock_dials[0]:
-                raise AssertionError("The sixth Clock face did not wrap back to the first roller")
+            device.refresh_simulated_sensors()
+            rolling_clock = capture_standalone("standalone-clock-rolls")
+            calendar_bands = ((100, 139), (159, 195), (372, 392))
+            if not all(any((rolling_clock[y * 466 + x] >> 5) & 63 > 32
+                           for y in range(top, bottom) for x in range(140, 326))
+                       for top, bottom in calendar_bands):
+                raise AssertionError("Clock was missing its weekday, date or UTC offset")
+            tap((233, 238))
+            time.sleep(.4)
+            after_tap = completed_rgb565_frame(device.api)[0]
+            if after_tap[94 * 466:394 * 466] != rolling_clock[94 * 466:394 * 466]:
+                raise AssertionError("A tap changed the rolling Clock")
             if mode == "--standalone-fresh":
                 device.boot()
                 time.sleep(1.0)
                 navigate((316, 150), "pair-invitation")
-                navigate((233, 304), "pair-invitation")
+                navigate((150, 367), "pair-invitation")
                 capture_standalone("standalone-bluetooth-instructions")
                 navigate((426, 233), "pairing")
                 time.sleep(1.15)
                 capture_standalone("standalone-bluetooth-qr")
                 navigate((40, 233), "pair-invitation")
                 navigate((40, 233), "pair-invitation")
-                tap((233, 359))  # Choose a network.
+                tap((316, 367))  # Choose a network.
                 time.sleep(0.9)
                 tap((233, 170))
                 time.sleep(0.4)
@@ -1757,11 +1880,12 @@ def exercise(directory, mode):
                 time.sleep(0.5)
                 synced = capture_standalone("standalone-wifi-connected-ip")
                 for frame in (pending, failed, synced):
-                    # Continue is a text choice. Check for both open margins and a readable caption.
-                    if (frame[389 * 466 + 149] != frame[389 * 466 + 110] or
+                    # Continue keeps its filled face while the clock status changes.
+                    if (frame[389 * 466 + 149] == frame[389 * 466 + 110] or
+                            frame[371 * 466 + 149] == frame[405 * 466 + 149] or
                             sum(((frame[y * 466 + x] >> 5) & 63) > 32
                                 for y in range(374, 404) for x in range(193, 298)) < 50):
-                        raise AssertionError("Wi-Fi Continue lost its caption or restored the old filled face")
+                        raise AssertionError("Wi-Fi Continue lost its gradient face or caption")
                     if frame[299 * 466:323 * 466] != pending[299 * 466:323 * 466]:
                         raise AssertionError("Time sync replaced the acquired IP")
                     if sum((frame[y * 466 + x] >> 5) & 63 > 30
@@ -1775,13 +1899,13 @@ def exercise(directory, mode):
                 capture_standalone("standalone-wifi-return-menu")
                 existing_login()
                 confirm = audio_tap((316, 347))
-                kept = audio_tap((233, 302))
+                kept = audio_tap(PRIMARY_FOOTER)
                 if kept[248 * 466 + 120] != themed_menu[248 * 466 + 120]:
                     raise AssertionError("Keep current did not return to Menu")
                 reopened = audio_tap((316, 347))
                 if confirm[145 * 466:265 * 466] != reopened[145 * 466:265 * 466]:
                     raise AssertionError("Keeping the account changed the next pairing prompt")
-                audio_tap((233, 355))  # Pair again.
+                audio_tap(SECONDARY_FOOTER)  # Pair again.
                 capture_standalone("standalone-codex-relink")
                 audio_tap((233, 235))
                 qr = capture_standalone("standalone-codex-qr")
@@ -1881,13 +2005,13 @@ def exercise(directory, mode):
             raise AssertionError("Back from the connection choices did not restore Welcome")
 
         navigate((233, 388), "greeting")
-        navigate((233, 343), "pair-invitation")
+        navigate((150, 375), "pair-invitation")
         capture("04-wifi-options")
         navigate(back_edge, "greeting")
         if heading(capture("05-back-to-connection-choices")) != connect:
             raise AssertionError("Back from Wi-Fi options did not restore the initial connection choices")
 
-        navigate((233, 407), "make-it-yours")
+        navigate((316, 375), "make-it-yours")
         buttons = heading(capture("06-guide-buttons-after-later"))
         tap(next_edge)
         time.sleep(1.4)
@@ -1914,8 +2038,8 @@ def exercise(directory, mode):
 
     if mode == "--codex-choice":
         choice = capture("01-codex-choice")
-        for label, (_, y) in (("Connect", CODEX_CHOICE_CONNECT), ("Not now", CODEX_CHOICE_NOT_NOW)):
-            dark, light = choice.crop((147, y - 11, 319, y + 12)).convert("L").getextrema()
+        for label, (x, y) in (("Connect", CODEX_CHOICE_CONNECT), ("Not now", CODEX_CHOICE_NOT_NOW)):
+            dark, light = choice.crop((x - 64, y - 11, x + 65, y + 12)).convert("L").getextrema()
             if light - dark < 64:
                 raise AssertionError(f"{label} is missing from its visible S23 control")
         navigate(CODEX_CHOICE_CONNECT, "connect-codex")
@@ -2213,8 +2337,10 @@ def exercise(directory, mode):
             # The ribbon ends above these regions. A single Stop replaces both Send and Cancel.
             def actions_visible(two):
                 image = device.frame()[0].convert("L")
-                lit = lambda y: image.crop((109, y - 10, 357, y + 11)).getextrema()[1] > 128
-                return lit(280) and lit(347) if two else lit(294) and not lit(347)
+                def lit(x, y):
+                    return image.crop((x - 35, y - 10, x + 36, y + 11)).getextrema()[1] > 128
+                return (lit(*PRIMARY_FOOTER) and lit(*SECONDARY_FOOTER)) if two else (
+                    lit(233, 294) and not lit(*SECONDARY_FOOTER))
 
             for mode, choice in (("ask", 280), ("live", 347)):
                 if mode == "live":
@@ -2232,14 +2358,14 @@ def exercise(directory, mode):
                 if mode == "ask":
                     wait_for(fixture, "Ask captured enough input to expose Stop",
                              lambda: len(fixture.receiver.latest.phrase) >= 64000)
-                    tap((233, 280))  # Send.
+                    tap(PRIMARY_FOOTER)  # Send.
                     wait_for(fixture, "Ask single Stop control",
                              lambda: fixture.state()[0] in (2, 4) and actions_visible(False))
                     capture("ask-stop")
                     tap((233, 294))
                     terminal = 6  # Cancelled.
                 else:
-                    tap((233, 280))  # Finish.
+                    tap(PRIMARY_FOOTER)  # Finish.
                     terminal = 5  # Delivered.
                 wait_for(fixture, mode + " terminal state after touch",
                          lambda: fixture.state() == (terminal, False))
@@ -3038,8 +3164,8 @@ def exercise(directory, mode):
         if heading(returned) != heading(device_help):
             raise AssertionError("About Back did not restore Device & help")
 
-        # Stay on the safe side of each confirmation. The second row would change device state.
-        cancel = (233, 278)
+        # The left action cancels each confirmation.
+        cancel = (150, 338)
         factory_reset = (233, 216)
         reset = tap_and_capture(factory_reset, "08-factory-reset-confirmation")
         if heading(reset) == heading(device_help):
@@ -3337,13 +3463,13 @@ def main():
         exercise(directory, sys.argv[3] if len(sys.argv) == 4 else "")
         return
     arguments = sys.argv[1:]
-    if arguments not in ([], ["--standalone-boot"], ["--standalone-fresh"], ["--standalone-tour"], ["--standalone-mascot"],
+    if arguments not in ([], ["--standalone-boot"], ["--standalone-fresh"], ["--standalone-tour"], ["--standalone-mascot"], ["--standalone-meter"],
                          ["--boot-menu"], ["--wifi-password"], ["--notifications"], ["--codex-loss"],
                          ["--settings-maintenance"], ["--settings-extras"], ["--codex-about"], ["--welcome"], ["--bluetooth-start"],
                          ["--battery-events"], ["--wifi-loss"], ["--screensaver-loss"], ["--counter-pin"],
                          ["--live-counters"], ["--codex-choice"], ["--status-icons-idle"], ["--voice-tools-touch"],
                          *([case] for case in (*VOICE_CASES, *EVENT_AUDIO_CASES)), [NOTICE_AUDIO_CASES[0]]):
-        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --standalone-fresh, --standalone-tour, --standalone-mascot, --boot-menu, --wifi-password, "
+        raise ValueError("Run without arguments for recovery, or choose --standalone-boot, --standalone-fresh, --standalone-tour, --standalone-mascot, --standalone-meter, --boot-menu, --wifi-password, "
                          "--notifications, --codex-loss, --settings-maintenance, --settings-extras, --codex-about, --welcome, "
                          "--bluetooth-start, --battery-events, --wifi-loss, --screensaver-loss, --counter-pin, --live-counters, "
                          "--codex-choice, --status-icons-idle, --voice-tools-touch, --test-voice, "

@@ -17,6 +17,7 @@
 #include "CODY_cost_badge.hpp"
 #include "CODY_device_view.hpp"
 #include "CODY_screen_resources.hpp"
+#include "CODY_screen_content.hpp"
 #include "CODY_ui_model.hpp"
 #include "CODY_device_effects.hpp"
 #include "CODY_indexed_image.hpp"
@@ -24,6 +25,9 @@
 #include "CODY_menu_portrait.hpp"
 #include "CODY_typography.hpp"
 #include "CODY_ui_components.hpp"
+#include "CODY_button_group.hpp"
+#include "CODY_vertical_scroll.hpp"
+#include "CODY_perimeter_rings.hpp"
 #include "CODY_codex_browser.hpp"
 #include "CODY_audio_view.hpp"
 #include "CODY_audio_mix.hpp"
@@ -48,6 +52,9 @@
 #include "CODY_settings_service.hpp"
 #include "CODY_third_party_view.hpp"
 #include "CODY_prices_view.hpp"
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+#include "CODY_model_costs.hpp"
+#endif
 #include "CODY_parallax.hpp"
 #include "CODY_usage_alarm.hpp"
 #include "CODY_model_background.hpp"
@@ -148,7 +155,7 @@ constexpr uint32_t kWorkerStackBytes = 12288;
 enum class Layer : uint8_t {
     Branding, Birth, Mascot, Animation, Message, Scene, Dashboard, AboutLink, Voice, Diagnostics,
     VoucherWarning, Events, CurrentTurn, CodexBrowser, Screensaver, Blank, Audio, Surprise, Counter, UsageAlarm, BootMenu, EventCody, ThirdParty, Prices,
-    CodyNow, VoiceTools, RecordedVoice, CodexPairing, CodexPairingQr, HomeModePicker, HomeClock
+    CodyNow, VoiceTools, RecordedVoice, CodexPairing, CodexPairingQr, HomeModePicker, HomeClock, ModelCosts
 };
 enum class Command : uint8_t { Ready = 1, Sleep, Wake, Shutdown, ShutdownFailed };
 enum class ActivityPage : uint8_t { Events, CurrentTurn, Statistics };
@@ -172,24 +179,18 @@ enum class PairingStep : uint8_t { OfferMeter, ConfirmReplace, NeedWifi, Intro, 
 enum class CodexPairingTap : uint8_t {
     None, ShowQr, ShowCode, Done, Menu, Later, Start, Replace, Wifi, OpenMeter, MeterWifi, CheckMeter
 };
-enum class MeterAction : uint8_t { None, Refresh, Loading, Wifi, Resume };
+enum class ModelCostsContact : uint8_t { None, Pending, Scroll, Back };
 enum class WifiReturn : uint8_t { None, Menu, Pairing, Meter };
-constexpr CODY2D::Rect kMeterFooter{119, 343, 228, 48};
 constexpr int64_t kPairingQrUs = 30'000'000;
 
 enum class RecordedAction : uint8_t { None, Back, Stop, Listen, Transcribe, Send, Edit, Previous, Next, Interrupt, EndLive, CancelReply };
 
-struct RecordedVoiceButton {
-    RecordedAction action = RecordedAction::None;
-    const char *label = nullptr;
-    CODY2D::Rect bounds{};
-};
+using RecordedVoiceButton = CODY::UI::ActionButton<RecordedAction>;
 
 struct RecordedVoiceUi {
     CODY::RecordedVoiceView view{};
     std::array<CODY2D::TextLine, 8> lines{};
-    std::array<CODY2D::CapsuleControl, 6> buttons{};
-    uint8_t button_count = 0;
+    CODY::UI::ButtonGroup<RecordedAction, 6> buttons{};
     uint8_t line_count = 0;
     char status[37]{}, page_caption[16]{}, text_rows[6][37]{};
     uint16_t page_offset = 0;
@@ -242,7 +243,7 @@ struct FrameView {
     bool cody_now_live = false;
     CODY::SceneContent message_mascot_content{};
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    MeterAction meter_action = MeterAction::None;
+    CODY::UsageAlarmNotice meter_alarm{};
     CodexPairingTap meter_entry_action = CodexPairingTap::None;
     CODY::MascotFooter mascot_footer{};
     uint32_t recorded_generation = 0;
@@ -295,6 +296,7 @@ struct RetiredFrame {
     int64_t heading_started_us = 0;
     uint16_t heading_offset = 0;
     bool heading_scrolls = false;
+    bool empty_quota_visible = false;
     CODY::ModelBackground model_background = CODY::ModelBackground::None;
     CODY::MuseSymbol message_symbol = CODY::MuseSymbol::None;
     bool onboarding_chrome = false;
@@ -303,7 +305,6 @@ struct RetiredFrame {
     bool counter_pin_visible = false;
     uint32_t screensaver_readout_revision = 0;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    MeterAction meter_action = MeterAction::None;
     CodexPairingTap meter_entry_action = CodexPairingTap::None;
     CODY::MascotFooter mascot_footer{};
     uint32_t recorded_generation = 0;
@@ -333,6 +334,9 @@ struct RuntimeSettingsProjection {
     bool clock_mode_enabled = false;
     bool counter_mode_valid = false;
     esp_err_t counter_mode_error = ESP_ERR_NOT_FINISHED;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    bool weekly_alarm_enabled = false;
+#endif
     esp_err_t idle_error = ESP_ERR_NOT_FINISHED;
     LUNASHELL::CodyIdleObservation idle_policy{};
 };
@@ -385,6 +389,9 @@ struct CharacterModel {
     bool usage_alarm_active = false;
     bool usage_alarm_presented = false;
     int64_t usage_alarm_started_us = 0;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    int64_t meter_quota_blink_started_us = -1;
+#endif
     char usage_alarm_title[24]{};
     char usage_alarm_peer[33]{};
     int64_t muse_frame_due_us = 0;
@@ -455,10 +462,10 @@ struct UiState : CODY::DeviceUiModel {
     TiltPaging tilt{};
     CODY::HomeModePicker home_modes{};
     CODY::HomeClockView home_clock{};
-    CODY::HomeClockFace home_clock_face = CODY::HomeClockFace::SplitRoll;
     CODY::CompanionTapState home_control_tap{};
     bool home_mode_open = false;
     bool home_mode_failed = false;
+    bool home_meter_notice = false;
 #endif
     int64_t idle_eligible_since_us = -1;
     bool idle_applied = false;
@@ -541,8 +548,12 @@ struct UiState : CODY::DeviceUiModel {
     bool shake_home_requested = false;
     PairingOrigin pairing_origin = PairingOrigin::Menu;
     bool replace_approved = false;
-    CODY2D::CapsuleControl meter_button{};
-    MeterAction meter_pressed = MeterAction::None;
+    CODY::ModelCostsView model_costs{};
+    CODY2D::Point model_costs_start{};
+    uint32_t model_costs_touch_revision = 0;
+    uint16_t model_costs_scroll = 0;
+    uint16_t model_costs_start_scroll = 0;
+    ModelCostsContact model_costs_contact = ModelCostsContact::None;
     PairingStep codex_pairing_step = PairingStep::Intro;
     int64_t codex_qr_deadline_us = 0;
     bool codex_pairing_begin = false;
@@ -1404,14 +1415,69 @@ bool standalone_codex_available_now()
     return login.has_verified_connection(hardware.wifi, esp_timer_get_time());
 }
 
-// ui: Owner of the last successfully drawn Meter footer.
-// point: Current touch in display coordinates.
-// Exception: None. A hidden control or an in-flight request cannot be tapped.
-MeterAction meter_action_at(const DeviceRuntime &ui, CODY2D::Point point)
+constexpr int64_t kMeterQuotaBlinkDurationUs = 60000000;
+constexpr int64_t kMeterQuotaBlinkHalfPeriodUs = 500000;
+
+// data: Canonical weekly limit and device clock for the current verified Meter connection.
+// Exception: None. An elapsed or invalid observation cannot supply the quota ring.
+bool meter_quota_current(const CODY::DeviceDashboardData &data)
 {
-    const auto action = ui.state.retired.meter_action;
-    return action != MeterAction::None && CODY2D::capsule_contains(ui.state.meter_button, point) ?
-        action : MeterAction::None;
+    const auto &weekly = data.weekly;
+    if (!weekly.data_valid || weekly.data_stale || weekly.health != LUNASHELL::DeviceHealth::Ready ||
+        weekly.last_error != ESP_OK || weekly.reset_unix_seconds <= 0 || weekly.remaining_basis_points > 10000)
+        return false;
+    const auto &clock = data.clock;
+    return !clock.data_valid || clock.data_stale || clock.health != LUNASHELL::DeviceHealth::Ready ||
+        clock.last_error != ESP_OK || clock.utc_epoch_seconds < weekly.reset_unix_seconds;
+}
+
+// ui: Display owner retaining the catalog offset and its current touch.
+// point: Current display coordinate or the final acquired position on release.
+// pressed: Whether the contact is still down.
+// pressed_edge: True for the first sample of this contact.
+// Exception: None. A retired route or display transform cancels the gesture.
+void observe_model_costs_touch(DeviceRuntime &ui, CODY2D::Point point, bool pressed, bool pressed_edge)
+{
+    auto &state = ui.state;
+    const auto &retired = state.retired;
+    const auto revision = LUNASHELL_display_runtime_content_revision();
+    if (!retired.valid || retired.layer != Layer::ModelCosts || retired.display_revision != revision) {
+        state.model_costs_contact = ModelCostsContact::None;
+        return;
+    }
+    const bool back = CODY::lateral_navigation_at(point) == CODY::LateralNavigation::Previous;
+    if (pressed_edge) {
+        const auto &bounds = CODY::kModelCostsViewport;
+        const bool inside = point.x >= bounds.x && point.x < bounds.x + bounds.width &&
+            point.y >= bounds.y && point.y < bounds.y + bounds.height;
+        state.model_costs_start = point;
+        state.model_costs_start_scroll = state.model_costs_scroll;
+        state.model_costs_touch_revision = revision;
+        state.model_costs_contact = back ? ModelCostsContact::Back :
+            inside ? ModelCostsContact::Pending : ModelCostsContact::None;
+        LUNASHELL_power_manager_note_activity();
+        return;
+    }
+    if (state.model_costs_contact == ModelCostsContact::None ||
+        state.model_costs_touch_revision != revision) return;
+    const int dx = point.x - state.model_costs_start.x;
+    const int dy = point.y - state.model_costs_start.y;
+    if (state.model_costs_contact == ModelCostsContact::Pending && CODY::UI::VerticalScroll::is_vertical(dx, dy, 8))
+        state.model_costs_contact = ModelCostsContact::Scroll;
+    if (state.model_costs_contact == ModelCostsContact::Scroll) {
+        state.model_costs_scroll = CODY::UI::VerticalScroll::drag(
+            state.model_costs_start_scroll, dy, state.model_costs.max_scroll);
+    }
+    if (pressed) return;
+    const bool back_tap = state.model_costs_contact == ModelCostsContact::Back && back &&
+        dx * dx + dy * dy < 12 * 12;
+    const bool back_swipe = state.model_costs_contact == ModelCostsContact::Pending &&
+        dx >= 48 && dx * 2 > std::abs(dy) * 3;
+    state.model_costs_contact = ModelCostsContact::None;
+    if (back_tap || back_swipe) {
+        state.counter_page = 0;
+        invalidate();
+    }
 }
 #endif
 
@@ -1431,34 +1497,6 @@ void observe_counter_tap(DeviceRuntime &ui, int64_t now_us, CODY2D::Point point)
     if (pressed_at <= 0 || now_us < pressed_at || now_us - pressed_at > kCounterPressUs ||
         outside_companion_counter || dx * dx + dy * dy > 12 * 12) {
         ui.state.counter_tapped_at_us = 0;
-        return;
-    }
-    if constexpr (kStandalonePet) {
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        if (!standalone_codex_available_now()) return;
-        const auto action = meter_action_at(ui, point);
-        if (action != ui.state.meter_pressed) return;
-        if (action == MeterAction::Refresh) {
-            const auto error = CODY::refresh_codex_meter();
-            if (error != ESP_OK) ESP_LOGW(kTag, "Manual meter refresh failed (%s)", esp_err_to_name(error));
-            return;
-        }
-        if (action == MeterAction::Wifi) {
-            start_wifi_setup(ui, WifiReturn::Meter);
-            return;
-        }
-        if (action == MeterAction::Resume) {
-            if (CODY::read_codex_pairing().pairing_pending()) {
-                open_codex_pairing(ui, PairingOrigin::Meter);
-                invalidate();
-            }
-            return;
-        }
-#endif
-        if ((ui.state.counter_mask & 2U) != 0) {
-            ui.state.counter_page = ui.state.counter_page == 0 ? 1 : 0;
-            invalidate();
-        }
         return;
     }
     const auto prior_tap = ui.state.counter_tapped_at_us;
@@ -1501,46 +1539,6 @@ uint8_t adjacent_counter_page(uint8_t page, uint8_t available, WidgetStep step, 
     return page;
 }
 
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-// ui: Shared meter observations and retained action storage.
-// frame: Current reset page, excluding the separate credits page.
-// login: The worker's login and read state. Usage values come only from the snapshot service.
-// weekly: True when the reset page has current weekly data.
-// Exception: Propagates the original caption or shortcut preparation error.
-esp_err_t prepare_meter_controls(DeviceRuntime &ui, FrameView &frame, const CODY::CodexPairingView &login,
-    bool weekly)
-{
-    using Phase = CODY::CodexMeterPhase;
-    const bool reading = login.meter == Phase::Restoring || login.meter == Phase::Loading ||
-        login.meter == Phase::Refreshing;
-    const bool online = standalone_wifi_ready(ui);
-    const bool pending = login.pairing_pending();
-    if (!weekly) {
-        const char *status = pending ? "Pairing in progress" : reading ? "Getting usage..." :
-            !online ? "Wi-Fi disconnected" : login.meter == Phase::Failed ? "Couldn't get usage" : "No weekly limit";
-        const char *detail = pending ? "Finish on your phone." : reading ? "Contacting Codex" :
-            !online ? "Reconnect to update Meter." : login.meter == Phase::Failed ?
-            "Try refreshing your usage." : "No reset time from Codex.";
-        const auto error = CODY::prepare_device_message(ui.state.view, frame.presentation, "Meter", status,
-            detail, nullptr, nullptr, ui.state.counter_mask == 3 ? "Tap to see credits." : nullptr,
-            CODY::DeviceMessageLayout::MeterStatus);
-        if (error != ESP_OK || (reading && !pending)) return error;
-    }
-    frame.meter_action = pending ? MeterAction::Resume : reading ? MeterAction::Loading :
-        online ? MeterAction::Refresh : MeterAction::Wifi;
-    const char *label = pending ? "Resume pairing" : reading ? "Refreshing..." :
-        online ? "Refresh" : "Set up Wi-Fi";
-    auto &button = ui.state.meter_button;
-    const auto accent = CODY::standalone_ui_accent();
-    if (!button.caption.valid || ui.state.retired.meter_action != frame.meter_action ||
-        ui.state.retired.ui_accent != accent) {
-        return CODY::UI::prepare_choice(button, CODY::Typography::system(), label, kMeterFooter,
-            accent, true, frame.meter_action != MeterAction::Loading);
-    }
-    return ESP_OK;
-}
-#endif
-
 // ui: Retains the selected counter page and its canonical dashboard projections.
 // frame: Receives the selected Standalone meter or Companion counter.
 // now_us: Current monotonic time for freshness and countdown.
@@ -1551,30 +1549,48 @@ esp_err_t prepare_counter_view(DeviceRuntime &ui, FrameView &frame, int64_t now_
     const auto &data = ui.model.dashboard;
     frame.layer = Layer::Counter;
     frame.back = ui.state.menu_child == CODY::BootMenuAction::Counters ? Target::ReturnToBootMenu : Target::None;
-    if constexpr (kStandalonePet) {
-        bool credits = CODY::meter_credits_available(data.details);
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        const auto login = CODY::read_codex_pairing();
-        const bool readable = frame.codex_connected;
-        credits = credits && readable;
-#endif
-        ui.state.counter_mask = credits ? 3U : 1U;
-        if (!credits) ui.state.counter_page = 0;
-        if (ui.state.counter_page == 1) {
-            return CODY::prepare_account_dashboard(CODY::AccountDashboardPage::MeterCredits,
-                data.details, data.weekly, data.clock, CODY::SceneData::title_font, CODY::SceneData::body_font,
-                ui.state.view.account, frame.presentation.content);
-        }
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        const bool weekly = readable && data.weekly.data_valid && !data.weekly.data_stale &&
-            data.weekly.health == LUNASHELL::DeviceHealth::Ready && data.weekly.last_error == ESP_OK;
-        const auto prepared = prepare_meter_controls(ui, frame, login, weekly);
-        if (prepared != ESP_OK || !weekly) return prepared;
-#endif
-        CODY::project_device_statistics_calendar(ui.model.dashboard, WidgetScreen::Reset, ui.state.interval);
-        return CODY::prepare_device_dashboard(ui.state.view, frame.presentation, WidgetScreen::Reset,
-            ui.state.interval, data, now_us, CODY::VoucherList{});
+    ui.state.counter_mask = 3U;
+    auto &character = ui.character;
+    auto &alarm = character.usage_alarm_state;
+    const auto previous_reset = alarm.weekly.weekly_reset;
+    CODY::UsageAlarmOptions options{};
+    options.enabled = ui.settings.weekly_alarm_enabled;
+    options.announce_initial = false;
+    CODY::UsageAlarmNotice notice{};
+    const auto alarm_error = CODY::observe_usage_alarms(alarm, options, data.weekly, data.clock, notice);
+    if (alarm_error != ESP_OK) ESP_LOGW(kTag, "Meter alarm observation failed (%s)", esp_err_to_name(alarm_error));
+    if (previous_reset != alarm.weekly.weekly_reset || !options.enabled || !meter_quota_current(data))
+        character.meter_quota_blink_started_us = -1;
+    if (alarm_error == ESP_OK && notice.sequence != 0 && !ui.state.pressed && ui.state.battery_banner.sequence == 0) {
+        ui.state.counter_page = 0;
+        frame.meter_alarm = notice;
     }
+    if (ui.state.counter_page == 1) {
+        frame.layer = Layer::ModelCosts;
+        frame.back = Target::Previous;
+        if (ui.state.retired.layer != Layer::ModelCosts) ui.state.model_costs_scroll = 0;
+        LUNASHELL::CodexVoucherSnapshot vouchers{};
+        if (DeviceSnapshotService::instance().readCodexVouchers(vouchers) != ESP_OK) vouchers = {};
+        const auto account = CODY::MeterCredits::project(data.details, vouchers);
+        return CODY::prepare_model_costs(ui.state.model_costs, ui.state.model_costs_scroll, account, data.clock,
+            frame.presentation.content);
+    }
+    frame.next = Target::CounterNextPage;
+    const bool weekly = data.weekly.data_valid && !data.weekly.data_stale &&
+        data.weekly.health == LUNASHELL::DeviceHealth::Ready && data.weekly.last_error == ESP_OK;
+    if (!weekly) {
+        return CODY::prepare_device_message(ui.state.view, frame.presentation, "Meter", "No weekly limit",
+            "No reset time from Codex.", nullptr, nullptr, nullptr, CODY::DeviceMessageLayout::MeterStatus);
+    }
+    CODY::project_device_statistics_calendar(ui.model.dashboard, WidgetScreen::Reset, ui.state.interval);
+    const auto blink_started = character.meter_quota_blink_started_us;
+    const auto blink_elapsed = now_us - blink_started;
+    const bool quota_hidden = frame.meter_alarm.sequence == 0 && blink_started >= 0 && blink_elapsed >= 0 &&
+        blink_elapsed < kMeterQuotaBlinkDurationUs && (blink_elapsed / kMeterQuotaBlinkHalfPeriodUs) % 2 != 0;
+    return CODY::prepare_device_dashboard(ui.state.view, frame.presentation, WidgetScreen::Reset,
+        ui.state.interval, data, now_us, CODY::VoucherList{}, quota_hidden);
+#else
     CODY::PanelInputs inputs{};
     const auto error = CODY::project_companion_panel_inputs(data.context.link, data.context.technical,
         now_us, data.context.firmware_version, inputs);
@@ -1611,6 +1627,7 @@ esp_err_t prepare_counter_view(DeviceRuntime &ui, FrameView &frame, int64_t now_
         frame.presentation.content.heading.bounds, ui.state.counter_model_title, 3, true);
     if (result == ESP_OK) frame.presentation.content.heading = ui.state.counter_model_title;
     return result;
+#endif
 }
 
 // kind: Authenticated remote event category projected only for shared presentation.
@@ -2091,14 +2108,8 @@ esp_err_t add_recorded_line(RecordedVoiceUi &view, const char *text, CODY2D::Rec
 esp_err_t draw_recorded_voice(const void *owner, CODY2D::Surface strip, uint16_t top, uint16_t left)
 {
     const auto &view = *static_cast<const RecordedVoiceUi *>(owner);
-    auto error = ESP_OK;
-    for (uint8_t i = 0; i < view.line_count && error == ESP_OK; ++i) {
-        const auto &line = view.lines[i];
-        error = CODY2D::draw_text_rows(line, line.text.length, strip, top, left);
-    }
-    for (uint8_t i = 0; i < view.button_count && error == ESP_OK; ++i)
-        error = CODY::UI::draw_text_action(view.buttons[i], strip, top, left);
-    return error;
+    const auto error = CODY::ScreenContent::draw_lines({view.lines.data(), view.line_count}, strip, top, left);
+    return error == ESP_OK ? view.buttons.draw(strip, top, left) : error;
 }
 
 // ui: Display-owned recorded voice view and mascot.
@@ -2122,7 +2133,7 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
     }
 
     record.line_count = 0;
-    record.button_count = 0;
+    record.buttons.clear();
     const auto phase = record.view.phase;
     const auto visible_error = record.local_error != ESP_OK ? record.local_error : record.view.error;
     const bool text_mode = recorded_voice_text(phase);
@@ -2205,22 +2216,18 @@ esp_err_t prepare_recorded_voice(DeviceRuntime &ui, FrameView &frame, int64_t no
         error = add_recorded_line(record, recorded_voice_error(visible_error),
             {69, static_cast<uint16_t>(text_mode ? 296 : detail_top), 328, 24}, CODY::Theme::chrome_status_warning);
     const auto accent = CODY::standalone_ui_accent();
-    for (const auto &button : recorded_voice_buttons(record)) {
+    for (auto button : recorded_voice_buttons(record)) {
         if (error != ESP_OK || !button.label) continue;
         const bool primary = button.action == RecordedAction::Send || button.action == RecordedAction::Stop ||
             button.action == RecordedAction::Interrupt || button.action == RecordedAction::CancelReply ||
             (button.action == RecordedAction::Back && phase == RecordedPhase::Answer);
-        auto &control = record.buttons[record.button_count++];
-        error = CODY::UI::prepare_choice(control, CODY::Typography::system(),
-            button.label, button.bounds, accent, primary, true);
+        if (primary) button.tone = CODY::UI::ButtonTone::Primary;
+        error = record.buttons.add(button, CODY::Typography::system(), accent);
     }
     if (error != ESP_OK) return error;
 
     auto &content = frame.presentation.content;
-    content.bounds = kRecordVoiceBounds;
-    content.revision = record.revision;
-    content.state = &record;
-    content.draw_rows = draw_recorded_voice;
+    CODY::ScreenContent::bind(content, kRecordVoiceBounds, &record, record.revision, draw_recorded_voice);
 
     if (phase == RecordedPhase::Recording && visible_error == ESP_OK) {
         const int64_t capture_start_us = now_us - static_cast<int64_t>(record.view.elapsed_ms) * 1000;
@@ -2298,10 +2305,12 @@ void open_codex_pairing(DeviceRuntime &ui, PairingOrigin origin)
 void select_home_mode(DeviceRuntime &ui, CODY::HomeMode mode)
 {
     if (mode == CODY::HomeMode::Meter && !standalone_codex_available_now()) {
-        open_codex_pairing(ui, PairingOrigin::Meter);
+        if (ui.state.home_mode_open) ui.state.home_meter_notice = true;
+        else open_codex_pairing(ui, PairingOrigin::Meter);
         invalidate();
         return;
     }
+    ui.state.home_meter_notice = false;
     ui.state.codex_pairing_open = false;
     const auto error = CODY::persist_companion_preference(CODY::PreferenceId::CounterMode, static_cast<uint32_t>(mode));
     ui.state.home_mode_failed = error != ESP_OK;
@@ -2374,32 +2383,37 @@ esp_err_t prepare_codex_pairing(DeviceRuntime &ui, FrameView &frame, int64_t now
     const bool meter = ui.state.pairing_origin == PairingOrigin::Meter;
     frame.layer = Layer::CodexPairing;
     if (step == PairingStep::OfferMeter) {
+        const bool entering = ui.state.codex_pairing_begin;
         ui.state.codex_pairing_begin = false;
         const char *leave = ui.settings.counter_mode_enabled ? "Change mode" : "Later";
-        if (frame.codex_connected) {
-            frame.meter_entry_action = CodexPairingTap::OpenMeter;
-            return CODY::prepare_device_message(ui.state.view, frame.presentation, "Meter", "Codex connected",
-                "Your counters are available.", "Open Meter", leave, nullptr, DeviceMessageLayout::CodexChoice);
-        }
         using Phase = CODY::CodexMeterPhase;
         const char *action = nullptr;
-        const char *detail = "Connect to use Meter.";
+        const char *status = "Meter unavailable";
+        const char *message = "Pair Codex to use Meter.";
+        const char *detail = "Approve on your phone.";
         if (pairing.meter == Phase::Restoring) {
-            detail = "Checking your account.";
+            status = "Checking account";
+            message = "Restoring your login.";
+            detail = nullptr;
         } else if (!pairing.has_login() || pairing.pairing_pending()) {
             action = pairing.pairing_pending() ? "Resume pairing" : "Pair now";
             frame.meter_entry_action = CodexPairingTap::Start;
         } else if (!online) {
+            message = "Codex is linked.";
+            detail = "Connect Cody to Wi-Fi.";
             action = "Set up Wi-Fi";
             frame.meter_entry_action = CodexPairingTap::MeterWifi;
         } else {
+            if (entering && CODY::refresh_codex_meter() == ESP_OK) pairing = CODY::read_codex_pairing();
+            const bool reading = pairing.meter == Phase::Loading || pairing.meter == Phase::Refreshing;
+            status = reading ? "Checking Meter" : "Meter unavailable";
+            message = "Codex is linked.";
+            detail = reading ? "Reading usage from Codex." : "Could not read usage.";
             action = "Check again";
             frame.meter_entry_action = CodexPairingTap::CheckMeter;
-            if (pairing.meter == Phase::Loading || pairing.meter == Phase::Refreshing)
-                detail = "Checking the connection.";
         }
-        return CODY::prepare_device_message(ui.state.view, frame.presentation, "Meter", "Meter unavailable",
-            "Codex is not connected.", action, leave, detail, DeviceMessageLayout::CodexChoice);
+        return CODY::prepare_device_message(ui.state.view, frame.presentation, "Meter", status,
+            message, action, leave, detail, DeviceMessageLayout::CodexChoice);
     }
     if (pairing.meter == CODY::CodexMeterPhase::Restoring && ui.state.codex_pairing_begin)
         return CODY::prepare_device_message(ui.state.view, frame.presentation, "Codex", "Checking account",
@@ -2593,6 +2607,11 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
             ui.state.codex_pairing_begin = false;
         }
     }
+    if (ui.state.codex_pairing_open && ui.state.pairing_origin == PairingOrigin::Meter &&
+        ui.settings.counter_mode_enabled && frame.codex_connected) {
+        ui.state.codex_pairing_open = false;
+        ui.state.codex_pairing_begin = false;
+    }
     if (ui.state.codex_pairing_open) return prepare_codex_pairing(ui, frame, now_us);
 #else
     CODY::SettingsModel settings{};
@@ -2747,7 +2766,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         const auto mode = ui.settings.clock_mode_enabled ? CODY::HomeMode::Clock :
             ui.settings.counter_mode_enabled ? CODY::HomeMode::Meter : CODY::HomeMode::Mascot;
         return CODY::prepare_home_mode_picker(ui.state.home_modes, mode, ui.state.home_mode_failed,
-            CODY::standalone_ui_accent(), frame.presentation.content);
+            ui.state.home_meter_notice, CODY::standalone_ui_accent(), frame.presentation.content);
     }
 #endif
     if (ui.state.boot_menu_open) {
@@ -2873,7 +2892,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
     if (ui.settings.clock_mode_enabled && ui.state.boot_section == BootSection::Default && !browser_child &&
         !ui.state.about_from_options && CODY::onboarding_dashboard_active()) {
         frame.layer = Layer::HomeClock;
-        return CODY::prepare_home_clock(ui.state.home_clock, ui.model.dashboard.clock, ui.state.home_clock_face,
+        return CODY::prepare_home_clock(ui.state.home_clock, ui.model.dashboard.clock,
             CODY::standalone_ui_accent(), now_us, frame.presentation.content);
     }
 #endif
@@ -2904,6 +2923,7 @@ esp_err_t prepare_current_view(FrameView &frame, int64_t now_us, esp_err_t motio
         CODY::onboarding_dashboard_active() && !CODY::onboarding_startup_active()) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         if (!frame.codex_connected) {
+            ui.state.counter_page = 0;
             open_codex_pairing(ui, PairingOrigin::Meter);
             return prepare_codex_pairing(ui, frame, now_us);
         }
@@ -3463,8 +3483,18 @@ esp_err_t render(const FrameView &frame, bool force = false,
         options.preferences.assistant_quota_ring_error == ESP_OK && options.preferences.assistant_quota_ring_enabled;
     const bool battery_ring = options_error == ESP_OK && options.preferences.battery_ring_valid &&
         options.preferences.battery_ring_error == ESP_OK && options.preferences.battery_ring_enabled;
-    const uint16_t allowance = !show_perimeter_status || !quota_ring ? 0 : kStandalonePet ?
-        CODY::device_weekly_reset_ring(ui.model.dashboard) : CODY::device_allowance_ring(ui.model.dashboard);
+    uint16_t allowance = 0;
+    bool empty_quota_visible = false;
+    if (show_perimeter_status && quota_ring) {
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        if (meter_quota_current(ui.model.dashboard)) {
+            allowance = ui.model.dashboard.weekly.remaining_basis_points;
+            empty_quota_visible = allowance == 0;
+        }
+#else
+        allowance = CODY::device_allowance_ring(ui.model.dashboard);
+#endif
+    }
     const auto &battery = ui.model.dashboard.hardware.battery;
     const bool battery_current = show_perimeter_status && battery_ring && ui.model.dashboard.hardware_error == ESP_OK &&
         battery.data_valid && !battery.data_stale && battery.last_error == ESP_OK && (!kStandalonePet || battery.battery_present) &&
@@ -3480,7 +3510,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
         old.layer != frame.layer || old.screen != screen || mascot_chrome_changed ||
         old.ui_accent != ui_accent || (kStandalonePet && (old.back != frame.back || old.next != frame.next)) ||
         old.model_background != model_background || old.onboarding_chrome != onboarding_chrome ||
-        old.allowance != allowance || old.battery_percent != battery_percent ||
+        old.allowance != allowance || old.empty_quota_visible != empty_quota_visible || old.battery_percent != battery_percent ||
         old.statistics_unavailable != frame.statistics_unavailable || old.qr_opacity != qr_opacity ||
         old.setup_opacity != setup_opacity || old.settings_notice != settings_notice ||
         old.counter_pin_visible != pin_visible ||
@@ -3517,7 +3547,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
 #endif
     const bool content_changed =
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-        old.meter_action != frame.meter_action ||
         old.recorded_generation != frame.recorded_generation ||
 #endif
         old.content_revision != view.content.revision ||
@@ -3529,7 +3558,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     uint8_t carousel_page = 0;
     uint8_t carousel_count = 0;
     uint16_t carousel_mask = 0;
-    if (frame.layer == Layer::Counter) {
+    if (frame.layer == Layer::Counter || frame.layer == Layer::ModelCosts) {
         carousel_mask = ui.state.counter_mask;
         for (uint8_t page = 0; page < kCounterPageCount; ++page) {
             if ((ui.state.counter_mask & (1U << page)) == 0) continue;
@@ -3603,8 +3632,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
     if (!redraw_all) {
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         if (tilt_changed) include_damage(tutorial ? kTutorialTiltBounds : kTiltVectorBounds);
-        if (old.meter_action != frame.meter_action) include_damage({kMeterFooter.x, kMeterFooter.y,
-            kMeterFooter.x + kMeterFooter.width, kMeterFooter.y + kMeterFooter.height});
         if (mascot_footer_changed) {
             include_damage(old.mascot_footer.bounds);
             include_damage(mascot_footer.bounds);
@@ -3761,8 +3788,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
                 if (accent_top + 2U <= 134U) error = draw_onboarding_title_accent(strip, row, left, accent_top);
             }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-            if (error == ESP_OK && frame.meter_action != MeterAction::None)
-                error = CODY::UI::draw_text_action(ui.state.meter_button, strip, row, left);
             if (error == ESP_OK && (!mascot_home || mascot_chrome_visible))
                 error = draw_tilt_vector(strip, row, left, frame.tilt_progress, ui_accent,
                     tutorial ? kTutorialTiltBounds : kTiltVectorBounds);
@@ -3779,8 +3804,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
             }
 #endif
             if (error == ESP_OK && !kStandalonePet && !onboarding_chrome && (allowance != 0 || battery_percent >= 0)) {
-                error = CODY::draw_device_perimeter_rows(allowance, battery_percent, strip, row, left,
-                    qr_view ? qr_opacity : 255);
+                error = CODY::PerimeterRings::draw_rows({allowance, battery_percent}, strip, row, left, qr_view ? qr_opacity : 255);
             }
             if (error == ESP_OK && !themed_edge && onboarding_chrome && (!qr_view || qr_opacity != 0)) {
                 error = draw_onboarding_perimeter(strip, row, left, qr_view ? qr_opacity : 255, ui_accent);
@@ -3817,9 +3841,12 @@ esp_err_t render(const FrameView &frame, bool force = false,
             if (error == ESP_OK && show_status) {
                 error = CODY::draw_status_overlay_rows(ui.state.status, status_opacity, background, strip, row, left);
             }
-            if (error == ESP_OK && kStandalonePet && (allowance != 0 || battery_percent >= 0))
-                error = CODY::draw_device_perimeter_rows(allowance, battery_percent, strip, row, left, perimeter_opacity);
-            if (error == ESP_OK && themed_edge)
+            if (error == ESP_OK && kStandalonePet && (allowance != 0 || empty_quota_visible || battery_percent >= 0))
+                error = CODY::PerimeterRings::draw_rows({allowance, battery_percent, empty_quota_visible},
+                    strip, row, left, perimeter_opacity);
+            // The decorative border would cover the quota track when a current value is shown.
+            if (error == ESP_OK && themed_edge && allowance == 0 && !empty_quota_visible &&
+                frame.layer != Layer::Counter && frame.layer != Layer::ModelCosts)
                 error = draw_onboarding_perimeter(strip, row, left, perimeter_opacity, ui_accent);
             if (error == ESP_OK && pin_visible) draw_counter_pin(strip, row, left);
             if (error == ESP_OK && frame.layer != Layer::Birth && frame.layer != Layer::Surprise && !qr_view)
@@ -3946,7 +3973,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
 #endif
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (frame.layer == Layer::HomeClock && (!old.valid || old.layer != frame.layer)) {
-        ESP_LOGI(kTag, "Clock face %u retired: %u ms", unsigned(ui.state.home_clock_face),
+        ESP_LOGI(kTag, "Rolling clock frame retired: %u ms",
             unsigned((retired_at_us - admitted_at_us) / 1000));
     }
     if (frame.layer == Layer::CodexPairingQr && !ui.state.codex_qr_deadline_us) {
@@ -3957,6 +3984,7 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old = {frame.layer, screen, frame_revision, view.content.revision, power_notice.sequence,
         chrome.connection_revision, allowance, battery_percent, opacity, frame.connection_activity_phase,
         frame.statistics_unavailable, frame.back, frame.next, true};
+    old.empty_quota_visible = empty_quota_visible;
     old.voucher_bounds = frame.layer == Layer::Dashboard && screen == WidgetScreen::Credits &&
         !frame.statistics_unavailable ? ui.state.view.account.voucher_bounds : CODY2D::Rect{};
     old.voice_ribbon_at_us = frame.voice_ribbon_at_us;
@@ -3964,7 +3992,6 @@ esp_err_t render(const FrameView &frame, bool force = false,
     old.bottom_action_bounds = view.content.bottom_action_bounds;
     old.screensaver_readout_revision = screensaver_readout_revision;
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-    old.meter_action = frame.meter_action;
     old.meter_entry_action = frame.meter_entry_action;
     old.mascot_footer = mascot_footer;
     old.recorded_generation = frame.recorded_generation;
@@ -4105,9 +4132,9 @@ Target activate_events_gesture(DeviceRuntime &ui)
         return Target::None;
     }
     const auto &page = ui.state.codex_panel.page;
-    if (std::abs(dy) >= 34 && std::abs(dy) > std::abs(dx)) {
-        const int maximum = std::max(0, int(page.total) - int(CODY::kNotificationPageSize));
-        ui.state.notification_offset = static_cast<uint16_t>(std::clamp(int(page.offset) + (dy < 0 ? 1 : -1), 0, maximum));
+    if (CODY::UI::VerticalScroll::is_vertical(dx, dy, 34)) {
+        const int maximum = CODY::UI::VerticalScroll::limit(page.total, CODY::kNotificationPageSize);
+        ui.state.notification_offset = CODY::UI::VerticalScroll::step(page.offset, dy, maximum);
         ui.state.notification_pc_requested = UINT16_MAX;
         ui.state.notification_action_error = ESP_OK;
         invalidate();
@@ -4304,7 +4331,7 @@ esp_err_t activate(Target target)
     } else if (target == Target::VoucherScroll) {
         const int dx = ui.state.voucher_touch_last.x - ui.state.voucher_touch_start.x;
         const int dy = ui.state.voucher_touch_last.y - ui.state.voucher_touch_start.y;
-        if (std::abs(dy) >= 32 && std::abs(dy) > std::abs(dx)) {
+        if (CODY::UI::VerticalScroll::is_vertical(dx, dy, 32)) {
             CODY::step_device_voucher(ui.model.vouchers, ui.state.voucher_first_row, dy < 0 ? WidgetStep::Next : WidgetStep::Previous);
         }
     }
@@ -4530,12 +4557,6 @@ void observe_home_caress(DeviceRuntime &ui, CODY2D::Point point, const LUNASHELL
 #endif
 
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
-bool recorded_at(CODY2D::Rect rect, CODY2D::Point point)
-{
-    return point.x >= rect.x && point.x < rect.x + rect.width &&
-        point.y >= rect.y && point.y < rect.y + rect.height;
-}
-
 // voice: Display owner of the current conversation and optional unsent draft.
 // Exception: None. Interrupt microphone and speaker work while retaining an unsent draft.
 void suspend_recorded_voice_ui(RecordedVoiceUi &voice)
@@ -4669,9 +4690,7 @@ void recorded_voice_touch(DeviceRuntime &ui, CODY2D::Point point,
         return;
     }
 
-    auto action = RecordedAction::None;
-    for (const auto &button : recorded_voice_buttons(voice))
-        if (button.label != nullptr && recorded_at(button.bounds, point)) { action = button.action; break; }
+    const auto action = CODY::UI::action_at(recorded_voice_buttons(voice), point);
     if (pressed_edge) {
         voice.contact = action;
         voice.contact_generation = retired.recorded_generation;
@@ -4887,8 +4906,10 @@ esp_err_t sample_touch()
                 if (ui.state.codex_pairing_step == PairingStep::Intro) CODY::cancel_codex_pairing();
                 ui.state.codex_pairing_open = false;
                 if (ui.state.pairing_origin == PairingOrigin::Meter) {
-                    if (ui.settings.counter_mode_enabled) ui.state.home_mode_open = true;
-                    else s_home_requested.store(true, std::memory_order_release);
+                    if (ui.settings.counter_mode_enabled) {
+                        ui.state.home_mode_open = true;
+                        ui.state.home_meter_notice = false;
+                    } else s_home_requested.store(true, std::memory_order_release);
                 } else ui.state.boot_menu_open = true;
             } else {
                 ui.state.codex_pairing_result_pending =
@@ -4900,17 +4921,19 @@ esp_err_t sample_touch()
         }
         return ESP_OK;
     }
-    if (ui.state.retired.valid && (ui.state.retired.layer == Layer::HomeModePicker ||
-                                   ui.state.retired.layer == Layer::HomeClock)) {
+    if (ui.state.counter_page == 1 && ui.state.retired.layer == Layer::ModelCosts) {
+        observe_model_costs_touch(ui, point, sample.pressed, pressed_edge);
+        return ESP_OK;
+    }
+    if (ui.state.retired.valid && ui.state.retired.layer == Layer::HomeClock) return ESP_OK;
+    if (ui.state.retired.valid && ui.state.retired.layer == Layer::HomeModePicker) {
         auto &gesture = ui.state.home_control_tap;
         const bool current_frame = ui.state.retired.display_revision == LUNASHELL_display_runtime_content_revision();
         if (!CODY::observe_companion_tap(gesture, point.x, point.y, sample.pressed, pressed_edge,
                 sample.sample_timestamp_us, ui.model.motion.rendering_rotation_degrees, current_frame, false))
             return ESP_OK;
-        if (ui.state.retired.layer == Layer::HomeClock) {
-            const auto next = (static_cast<unsigned>(ui.state.home_clock_face) + 1U) %
-                static_cast<unsigned>(CODY::HomeClockFace::Count);
-            ui.state.home_clock_face = static_cast<CODY::HomeClockFace>(next);
+        if (ui.state.home_meter_notice) {
+            ui.state.home_meter_notice = false;
             invalidate();
             return ESP_OK;
         }
@@ -4980,6 +5003,7 @@ esp_err_t sample_touch()
             ui.state.boot_menu_open = false;
             ui.state.home_mode_open = true;
             ui.state.home_mode_failed = false;
+            ui.state.home_meter_notice = false;
             invalidate();
             return ESP_OK;
         }
@@ -5280,9 +5304,6 @@ esp_err_t sample_touch()
                 ui.state.pressed_voice_action = ui.state.view.plain.text[target == Target::FirstAction ? 3 : 4];
 #endif
             ui.state.activity_touch_start = point;
-#if CONFIG_LUNA_SHELL_CODY_STANDALONE
-            if (ui.state.retired.layer == Layer::Counter) ui.state.meter_pressed = meter_action_at(ui, point);
-#endif
             if (ui.state.retired.layer == Layer::Counter)
                 ui.state.counter_pressed_at_us = target == Target::None ? esp_timer_get_time() : 0;
             ui.state.touched_event = {};
@@ -5324,16 +5345,14 @@ esp_err_t sample_touch()
     if (was_pressed) {
         const int dx = ui.state.activity_touch_last.x - ui.state.activity_touch_start.x;
         const int dy = ui.state.activity_touch_last.y - ui.state.activity_touch_start.y;
-        if (ui.state.retired.layer == Layer::Counter) {
+        if (!kStandalonePet && ui.state.retired.layer == Layer::Counter)
             observe_counter_tap(ui, esp_timer_get_time(), ui.state.activity_touch_last);
-            if (kStandalonePet) return ESP_OK;
-        }
         if (std::abs(dx) >= 48 && std::abs(dx) * 2 > std::abs(dy) * 3) {
             const bool previous = dx > 0;
             if (ui.state.retired.layer == Layer::Counter) {
                 if (counter_page_pinned(ui)) return ESP_OK;
                 ui.state.counter_page = adjacent_counter_page(ui.state.counter_page, ui.state.counter_mask,
-                    previous ? WidgetStep::Previous : WidgetStep::Next, true);
+                    previous ? WidgetStep::Previous : WidgetStep::Next, !kStandalonePet);
                 invalidate();
                 return ESP_OK;
             }
@@ -5453,6 +5472,12 @@ esp_err_t update_navigation()
     }
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (s_boot_menu_requested.load(std::memory_order_acquire)) {
+        if (ui.state.retired.layer == Layer::ModelCosts) {
+            s_boot_menu_requested.store(false, std::memory_order_release);
+            ui.state.counter_page = 0;
+            invalidate();
+            return ESP_OK;
+        }
         bool closed = false;
         auto &record = ui.character.recorded_voice;
         if (record.editing && ui.state.retired.layer == Layer::RecordedVoice) {
@@ -5619,6 +5644,7 @@ esp_err_t update_navigation()
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
             const bool shook_home = ui.state.shake_home_requested;
             ui.state.shake_home_requested = false;
+            if (error == ESP_OK) ui.state.counter_page = 0;
 #endif
             if (error != ESP_OK) {
                 ESP_LOGE(kTag, "BOOT Home request could not close current route (%s)", esp_err_to_name(error));
@@ -5669,6 +5695,7 @@ esp_err_t update_navigation()
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
         if (ui.state.retired.layer == Layer::RecordedVoice)
             suspend_recorded_voice_ui(ui.character.recorded_voice);
+        ui.state.counter_page = 0;
 #endif
         const int64_t button_at_us = esp_timer_get_time();
         const bool in_options = ui.state.scene.valid && ui.state.scene.definition->id == CODY::SceneId::MakeItYours;
@@ -6125,16 +6152,15 @@ esp_err_t observe_standalone_tilt(DeviceRuntime &ui, int64_t now_us, esp_err_t m
     horizontal -= tilt.neutral_horizontal;
 
     const auto layer = ui.state.retired.layer;
-    const bool clock = layer == Layer::HomeClock;
+    const bool meter_page = layer == Layer::Counter || layer == Layer::ModelCosts;
     const bool audio = layer == Layer::Audio && ui.state.audio_view.page != CODY::AudioPage::Combined &&
         ui.state.audio_view.test.phase == CODY::AudioTestPhase::Idle;
     if (!tilt.level || ui.state.pressed || !ui.state.retired.valid ||
-        (layer != Layer::Scene && layer != Layer::Counter && !clock && !audio)) {
+        (layer != Layer::Scene && !meter_page && !audio)) {
         clear();
         return ESP_OK;
     }
     const uint32_t route = layer == Layer::Scene ? ui.state.completed_scene.content.control_revision :
-        clock ? static_cast<uint32_t>(ui.state.home_clock_face) :
         audio ? static_cast<uint32_t>(ui.state.audio_page) : ui.state.counter_page;
     // Reverse paging after rotation and grip calibration. The vector and every
     // destination share this sign. Touch and the mascot still use their own axes.
@@ -6145,11 +6171,10 @@ esp_err_t observe_standalone_tilt(DeviceRuntime &ui, int64_t now_us, esp_err_t m
     tilt.route_revision = route;
     const auto step = sign < 0 ? WidgetStep::Previous : WidgetStep::Next;
     const auto page = adjacent_counter_page(ui.state.counter_page, ui.state.counter_mask, step, false);
-    const bool available = clock ? true : audio ? (sign > 0) == (ui.state.audio_page == CODY::AudioPage::Speaker) :
-        layer == Layer::Counter ? page != ui.state.counter_page :
-        CODY::onboarding_tilt_available(direction);
-    const bool pageable = clock || audio ||
-        (layer == Layer::Counter ? ui.state.counter_mask != 0 : CODY::onboarding_uses_tilt_paging());
+    const bool available = audio ? (sign > 0) == (ui.state.audio_page == CODY::AudioPage::Speaker) :
+        meter_page ? page != ui.state.counter_page : CODY::onboarding_tilt_available(direction);
+    const bool pageable = audio ||
+        (meter_page ? ui.state.counter_mask != 0 : CODY::onboarding_uses_tilt_paging());
     const float threshold = tilt.started_at_us == 0 ? 2.55f : 1.9f;
     if (!pageable || std::abs(horizontal) < threshold ||
         std::abs(vertical - tilt.neutral_vertical) > std::abs(horizontal) * 0.88f) {
@@ -6168,15 +6193,8 @@ esp_err_t observe_standalone_tilt(DeviceRuntime &ui, int64_t now_us, esp_err_t m
     clear();
     LUNASHELL_power_manager_note_activity();
     ESP_LOGI(kTag, "Tilt page %s at %u degrees", sign > 0 ? "right" : "left", unsigned(rotation));
-    if (clock) {
-        constexpr int count = static_cast<int>(CODY::HomeClockFace::Count);
-        ui.state.home_clock_face = static_cast<CODY::HomeClockFace>(
-            (static_cast<int>(ui.state.home_clock_face) + count + sign) % count);
-        invalidate();
-        return ESP_OK;
-    }
     if (audio) return activate(sign > 0 ? Target::AudioMicrophonePage : Target::AudioSpeakerPage);
-    if (layer == Layer::Counter) {
+    if (meter_page) {
         ui.state.counter_page = page;
         invalidate();
         return ESP_OK;
@@ -6212,6 +6230,14 @@ esp_err_t update_and_draw(int64_t now_us)
         }
         invalidate();
     }
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+    ui.settings.weekly_alarm_enabled = counter_error == ESP_OK && counter_options.preferences.weekly_alarm_valid &&
+        counter_options.preferences.weekly_alarm_error == ESP_OK && counter_options.preferences.weekly_alarm_enabled;
+    if (!ui.settings.weekly_alarm_enabled) {
+        ui.character.usage_alarm_state.weekly = {};
+        ui.character.meter_quota_blink_started_us = -1;
+    }
+#endif
     if (!kStandalonePet && counter_error == ESP_OK && counter_options.preferences.weekly_alarm_valid &&
         counter_options.preferences.weekly_alarm_error == ESP_OK &&
         (counter_options.preferences.weekly_alarm_enabled || ui.character.usage_alarm_state.weekly.initialized || ui.character.usage_alarm_active)) {
@@ -6496,6 +6522,19 @@ esp_err_t update_and_draw(int64_t now_us)
 #if CONFIG_LUNA_SHELL_CODY_STANDALONE
     if (error == ESP_OK) update_oobe_music(ui,
         ui.state.retired.layer == Layer::Scene && CODY::onboarding_standalone_tutorial_active(), frame_now_us);
+    if (error == ESP_OK && frame.meter_alarm.sequence != 0 && ui.state.retired.valid &&
+        ui.state.retired.layer == Layer::Counter) {
+        CODY::acknowledge_usage_alarm(ui.character.usage_alarm_state, frame.meter_alarm);
+        ui.character.meter_quota_blink_started_us = esp_timer_get_time();
+        if (!ui.model.dashboard.clock.quiet) {
+            constexpr lunashell_audio_request_t beep{nullptr, 1920, 16000, 0x4343FF06U,
+                LUNASHELL_AUDIO_CODEX, LUNASHELL_CODEX_CUE_NOTICE, 1, 0,
+                LUNASHELL_AUDIO_WAVE_TRIANGLE, 940, 1000, 80, 160, 0, 0, false, 0, 0, LUNASHELL_AUDIO_MIX_NOTICE};
+            lunashell_audio_cue_status_t status{};
+            const auto audio_error = CODY::submit_audio_cue(beep, status, CODY::PreferenceId::AlertLevel);
+            if (audio_error != ESP_OK) ESP_LOGW(kTag, "Meter beep failed (%s)", esp_err_to_name(audio_error));
+        }
+    }
 #endif
     if (error == ESP_OK) admit_event_cody(ui, frame_now_us);
     if (error == ESP_OK && ui.character.usage_alarm_active && !ui.character.usage_alarm_presented && ui.state.retired.valid &&
@@ -7013,6 +7052,7 @@ const char *pc_connection_frame_target(const FrameView &frame)
         case Layer::Dashboard: return "cody.runtime.dashboard";
         case Layer::Mascot: return "cody.home.muse";
         case Layer::Counter: return "cody.runtime.counter";
+        case Layer::ModelCosts: return "cody.runtime.model-costs";
         case Layer::HomeClock: return "cody.home.clock";
         case Layer::HomeModePicker: return "cody.home.mode-picker";
         default: break;

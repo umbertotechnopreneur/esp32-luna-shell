@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 #include "CODY_scene.hpp"
 #include "CODY2D_controls.hpp"
 
@@ -24,6 +26,24 @@ class ScreenContent {
 public:
     using DrawRows = esp_err_t (*)(const void *, CODY2D::Surface, uint16_t, uint16_t);
 
+    // content: Receives the message, body and prepared heading.
+    // bounds: Damage envelope in logical coordinates.
+    // state: Borrowed page presentation that remains valid through retirement.
+    // revision: Display generation of the retained view.
+    // draw: Callback for the content body.
+    // heading: Optional prepared styled title.
+    // Exception: None. Callers supply a nonnull state and callback.
+    static void bind(SceneContent &content, DamageRect bounds, const void *state,
+        uint32_t revision, DrawRows draw, const StyledTitle &heading = {})
+    {
+        content = {};
+        content.bounds = bounds;
+        content.state = state;
+        content.revision = revision;
+        content.draw_rows = draw;
+        content.heading = heading;
+    }
+
     // content: Receives the borrowed, immutable frame contract.
     // bounds: Damage envelope retained by the display owner.
     // state: Owner retained until the full frame retires.
@@ -37,12 +57,25 @@ public:
         content = {};
         if (!header.visible) return ESP_OK;
         if (state == nullptr || draw == nullptr) return ESP_ERR_INVALID_ARG;
-        content.bounds = bounds;
-        content.state = state;
-        content.revision = revision;
-        content.draw_rows = draw;
+        bind(content, bounds, state, revision, draw);
         if (!header.title_visible || header.title.length == 0) return ESP_OK;
         return prepare_styled_title(header.title, header.title_bounds, content.heading, 3, true);
+    }
+
+    // lines: Prepared labels in visual order, with absent optional labels marked invalid.
+    // strip: Borrowed native RGB565 tile.
+    // row: Logical y origin of the tile.
+    // column: Logical x origin of the tile.
+    // Exception: Preserves the first native text raster error.
+    static esp_err_t draw_lines(std::span<const CODY2D::TextLine> lines,
+        CODY2D::Surface strip, uint16_t row, uint16_t column)
+    {
+        for (const auto &line : lines) {
+            if (!line.valid) continue;
+            const auto error = CODY2D::draw_text_rows(line, line.text.length, strip, row, column);
+            if (error != ESP_OK) return error;
+        }
+        return ESP_OK;
     }
 
     // header: Prepared decoration whose storage belongs to the calling view.

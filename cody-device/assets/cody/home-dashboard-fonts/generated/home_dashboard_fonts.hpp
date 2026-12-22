@@ -5,4 +5,5 @@ namespace CODY::HomeFonts {
 extern const CODY2D::MonoFont small_font;
 extern const CODY2D::MonoFont heading_font;
 extern const CODY2D::MonoFont value_font;
+extern const CODY2D::MonoFont small_roller_font;
 } // namespace CODY::HomeFonts

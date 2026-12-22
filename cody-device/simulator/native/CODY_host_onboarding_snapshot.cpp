@@ -1163,7 +1163,7 @@ esp_err_t DeviceSnapshotService::readCodexWeeklyLimit(CodexWeeklyLimitSnapshot &
     std::lock_guard<std::mutex> lock(s_mutex);
     if (s_seeded && s_standalone_weekly_fixture.data_valid) {
         limit = s_standalone_weekly_fixture;
-        age_measured_sample(limit, esp_timer_get_time(), 90000000);
+        age_measured_sample(limit, esp_timer_get_time(), kCodexMeterLeaseUs);
         return ESP_OK;
     }
     if (!s_seeded || !s_studio_statistics) return ESP_ERR_NOT_SUPPORTED;

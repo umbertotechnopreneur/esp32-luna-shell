@@ -133,7 +133,7 @@ int device_action_at(const DeviceView &view, CODY2D::Point point);
 // Prepares the selected page from its read-only model projection.
 esp_err_t prepare_device_dashboard(DeviceView &view, DeviceFrameContent &frame,
     WidgetScreen screen, TokenHistoryInterval interval, const DeviceDashboardData &data, int64_t now_us,
-    const VoucherList &vouchers = {});
+    const VoucherList &vouchers = {}, bool quota_hidden = false);
 
 // view: Persistent glyph and geometry owner for System, Memory and Firmware.
 // frame: Receives the native central content without controls or the shared perimeter.

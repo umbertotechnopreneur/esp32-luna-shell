@@ -69,6 +69,11 @@ struct ComponentSnapshot {
     int64_t last_success_at_us = 0;
 };
 
+inline constexpr int64_t kCodexMeterExternalIntervalUs = 60'000'000;
+inline constexpr int64_t kCodexMeterBatteryIntervalUs = 600'000'000;
+// Both usage projections and their connection proof must survive a scheduled read.
+inline constexpr int64_t kCodexMeterLeaseUs = kCodexMeterBatteryIntervalUs + 30'000'000;
+
 struct BatterySnapshot : ComponentSnapshot {
     // Configuration readback only; physical key timing remains unmeasured.
     bool power_key_config_valid = false;

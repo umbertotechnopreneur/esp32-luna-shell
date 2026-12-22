@@ -9,6 +9,7 @@
 namespace CODY::HomeFonts {
 extern const CODY2D::MonoFont heading_font;
 extern const CODY2D::MonoFont small_font;
+extern const CODY2D::MonoFont small_roller_font;
 }
 namespace CODY::SceneData {
 extern const CODY2D::MonoFont body_font;
@@ -27,6 +28,12 @@ inline const CODY2D::MonoFont &system()
 inline const CODY2D::MonoFont &secondary()
 {
     return HomeFonts::small_font;
+}
+
+// No parameters: Shared small lettering inside split-flap plates.
+inline const CODY2D::MonoFont &small_roller()
+{
+    return HomeFonts::small_roller_font;
 }
 
 // No parameters: fixed-advance face for aligned numbers, codes and measurement data.

@@ -12,7 +12,8 @@ namespace CODY {
 // persisted or inferred by this projection.
 struct UsageAlarmOptions {
     bool enabled = false;
-    uint8_t thresholds = 0x1f; // Bits 0..4 correspond to 70, 50, 20, 10 and 5 percent.
+    uint8_t thresholds = 0x1f; // Bits 0..4 select thresholds from highest to lowest.
+    bool announce_initial = true;
 };
 
 struct UsageAlarmChannel {
@@ -39,8 +40,11 @@ struct UsageAlarmNotice {
 
 namespace UsageAlarmDetail {
 
-inline constexpr uint16_t kBasisPoints[] = {7000, 5000, 2000, 1000, 500};
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+inline constexpr uint8_t kPercent[] = {50, 25, 20, 10, 5};
+#else
 inline constexpr uint8_t kPercent[] = {70, 50, 20, 10, 5};
+#endif
 
 // remaining: Actual remaining amount in the same units as capacity.
 // capacity: Positive actual capacity.
@@ -50,8 +54,9 @@ inline uint8_t level(uint64_t remaining, uint64_t capacity)
     uint8_t result = 0;
     for (uint8_t i = 0; i < 5; ++i) {
         // Exact floor(capacity * threshold / 10000), without overflowing uint64_t.
-        const uint64_t limit = (capacity / 10000U) * kBasisPoints[i] +
-            ((capacity % 10000U) * kBasisPoints[i]) / 10000U;
+        const auto basis_points = kPercent[i] * 100U;
+        const uint64_t limit = (capacity / 10000U) * basis_points +
+            ((capacity % 10000U) * basis_points) / 10000U;
         if (remaining <= limit) result = static_cast<uint8_t>(i + 1U);
     }
     return result;
@@ -60,10 +65,11 @@ inline uint8_t level(uint64_t remaining, uint64_t capacity)
 // channel: One source's last current observation and any not-yet-consumed notice.
 // next: Level from the newly admitted canonical observation.
 // enabled: Explicit settings mask for the five thresholds.
-// Exception: None; a recovery rearms only thresholds above the new level.
-inline bool observe(UsageAlarmChannel &channel, uint8_t next, uint8_t enabled)
+// announce_initial: Allow an initial low sample to trigger a notice.
+// Exception: None; a recovery rearms thresholds it exceeds.
+inline bool observe(UsageAlarmChannel &channel, uint8_t next, uint8_t enabled, bool announce_initial)
 {
-    const uint8_t previous = channel.initialized ? channel.observed_level : 0;
+    const uint8_t previous = channel.initialized ? channel.observed_level : (announce_initial ? 0 : next);
     bool queued = false;
     if (next < previous) {
         if (channel.pending_level > next) channel.pending_level = 0;
@@ -114,7 +120,7 @@ inline esp_err_t observe_usage_alarms(UsageAlarmState &state, const UsageAlarmOp
             state.weekly.weekly_reset = weekly.reset_unix_seconds;
         }
         if (UsageAlarmDetail::observe(state.weekly,
-                UsageAlarmDetail::level(weekly.remaining_basis_points, 10000), options.thresholds)) {
+                UsageAlarmDetail::level(weekly.remaining_basis_points, 10000), options.thresholds, options.announce_initial)) {
             if (state.next_sequence == std::numeric_limits<uint64_t>::max()) {
                 state.weekly.pending_level = 0;
                 return ESP_ERR_INVALID_STATE;

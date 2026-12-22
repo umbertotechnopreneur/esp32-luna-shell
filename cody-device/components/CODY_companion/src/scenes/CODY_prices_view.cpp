@@ -76,8 +76,10 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
         if (error == ESP_OK && line.valid)
             error = CODY2D::draw_text_rows(line, line.text.length, strip, first_row, first_column);
     }
-    for (size_t i = 0; error == ESP_OK && i < view.row_count && !view.detail; ++i)
-        error = FlatMenuRow::draw(view.rows[i], 24, strip, first_row, first_column);
+    if (error == ESP_OK)
+        error = FlatMenu::draw_custom(view.row_count, !view.detail, [&](size_t index) {
+            return FlatMenuRow::draw(view.rows[index], 24, strip, first_row, first_column);
+        });
     const unsigned pages = (view.status.count + PricesView::kRows - 1U) / PricesView::kRows;
     if (error == ESP_OK && !view.detail && view.row_count > 0 && pages > 1) {
         const auto visible = static_cast<uint8_t>(std::min<unsigned>(7, pages));

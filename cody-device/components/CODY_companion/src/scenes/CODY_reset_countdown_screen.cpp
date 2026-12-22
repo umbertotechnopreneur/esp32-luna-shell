@@ -67,14 +67,16 @@ ResetCountdownView project_view(const LUNASHELL::CodexWeeklyLimitSnapshot &allow
 // reset_local: Matching configured-zone projection from the canonical time owner, if available.
 // saved: Historical allowance selected explicitly by the offline dashboard.
 // settled_local_date: Show the known local date immediately for a single-frame preview.
+// quota_hidden: Off phase of the Meter percentage alert.
 // Exception: Returns the real presentation preparation error.
 esp_err_t ResetCountdownScreen::prepare(
     const LUNASHELL::CodexWeeklyLimitSnapshot &allowance, const LUNASHELL::ClockSnapshot &clock,
     int64_t animation_time_us, const CODY2D::MonoFont &title_font,
     const CODY2D::MonoFont &body_font, SceneContent &content, const LUNASHELL::ClockLocalCalendar *reset_local,
-    bool saved, bool settled_local_date)
+    bool saved, bool settled_local_date, bool quota_hidden)
 {
     auto view = project_view(allowance, clock, saved);
+    view.quota_hidden = quota_hidden;
     const bool same_reset = date_epoch_seconds_ == allowance.reset_unix_seconds;
     if (view.status == ResetCountdownStatus::Unavailable || view.status == ResetCountdownStatus::Stale) {
         date_started_us_ = -1;
@@ -85,7 +87,13 @@ esp_err_t ResetCountdownScreen::prepare(
             date_started_us_ = animation_time_us;
             date_epoch_seconds_ = allowance.reset_unix_seconds;
         }
-        const bool show_local = settled_local_date || (animation_time_us - date_started_us_) % (2 * kDateDwellUs) >= kDateDwellUs;
+#if CONFIG_LUNA_SHELL_CODY_STANDALONE
+        constexpr bool use_local_when_available = true;
+#else
+        constexpr bool use_local_when_available = false;
+#endif
+        const bool show_local = use_local_when_available || settled_local_date ||
+            (animation_time_us - date_started_us_) % (2 * kDateDwellUs) >= kDateDwellUs;
         if (show_local && reset_local != nullptr && reset_local->utc_epoch_seconds == date_epoch_seconds_ &&
             reset_local->utc_offset_minutes > -1440 && reset_local->utc_offset_minutes < 1440) {
             const ResetCountdownFields local_fields{reset_local->year, reset_local->month, reset_local->day,

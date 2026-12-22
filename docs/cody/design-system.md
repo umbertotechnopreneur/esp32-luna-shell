@@ -53,9 +53,12 @@ adding it. Unavailable and selected actions remain visually distinguishable.
 Settings and Wi-Fi use the same flat row control with an icon, a primary
 label, an optional value beneath it, and a thin separator. The whole row is the
 touch target. Selected and unavailable states remain distinguishable without
-changing the row's meaning. Settings actions, retries and confirmation choices
-also use icon-and-separator rows in the content area. Destructive actions retain
-a separate confirmation screen and require an explicit released touch.
+changing the row's meaning. Standalone action buttons use a shared rounded face
+with the active theme's vertical gradient and one-pixel outline. Primary and
+selected actions have a stronger fill. The same control covers setup and
+guide footers, Mode, Meter, pairing choices, web setup and voice review.
+Destructive actions retain a separate confirmation screen and require an
+explicit released touch.
 
 Swipe horizontally to navigate pages. Multipage views show the shared position
 marks where the total is known; an incomplete cursor must not invent a total.
@@ -66,13 +69,37 @@ parent route and preserve its full touch bounds.
 Wi-Fi rows give the network name first, followed by the strength of its observed signal in everyday words. Display an unknown signal explicitly. Allow horizontal paging and preserve access to the full selected network name and access-point details.
 The selected network admits a filled primary action. **Enter password** opens
 the keyboard and **Connect** opens the confirmation for an open network.
-**Scan for networks** remains a separate text action.
+Standalone uses a separate **Rescan** button on this page.
 
 The Wi-Fi keyboard uses a light, inset text field and raised pastel keys.
 Each character has a filled face, a dark label and a distinct touch area.
 Keep the controls for changing modes and deleting in the same row across pages.
-Reserve the bottom chord for the mint **Connect** button. The field shows
-the typed password and scrolls horizontally as it fills.
+On Standalone, they share the filled face with keyboard submission, including
+**Connect** and **Next** in the bottom chord.
+The field shows the typed password and scrolls horizontally as it fills.
+
+## Reusable native controls
+
+Use one prepared control for rendering and touch. The display owner retains
+control data until the frame retires. Routes supply observations and interpret
+typed actions. The shared renderers work on borrowed RGB565 tiles.
+
+| Control | Typical consumers |
+| --- | --- |
+| Nixie cell and cell strip | Model costs, Clock, Meter and Credits |
+| Flip face | Clock calendar and time, weekly quota and reset countdown |
+| Button group | Meter, Web setup and voice review |
+| Vertical scrolling and scrollbar | Model costs, Notifications and vouchers |
+| Flat menu row and row group | Settings, Wi-Fi, Codex browser and Model prices |
+| Metric readout and progress track | Account quota, Meter and System information |
+| Screen content and prepared lines | Status messages, Web setup and voice review |
+| QR panel | Codex pairing, Web setup and the project QR |
+| Perimeter rings | Device status and Meter |
+
+The round display admits complete control bounds and touch targets. For each
+new arrangement, check the narrowest chord and the existing navigation slots.
+Keep the QR quiet zone clear, and preserve the distinction between an observed
+zero and an unavailable reading.
 
 ## Setup, QR and device information
 

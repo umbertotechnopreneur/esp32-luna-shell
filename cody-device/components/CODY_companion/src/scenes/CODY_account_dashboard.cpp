@@ -1,5 +1,5 @@
 #include "CODY_account_dashboard.hpp"
-#include "CODY_flip_face.hpp"
+#include "CODY_vertical_scroll.hpp"
 #include "CODY_title_style.hpp"
 #include "CODY_typography.hpp"
 #include "CODY_theme_generated.hpp"
@@ -45,6 +45,7 @@ constexpr uint16_t kChartStep = 44;
 constexpr uint16_t kCreditTileWidth = 42;
 constexpr uint16_t kCreditTileStep = 46;
 constexpr uint16_t kCreditTileHeight = 42;
+constexpr UI::CellStrip kCreditCells{kCreditTileWidth, kCreditTileHeight, kCreditTileStep - kCreditTileWidth};
 constexpr uint8_t kCreditDotCount = 12;
 constexpr uint16_t kCreditDotStep = 15;
 constexpr uint16_t kCreditDotSize = 9;
@@ -240,17 +241,6 @@ void format_count(uint64_t value, char (&text)[32])
     else { std::snprintf(text, sizeof(text), "%llu.%u%c", whole, decimal, units[unit]); }
 }
 
-// basis_points: Exact reported remaining limit, validated against 10000.
-// text: Receives a bounded decimal percent label.
-void format_percent(uint16_t basis_points, char (&text)[32])
-{
-    const unsigned whole = basis_points / 100U;
-    const unsigned fraction = basis_points % 100U;
-    if (fraction == 0) { std::snprintf(text, sizeof(text), "%u%% left", whole); }
-    else if (fraction % 10U == 0) { std::snprintf(text, sizeof(text), "%u.%u%% left", whole, fraction / 10U); }
-    else { std::snprintf(text, sizeof(text), "%u.%02u%% left", whole, fraction); }
-}
-
 // reset: Next renewal instant reported for this specific allowance.
 // clock: Supplies the device's selected time zone.
 // text: Receives local month, day and time, a labelled UTC fallback or an unavailable status.
@@ -295,7 +285,7 @@ esp_err_t add_quota(AccountDashboardPresentation &presentation, const QuotaWindo
     const LUNASHELL::ClockSnapshot &clock)
 {
     char text[32]{};
-    format_percent(window.remaining, text);
+    MetricReadout::format_percent(window.remaining, text, " left");
     esp_err_t error = add_system_detail(presentation, window.label, window.top, kGold);
     if (error != ESP_OK) { return error; }
     const auto value_top = static_cast<uint16_t>(window.top + 25U);
@@ -315,11 +305,11 @@ esp_err_t add_quota(AccountDashboardPresentation &presentation, const QuotaWindo
     if (error != ESP_OK) { return error; }
 
     const uint16_t y = static_cast<uint16_t>(window.top + 105U);
-    constexpr uint16_t width = 280;
-    error = add_bar(presentation, {93, y, width, 7}, kDarkTrack, kDarkTrack);
-    if (error != ESP_OK) { return error; }
-    const auto filled = static_cast<uint16_t>(static_cast<uint32_t>(width) * window.remaining / 10000U);
-    return filled == 0 ? ESP_OK : add_bar(presentation, {93, y, filled, 7}, window.color, window.color);
+    const auto progress = MetricReadout::progress_track({93, y, 280, 7},
+        window.remaining, kDarkTrack, window.color, window.color);
+    error = add_bar(presentation, progress.track.bounds, progress.track.top_color, progress.track.bottom_color);
+    if (error != ESP_OK || progress.fill.bounds.width == 0) return error;
+    return add_bar(presentation, progress.fill.bounds, progress.fill.top_color, progress.fill.bottom_color);
 }
 
 // presentation: Fixed quota page owner.
@@ -524,22 +514,7 @@ esp_err_t prepare_history(AccountDashboardPresentation &presentation, const LUNA
     return prepare_chart(presentation, account, first_day, maximum);
 }
 
-// value: Exact nonnegative whole count, without abbreviated units.
-// text: Receives English thousands separators within its fixed 32-byte capacity.
-void format_grouped_count(uint64_t value, char (&text)[32])
-{
-    char digits[21]{};
-    std::snprintf(digits, sizeof(digits), "%llu", static_cast<unsigned long long>(value));
-    const size_t length = std::strlen(digits);
-    size_t destination = length + (length - 1U) / 3U;
-    text[destination] = '\0';
-    for (size_t remaining = length; remaining > 0; --remaining) {
-        text[--destination] = digits[remaining - 1U];
-        if (remaining > 1U && (length - remaining + 1U) % 3U == 0) {
-            text[--destination] = ',';
-        }
-    }
-}
+using MetricReadout::format_grouped_count;
 
 // presentation: Owned context page, with separate slots for its label and measured value.
 // label: Short name for the followed chat's metric.
@@ -583,10 +558,13 @@ void format_credits(uint64_t value, char (&text)[32])
     format_grouped_count(whole, text);
 }
 
-// count: Number of centered tiles, including the separator slots.
-constexpr uint16_t credit_tiles_left(uint8_t count)
+// count: Number of centered cells, including separators.
+// index: Cell position in the balance.
+// top: First logical row of the cell.
+// Exception: None. The balance presenter admits at most seven cells.
+constexpr CODY2D::Rect credit_tile(uint8_t count, uint8_t index, uint16_t top)
 {
-    return static_cast<uint16_t>((466U + kCreditTileStep - kCreditTileWidth - count * kCreditTileStep) / 2U);
+    return kCreditCells.centered_slot({73, top, 320, kCreditTileHeight}, count, index);
 }
 
 // presentation: Display owner of the exact settled number's per-character captions.
@@ -599,13 +577,11 @@ esp_err_t add_credit_tiles(AccountDashboardPresentation &presentation, const cha
     presentation.credit_tile_top = top;
     if (length > 7) return add_hero(presentation, text, {73, top, 320, kCreditTileHeight}, 1, kCyan);
     const auto count = static_cast<uint8_t>(length);
-    const uint16_t left = credit_tiles_left(count);
     for (uint8_t i = 0; i < count; ++i) {
         const char digit[]{text[i], '\0'};
-        const auto x = static_cast<uint16_t>(left + i * kCreditTileStep);
         const auto error = add_caption(presentation, *presentation.title_font, digit,
-            {x, top, kCreditTileWidth, kCreditTileHeight},
-            presentation.page == Page::MeterCredits ? FlipFace::kInk : kWhite);
+            credit_tile(count, i, top),
+            kWhite);
         if (error != ESP_OK) return error;
     }
     presentation.credit_tile_count = count;
@@ -638,30 +614,6 @@ esp_err_t add_voucher_label(AccountDashboardPresentation &presentation, uint16_t
     return ESP_OK;
 }
 
-// expiry: Actual UTC instant, or zero when Codex explicitly reports no expiry.
-// clock: Canonical timezone preference for this device.
-// text: Receives the configured local date or an explicit unavailable caption.
-void format_voucher_date(uint32_t expiry, const LUNASHELL::ClockSnapshot &clock, char (&text)[32])
-{
-    if (expiry == 0) {
-        std::strcpy(text, "No expiry");
-        return;
-    }
-    constexpr const char *months[]{"January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"};
-    LUNASHELL::ClockLocalCalendar calendar{};
-    const auto error = clock.preferences_valid ? LUNASHELL::project_clock_local_calendar(expiry, calendar) :
-        ESP_ERR_INVALID_STATE;
-    if (error != ESP_OK || calendar.timezone != clock.timezone || calendar.month < 1 || calendar.month > 12) {
-        ESP_LOGW(kTag, "Voucher local date unavailable (%s)",
-            esp_err_to_name(error != ESP_OK ? error : ESP_ERR_INVALID_RESPONSE));
-        std::strcpy(text, "Local date unavailable");
-        return;
-    }
-    std::snprintf(text, sizeof(text), "%u %s %u", unsigned(calendar.day),
-        months[calendar.month - 1U], unsigned(calendar.year));
-}
-
 // presentation: Owns the three complete rows and their scroll region.
 // clock: Canonical timezone preference, independent of credit freshness.
 // top: Logical first row below the heading.
@@ -688,12 +640,12 @@ esp_err_t add_voucher_rows(AccountDashboardPresentation &presentation,
 
     constexpr uint16_t kTrackHeight = VoucherList::kVisibleRows * kRowStep - 4U;
     constexpr uint16_t kThumbHeight = 19;
-    const auto thumb_top = static_cast<uint16_t>(top + (kTrackHeight - kThumbHeight) * list.first / last);
+    const CODY2D::Rect track{380, top, 2, kTrackHeight};
     // The heading and the complete rows share one swipe region, clear of both arrows.
     presentation.voucher_bounds = {73, static_cast<uint16_t>(top - 40U), 320, kTrackHeight + 40U};
-    auto error = add_bar(presentation, {380, top, 2, kTrackHeight}, kDarkTrack, kDarkTrack);
+    auto error = add_bar(presentation, track, kDarkTrack, kDarkTrack);
     if (error != ESP_OK) return error;
-    return add_bar(presentation, {380, thumb_top, 2, kThumbHeight}, kGold, kGold);
+    return add_bar(presentation, UI::VerticalScroll::thumb(track, kThumbHeight, list.first, last), kGold, kGold);
 }
 
 // presentation: Fixed credits page owner.
@@ -876,29 +828,6 @@ esp_err_t prepare_account(AccountDashboardPresentation &presentation, const LUNA
     return add_value(presentation, message_count, status_top + 59);
 }
 
-// bar: Prepared logical chart or allowance bar.
-// strip: Valid borrowed RGB565 tile.
-// first_row: Logical y origin of the tile.
-// first_column: Logical x origin of the tile.
-void draw_bar(const AccountDashboardPresentation::Bar &bar, CODY2D::Surface strip,
-    uint16_t first_row, uint16_t first_column)
-{
-    const auto bounds = bar.bounds;
-    const int left = std::max<int>(first_column, bounds.x);
-    const int right = std::min<int>(first_column + strip.width, bounds.x + bounds.width);
-    const int top = std::max<int>(first_row, bounds.y);
-    const int bottom = std::min<int>(first_row + strip.height, bounds.y + bounds.height);
-    if (left >= right) { return; }
-    for (int y = top; y < bottom; ++y) {
-        const auto level = static_cast<uint8_t>(bar.top_color == bar.bottom_color || bounds.height == 1
-            ? 0 : (y - bounds.y) * 255 / (bounds.height - 1));
-        const auto native = CODY2D::blend_rgb565(bar.bottom_color, bar.top_color, level);
-        const auto stored = CODY2D::rgb565_native_to_stored(native, strip.byte_order);
-        auto *row = strip.pixels + (y - first_row) * strip.stride + left - first_column;
-        std::fill_n(row, right - left, stored);
-    }
-}
-
 // caption: Prepared native glyphs with a logical integer enlargement.
 // strip: Valid borrowed RGB565 tile.
 // first_row: Logical y origin of the tile.
@@ -990,21 +919,17 @@ esp_err_t draw_credit_tiles(const AccountDashboardPresentation &presentation,
 {
     if (presentation.credit_tile_count == 0 && presentation.credit_percent_tenths == UINT16_MAX) return ESP_OK;
     const auto top = presentation.credit_tile_top;
-    const auto left = credit_tiles_left(presentation.credit_tile_count);
     for (uint8_t i = 0; i < presentation.credit_tile_count; ++i) {
-        const auto x = static_cast<uint16_t>(left + i * kCreditTileStep);
         CODY2D::CapsuleControl face{};
-        face.bounds = {x, top, kCreditTileWidth, kCreditTileHeight};
+        face.bounds = credit_tile(presentation.credit_tile_count, i, top);
         face.corner_radius = 5;
         face.enabled = true;
         face.top_color = Theme::firmware_reset_countdown_tiletop;
         face.bottom_color = Theme::firmware_reset_countdown_tilebottom;
-        if (presentation.page == Page::MeterCredits) face = FlipFace::plate(face.bounds);
         auto error = CODY2D::draw_capsule_rows(face, strip, first_row, first_column);
         if (error != ESP_OK) return error;
-        if (presentation.page == Page::MeterCredits) continue;
         constexpr auto hinge = Theme::firmware_reset_countdown_hinge;
-        draw_bar({{x, static_cast<uint16_t>(top + kCreditTileHeight / 2U), kCreditTileWidth, 1},
+        MetricReadout::draw_bar({{face.bounds.x, static_cast<uint16_t>(top + kCreditTileHeight / 2U), kCreditTileWidth, 1},
             hinge, hinge}, strip, first_row, first_column);
     }
     if (presentation.credit_percent_tenths == UINT16_MAX) return ESP_OK;
@@ -1038,9 +963,9 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
     esp_err_t error = CODY2D::validate_surface(strip);
     if (error != ESP_OK) { return result("draw tile", error); }
     for (uint8_t index = 0; index < presentation.bar_count; ++index) {
-        draw_bar(presentation.bars[index], strip, first_row, first_column);
+        MetricReadout::draw_bar(presentation.bars[index], strip, first_row, first_column);
     }
-    if (!presentation.context_page && (presentation.page == Page::Credits || presentation.page == Page::MeterCredits)) {
+    if (!presentation.context_page && presentation.page == Page::Credits) {
         error = draw_credit_tiles(presentation, strip, first_row, first_column);
     }
     if (error == ESP_OK && presentation.plan_mask_valid) {
@@ -1056,14 +981,6 @@ esp_err_t draw_rows(const void *state, CODY2D::Surface strip, uint16_t first_row
         const auto &caption = presentation.captions[index];
         error = index == 0 ? ESP_OK : caption.scale > 1 ? draw_scaled_caption(caption, strip, first_row, first_column) :
             CODY2D::draw_text_rows(caption.line, caption.line.text.length, strip, first_row, first_column);
-    }
-    if (presentation.page == Page::MeterCredits && presentation.credit_tile_count != 0) {
-        const auto left = credit_tiles_left(presentation.credit_tile_count);
-        for (uint8_t i = 0; error == ESP_OK && i < presentation.credit_tile_count; ++i) {
-            const auto x = static_cast<uint16_t>(left + i * kCreditTileStep);
-            error = FlipFace::draw_hinge({x, presentation.credit_tile_top, kCreditTileWidth, kCreditTileHeight},
-                strip, first_row, first_column);
-        }
     }
     if (error == ESP_OK && presentation.context_page) {
         error = draw_chat_title(presentation.chat_title, strip, first_row, first_column);
@@ -1130,6 +1047,30 @@ const char *compaction_text(const LUNASHELL::CodexTechnicalObservation &observat
 
 } // namespace
 
+// expiry: Actual UTC instant, or zero when Codex explicitly reports no expiry.
+// clock: Canonical timezone preference for this device.
+// text: Receives the configured local date or an explicit unavailable caption.
+void format_voucher_date(uint32_t expiry, const LUNASHELL::ClockSnapshot &clock, char (&text)[32])
+{
+    if (expiry == 0) {
+        std::strcpy(text, "No expiry");
+        return;
+    }
+    constexpr const char *months[]{"January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"};
+    LUNASHELL::ClockLocalCalendar calendar{};
+    const auto error = clock.preferences_valid ? LUNASHELL::project_clock_local_calendar(expiry, calendar) :
+        ESP_ERR_INVALID_STATE;
+    if (error != ESP_OK || calendar.timezone != clock.timezone || calendar.month < 1 || calendar.month > 12) {
+        ESP_LOGW(kTag, "Voucher local date unavailable (%s)",
+            esp_err_to_name(error != ESP_OK ? error : ESP_ERR_INVALID_RESPONSE));
+        std::strcpy(text, "Local date unavailable");
+        return;
+    }
+    std::snprintf(text, sizeof(text), "%u %s %u", unsigned(calendar.day),
+        months[calendar.month - 1U], unsigned(calendar.year));
+}
+
 // observation: Current followed-chat and technical metadata.
 // now_us: Monotonic time used to qualify the metrics and compaction.
 // Returns false when the projection fails or no tracked chat or measurements are known.
@@ -1145,13 +1086,6 @@ bool context_dashboard_has_data(const LUNASHELL::CodexTechnicalObservation &obse
         (inputs.capacity.state == PanelValueState::Current && inputs.capacity.value > 0) ||
         (inputs.compaction != LUNASHELL::CodexCompactionState::None &&
          inputs.compaction != LUNASHELL::CodexCompactionState::Stale);
-}
-
-// account: Latest authenticated account snapshot. A missing, stale or unlimited balance has no numeric meter.
-bool meter_credits_available(const LUNASHELL::CodexAccountSnapshot &account)
-{
-    return source_state(account) == SourceState::Current &&
-        account.credits_kind == LUNASHELL::CodexCreditKind::Finite && account.credit_milliunits > 0;
 }
 
 // page: Explicit account page independent of device navigation.
@@ -1171,7 +1105,7 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     const CODY2D::MonoFont &body_font, AccountDashboardPresentation &presentation, SceneContent &content,
     const LUNASHELL::CodexSavedSnapshot *saved, const VoucherList &vouchers)
 {
-    if (page > Page::MeterCredits) { return result("page identity", ESP_ERR_INVALID_ARG); }
+    if (page > Page::Account) { return result("page identity", ESP_ERR_INVALID_ARG); }
     const auto &account = saved != nullptr ? saved->account : live_account;
     const auto &weekly = saved != nullptr ? saved->weekly : live_weekly;
     const int64_t saved_account_at = saved != nullptr ? saved->account_observed_utc : 0;
@@ -1248,8 +1182,7 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     case Page::QuotaWindows: headline = "Codex limits"; break;
     case Page::Today: headline = saved != nullptr ? "Saved day" : "Today"; headline_color = kCyan; break;
     case Page::LastSevenDays: headline = saved != nullptr ? "Saved 7 days" : "Last 7 days"; break;
-    case Page::Credits:
-    case Page::MeterCredits: headline = "Credits"; headline_color = kCyan; break;
+    case Page::Credits: headline = "Credits"; headline_color = kCyan; break;
     case Page::Account: headline = "Codex account"; headline_color = kWhite; break;
     }
     esp_err_t error = add_caption(presentation, title_font, headline, kHeadline, headline_color);
@@ -1262,22 +1195,6 @@ esp_err_t prepare_account_dashboard(AccountDashboardPage page,
     case Page::Today: error = prepare_today(presentation, account); break;
     case Page::LastSevenDays: error = prepare_history(presentation, account); break;
     case Page::Credits: error = prepare_credits(presentation, account, clock); break;
-    case Page::MeterCredits: {
-        if (!meter_credits_available(account)) {
-            error = add_value(presentation, "Credit data unavailable", 212, kMuted);
-            break;
-        }
-        char balance[32]{};
-        format_grouped_count(account.credit_milliunits / 1000U, balance);
-        const auto fraction = static_cast<unsigned>(account.credit_milliunits % 1000U);
-        if (fraction != 0) {
-            const auto length = std::strlen(balance);
-            std::snprintf(balance + length, sizeof(balance) - length, ".%03u", fraction);
-        }
-        error = add_system_detail(presentation, "Remaining credits", 174, kWhite);
-        if (error == ESP_OK) error = add_credit_tiles(presentation, balance, 212);
-        break;
-    }
     case Page::Account: error = prepare_account(presentation, account); break;
     }
     if (error != ESP_OK) { return result("prepare page", error); }

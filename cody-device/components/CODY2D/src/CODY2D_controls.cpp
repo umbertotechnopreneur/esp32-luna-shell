@@ -70,7 +70,7 @@ uint8_t cached_corner_coverage(uint16_t x, uint16_t y)
     return mask[y * Radius + x];
 }
 
-// radius: Authored radius; cached cases include the matching two-pixel inner border.
+// radius: Authored outer or inner corner radius.
 // x: Pixel column measured from the nearest corner's outer edge.
 // y: Pixel row measured from the nearest corner's outer edge.
 uint8_t corner_coverage(float radius, uint16_t x, uint16_t y)
@@ -82,6 +82,7 @@ uint8_t corner_coverage(float radius, uint16_t x, uint16_t y)
         case 10: return cached_corner_coverage<10>(x, y);
         case 12: return cached_corner_coverage<12>(x, y);
         case 14: return cached_corner_coverage<14>(x, y);
+        case 15: return cached_corner_coverage<15>(x, y);
         case 16: return cached_corner_coverage<16>(x, y);
         case 17: return cached_corner_coverage<17>(x, y);
         case 19: return cached_corner_coverage<19>(x, y);
@@ -609,11 +610,12 @@ void draw_capsule_material_rows(const CapsuleControl &control, Surface strip,
     const uint16_t left = std::max(first_column, bounds.x);
     const uint16_t right = std::min<uint16_t>(first_column + strip.width, bounds.x + bounds.width);
     const float radius = control_radius(control);
-    const bool has_inner = bounds.height > 4 && bounds.width > 4;
-    const Rect inner_bounds{static_cast<uint16_t>(bounds.x + 2U), static_cast<uint16_t>(bounds.y + 2U),
-        static_cast<uint16_t>(has_inner ? bounds.width - 4U : 0),
-        static_cast<uint16_t>(has_inner ? bounds.height - 4U : 0)};
-    const float inner_radius = std::max(0.f, radius - 2.f);
+    const uint16_t inset = control.border_width;
+    const bool has_inner = bounds.height > 2U * inset && bounds.width > 2U * inset;
+    const Rect inner_bounds{static_cast<uint16_t>(bounds.x + inset), static_cast<uint16_t>(bounds.y + inset),
+        static_cast<uint16_t>(has_inner ? bounds.width - 2U * inset : 0),
+        static_cast<uint16_t>(has_inner ? bounds.height - 2U * inset : 0)};
+    const float inner_radius = std::max(0.f, radius - inset);
     for (uint16_t row = top; row < bottom; ++row) {
         const uint32_t level = (row - bounds.y) * 255U / (bounds.height - 1U);
         uint16_t color = gradient_color(control.top_color, control.bottom_color, level);

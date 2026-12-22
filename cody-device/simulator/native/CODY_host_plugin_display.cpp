@@ -2,6 +2,7 @@
 #include "CODY_codex_browser.hpp"
 #include "CODY_codex_panels.hpp"
 #include "CODY_device_view.hpp"
+#include "CODY_perimeter_rings.hpp"
 #include "CODY_technical_panels.hpp"
 #include "LUNASHELL_snapshot_aging.hpp"
 #include "esp_timer.h"
@@ -277,7 +278,7 @@ CODY_PLUGIN_EXPORT int32_t cody_host_plugin_frame(const PcObservation *input, si
     err = frame.content.draw_rows(frame.content.state, screen, 0, 0);
     if (err == ESP_OK) err = draw_content_heading_rows(frame.content, screen, 0, 0);
     if (err == ESP_OK && data.weekly.data_valid && !data.weekly.data_stale && data.weekly.remaining_basis_points > 0)
-        err = draw_device_perimeter_rows(data.weekly.remaining_basis_points, -1, screen, 0, 0);
+        err = PerimeterRings::draw_rows({data.weekly.remaining_basis_points}, screen, 0, 0);
     StatusOverlay icons{};
     if (err == ESP_OK) err = prepare_status_overlay({}, icons, pc.connected != 0);
     if (err == ESP_OK) err = draw_status_overlay_rows(icons, 255, 0, screen, 0, 0);

@@ -42,11 +42,10 @@ struct CodexPairingView {
     // Exception: None. A refresh may reuse only a recent verification on the same route.
     bool has_verified_connection(const LUNASHELL::WifiSnapshot &wifi, int64_t now_us) const
     {
-        constexpr int64_t kConnectionLeaseUs = 70'000'000;
         return (meter == CodexMeterPhase::Ready || meter == CodexMeterPhase::Refreshing) &&
             codex_wifi_route_available(wifi) && wifi.event_sequence == connection.wifi_event_sequence &&
             connection.verified_at_us > 0 && now_us >= connection.verified_at_us &&
-            now_us - connection.verified_at_us < kConnectionLeaseUs;
+            now_us - connection.verified_at_us < LUNASHELL::kCodexMeterLeaseUs;
     }
 
     // No parameters. Exception: None. Reopening an active request must not issue another code.

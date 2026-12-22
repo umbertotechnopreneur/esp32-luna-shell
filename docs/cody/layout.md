@@ -646,7 +646,7 @@ The growing arrow shows which page will open. Level the device before
 turning again. The illustrated tour reserves a slot below the title for
 the arrow and always hides side buttons. Tilt can turn a page but cannot
 skip or finish the tour. Quick guide, Settings, themes, mixer pages,
-Speaker and Microphone, Meter and Clock also support tilt.
+Speaker and Microphone and the two Meter pages also support tilt.
 
 **Pairing** requests a device code over Wi-Fi. Tap **Show QR** and scan
 with the phone camera. The timer below the QR counts down from 30 seconds.
@@ -661,17 +661,39 @@ With an existing login, **Keep current** returns to Menu. **Pair again**
 requests a new code. Cody replaces the previous login only when the new
 credentials have been accepted and stored.
 
-Meter requires a recent authenticated response from Codex over the current
-Wi-Fi connection. Before that verification, or after a disconnect or failed
-read, **Meter unavailable** explains that Codex is disconnected. **Pair now**
-and **Resume pairing** handle phone approval. **Set up Wi-Fi** resumes the
-same Meter prompt after network setup, and **Check again** retries a saved
-login. **Later** keeps the current Home mode and **Change mode** opens the
-picker when Meter was already selected.
+Choose **Meter** in **Mode** to open the quota reels. Meter requires an
+authenticated response over the current Wi-Fi connection. When Codex is
+unavailable, the Mode picker stays open and presents a dismissible notice.
+If an already selected Meter loses its connection, its recovery page offers
+the applicable pairing, Wi-Fi or retry action and returns to the reels when
+usage can be verified again.
 
-Once connected, **Open Meter** shows the reset countdown and any available
-credits. **Refresh** requests a new reading. A tap elsewhere switches between
-reset and credits when the balance is positive.
+**Quota left** appears above the weekly allowance, followed by the reset
+countdown and the full reset date and time. The date and time use the device
+time zone when available and label UTC otherwise. The bright outer arc starts
+at twelve and spans the same remaining quota shown in the reels. The inner
+ring shows battery charge. A verified zero quota keeps the empty track.
+Cody reads usage automatically every minute on external power or every ten
+minutes on battery. When **Weekly limit alerts** are enabled, crossing 50%,
+25%, 20%, 10% or 5% remaining in Meter brings the quota page into view,
+plays a short beep and flashes the percentage reel for one minute. The beep
+uses the Alerts volume and follows quiet hours.
+
+Swipe left to reach **Credits**. The balance reel shows whole credits without
+grouping separators. **Vouchers** shows the confirmed count and up to two
+expiry dates, earliest first. A reported zero is shown separately from
+unavailable voucher data. The current direct Codex usage response provides
+the credit balance. Voucher details require an authenticated voucher snapshot.
+
+Scroll down to **Model costs**, where **GPT-6.2 SOL = 1x** is the reference
+multiplier. Models are ordered from highest to lowest multiplier. Each rate
+uses five right-aligned Nixie tubes and shows one decimal place. Unused
+positions stay dark. A second row appears when a model has a second rate.
+Qualifiers such as **out** and **cached in** appear beside that rate.
+Use Back, swipe right or press BOOT to return to quota. The multipliers are
+compiled into the firmware. The highest multiplier determines each model's
+position.
+[Model costs catalog and renderer](../../cody-device/components/CODY_companion/include/CODY_model_costs.hpp)
 
 Mascot Home uses the reusable Mascot page. Cody's visible figure is centered
 on the round display. One tap fades in the battery, connection indicators and
@@ -692,14 +714,12 @@ Cody explains the gesture in the cloud. The next eligible shake after a
 random 24 to 48 hours of uptime can show that reminder again. A restart begins
 a new reminder interval.
 
-The SplitRoll and TwinRoll Clock faces give each weekday and month letter and
-each date and time digit its own split-flap tile. The weekday has the largest
-calendar tiles. The date spans the next row with a wider gap between the day
-and month. The time sits lower and keeps a colon between hours and minutes.
-Minute and midnight boundaries animate individual tiles. The UTC offset sits
-on the bottom line. The analog faces keep a static dial and a copy with the
-current hands in display-owned PSRAM. Both are prepared before opening the
-panel transfer.
+Clock uses a single split-flap face for the weekday, date, and time. The
+weekday has the largest calendar tiles. The date spans the next row with
+a wider gap between day and month. The time sits lower with a colon between
+hours and minutes. Minute and midnight boundaries animate individual tiles.
+The UTC offset sits on the bottom line. The smaller text inside the
+calendar and Meter reels uses the shared 16-pixel font.
 
 ## Standalone audio
 

@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "CODY_metric_readout.hpp"
 #include "CODY2D_controls.hpp"
 #include "CODY_chat_title_view.hpp"
 #include "CODY_scene.hpp"
@@ -16,10 +17,12 @@ struct CodexWeeklyLimitSnapshot;
 
 namespace CODY {
 
-enum class AccountDashboardPage : uint8_t { QuotaWindows, Today, LastSevenDays, Credits, Account, MeterCredits };
+enum class AccountDashboardPage : uint8_t { QuotaWindows, Today, LastSevenDays, Credits, Account };
 
-// account: Latest authenticated account snapshot. Meter only admits a live, positive finite balance.
-bool meter_credits_available(const LUNASHELL::CodexAccountSnapshot &account);
+// expiry: Reported UTC expiry, or an explicit zero when the voucher has no expiry.
+// clock: Device zone used for voucher dates.
+// text: Receives the formatted date or an availability message.
+void format_voucher_date(uint32_t expiry, const LUNASHELL::ClockSnapshot &clock, char (&text)[32]);
 
 // observation: Canonical chat/turn-coherent technical projection.
 // now_us: Monotonic time for the original source lease.
@@ -57,16 +60,11 @@ struct AccountDashboardPresentation {
         CODY2D::TextLine line{};
         uint8_t scale = 1;
     };
-    struct Bar {
-        CODY2D::Rect bounds{};
-        uint16_t top_color = 0;
-        uint16_t bottom_color = 0;
-    };
     enum class SourceState : uint8_t { Current, Saved, Unavailable, Stale, Elapsed, Invalid, OverLimit, Pending, Disconnected };
 
     std::array<Caption, 20> captions{};
     // Credits uses two title marks, one divider, eight ticket strokes and two scroll marks.
-    std::array<Bar, 13> bars{};
+    std::array<MetricReadout::Bar, 13> bars{};
     std::array<uint8_t, 32> plan_mask{};
     CODY2D::CapsuleControl account_status_dot{};
     CODY2D::Rect voucher_bounds{};

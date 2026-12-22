@@ -11,6 +11,19 @@ namespace CODY {
 class FlatMenu {
 public:
     // count: Number of presenter-owned rows.
+    // point: Coordinate on the retired menu.
+    // row: Returns the prepared control for an index.
+    // Exception: None. A miss returns count. Visibility remains with the caller.
+    template<typename Row>
+    static std::size_t row_at(std::size_t count, CODY2D::Point point, Row row)
+    {
+        for (std::size_t index = 0; index < count; ++index) {
+            if (FlatMenuRow::contains(row(index), point)) return index;
+        }
+        return count;
+    }
+
+    // count: Number of presenter-owned rows.
     // visible: Whether the menu is currently presented.
     // draw_row: Renders one indexed row, including presenter-specific values and animations.
     // Exception: Returns the first native row error.
