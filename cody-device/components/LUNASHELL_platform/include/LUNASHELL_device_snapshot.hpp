@@ -1296,6 +1296,13 @@ struct DisplayPolicyObservation {
         UiHardwareSnapshot::DisplayPowerMode::Unknown;
 };
 
+// The Luna chrome can refresh without borrowing a full diagnostics snapshot.
+struct LunaChromeObservation {
+    PowerManagementSnapshot power;
+    BatterySnapshot battery;
+    StorageSnapshot storage;
+};
+
 // A bounded hardware-only view of the existing acquisition owner's snapshot.
 // Each measurement retains its own validity, error and acquisition timestamps.
 struct HardwareStatus {
@@ -1558,6 +1565,10 @@ public:
     // observation: Current applied panel policy from the canonical owner, without hardware I/O.
     // Exception: Returns the original lock/release error without changing the destination.
     esp_err_t readDisplayPolicyObservation(DisplayPolicyObservation &observation) const;
+
+    // observation: Canonical chrome inputs together, with measured sample freshness applied.
+    // Exception: Returns the original lock or release error; discard the output on failure.
+    esp_err_t readLunaChromeObservation(LunaChromeObservation &observation) const;
     // observation: Receives battery, local calendar, Wi-Fi and BLE from one canonical lock.
     // No hardware read, live-clock read or renderer-specific cache is introduced here.
     esp_err_t readDeviceStatusObservation(DeviceStatusObservation &observation) const;

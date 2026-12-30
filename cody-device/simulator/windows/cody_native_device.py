@@ -10,7 +10,7 @@ import sys
 import time
 
 from cody_host_lan import host_lan_ipv4
-from cody_native_display import (StudioFrameIdentity, completed_frame, completed_studio_frame,
+from cody_native_display import (CompletedFrameReader, StudioFrameIdentity, completed_studio_frame,
                                  completed_studio_route_frame, completed_studio_worker_frame)
 from cody_native_runtime import ROOT, load_runtime_library
 from cody_native_snapshot import NativeSnapshot, checked
@@ -104,6 +104,7 @@ class NativeDevice:
                  simulated_wifi_scenario=None, simulated_pairing=None, simulated_codex=None,
                  deterministic_clock=False, audio_mode="host-output"):
         self.api = load_runtime_library("graphics-device")
+        self._frame_reader = None
         if type(deterministic_clock) is not bool:
             raise ValueError("deterministic_clock must be boolean")
         if deterministic_clock and (use_pc_lan or use_pc_clock or simulated_open_wifi or
@@ -590,11 +591,14 @@ class NativeDevice:
         function.argtypes, function.restype = [ctypes.c_uint8], ctypes.c_int
         checked("device BOOT", function(int(held)))
 
-    # No parameters: copies only the most recent successfully retired device frame.
-    # Raises the native unavailable error until an actual frame has retired.
-    def frame(self):
+    # previous_revision: Revision the preview owner already presented, or zero for a capture.
+    # Returns None in place of the image when the revision is unchanged.
+    # Exceptions: Preserves native sensor and display failures.
+    def frame(self, previous_revision=0):
         self.refresh_simulated_sensors()
-        return completed_frame(self.api)
+        if self._frame_reader is None:
+            self._frame_reader = CompletedFrameReader(self.api)
+        return self._frame_reader.read(previous_revision)
 
     # Read editable simulated values from the native owner, preserving unavailable fields.
     # Raises the native snapshot error without substituting a successful reading.

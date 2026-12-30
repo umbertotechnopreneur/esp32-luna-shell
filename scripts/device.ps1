@@ -216,6 +216,8 @@ try {
                 $protected += $dispatch.BuildDir
             }
             $cleanupMessages = @(Clear-DeviceArtifacts -ProtectedPaths $protected 6>&1)
+            $failureStage = 'pruning unused output reservations'
+            $cleanupMessages += @(Clear-DeviceOutputLocks -ProtectedPaths ($protected + @($resolvedLog, $outputLock.Name)) 6>&1)
         }
         $failureStage = 'preparing command outputs'
         foreach ($destination in @($resolvedLog,$dispatch.OutputPath,$dispatch.SizeOutputFile)) {

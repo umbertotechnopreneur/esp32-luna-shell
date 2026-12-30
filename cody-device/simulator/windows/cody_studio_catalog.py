@@ -176,10 +176,11 @@ def pilot_entries():
 
 
 # identity: Qualified stable source identity or explicitly mapped primary inventory ID.
+# entries: Optional catalog already validated for the enclosing operation.
 # Secondary family members retain their qualified source lookup, avoiding ambiguous inventory aliases.
 # Raises ValueError for unknown or ambiguous identities, without guessing enum values.
-def entry_for(identity):
-    matches = [entry for entry in load_catalog()
+def entry_for(identity, entries=None):
+    matches = [entry for entry in (load_catalog() if entries is None else entries)
                if identity == entry["id"] or (entry["inventory_id"] is not None and identity == entry["inventory_id"])]
     if len(matches) != 1:
         raise ValueError(f"Unknown or ambiguous Studio screen identity: {identity!r}")
@@ -198,12 +199,15 @@ def inventory_label(item):
 
 
 # identity: A qualified source identity or its mapped inventory ID.
+# entries: Optional catalog already validated for the enclosing operation.
 # Returns the declared incoming and outgoing routes, without duplicate records.
 # Raises the original catalog or identity error; this is not a navigation extraction.
-def routes_for(identity):
-    target = entry_for(identity)["id"]
+def routes_for(identity, entries=None):
+    if entries is None:
+        entries = load_catalog()
+    target = entry_for(identity, entries)["id"]
     routes, seen = [], set()
-    for entry in load_catalog():
+    for entry in entries:
         for route in entry.get("routes", []):
             if target not in (route.get("origin"), route.get("destination")):
                 continue

@@ -156,6 +156,15 @@ esp_err_t read_settings_model(SettingsModel &model)
     return model.valid ? ESP_OK : model.last_error != ESP_OK ? model.last_error : ESP_ERR_INVALID_STATE;
 }
 
+// pending: Receives the setup indicator decision from one coherent settings observation.
+// Exception: Returns the original initialization error until the model is valid.
+esp_err_t read_setup_indicator_pending(bool &pending)
+{
+    const std::lock_guard<std::mutex> guard(s_model_mutex);
+    pending = s_model.valid && (s_model.onboarding.setup_progress_pending || !s_model.storage.setup_progress.valid);
+    return s_model.valid ? ESP_OK : s_model.last_error != ESP_OK ? s_model.last_error : ESP_ERR_INVALID_STATE;
+}
+
 // wake: Existing serialized action worker's notification callback; never a new task.
 // Exception: Rejects a null callback or an attempt to replace its registered owner.
 esp_err_t register_settings_lifecycle_worker(void (*wake)())

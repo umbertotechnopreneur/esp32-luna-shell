@@ -1,14 +1,12 @@
 """Stage complete capture presentations before the Tk window adopts them."""
 
 from dataclasses import dataclass
-from hashlib import sha256
-from io import BytesIO
 
 from PIL import Image
 
-from cody_studio_catalog import entry_for, routes_for
-from cody_studio_comparison import ComparisonResult, compare_captures, comparison_image, load_review
-from cody_studio_runner import CaptureRecord, load_capture
+from cody_studio_catalog import entry_for, load_catalog, routes_for
+from cody_studio_comparison import ComparisonResult, compare_verified_captures, read_capture_review
+from cody_studio_runner import CaptureRecord, load_capture_frame
 
 
 @dataclass(frozen=True)
@@ -39,19 +37,15 @@ class CaptureResultController:
     # Exceptions: Original evidence, catalog, review and image failures propagate.
     # No state is published until every read needed by the view has succeeded.
     def prepare(self, record, baseline=None, mode="current", opacity=0.5):
-        verified = load_capture(record.metadata_path)
-        entry = entry_for(verified.metadata["id"])
-        routes = routes_for(entry["id"])
-        review = load_review(verified)
-        pixels = verified.image_path.read_bytes()
-        if sha256(pixels).hexdigest() != verified.metadata["png_sha256"]:
-            raise ValueError("Studio capture changed while preparing its presentation")
-        with Image.open(BytesIO(pixels)) as source:
-            image = source.copy()
-        comparison = compare_captures(baseline, verified) if baseline is not None else None
-        display = image
-        if comparison is not None and comparison.compatible and mode != "current":
-            display = comparison_image(baseline, verified, mode, opacity)
+        verified, image = load_capture_frame(record.metadata_path)
+        entries = load_catalog()
+        entry = entry_for(verified.metadata["id"], entries)
+        routes = routes_for(entry["id"], entries)
+        review = read_capture_review(verified)
+        comparison, display = None, image
+        if baseline is not None:
+            comparison, display = compare_verified_captures(load_capture_frame(baseline.metadata_path),
+                                                            (verified, image), mode=mode, opacity=opacity)
         return CapturePresentation(verified, entry, routes, review, image, display, comparison)
 
     # presentation: Fully staged result whose Tk presentation succeeded.

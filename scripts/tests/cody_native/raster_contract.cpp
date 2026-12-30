@@ -1943,12 +1943,12 @@ void check_cost_badge_contract()
         presentation.context_bar_visible && presentation.compaction_active && presentation.cost_line.valid &&
         presentation.lines[0].origin.y == 267 && presentation.lines[3].origin.y == 342 &&
         presentation.lines[3].origin.y + CODY::SceneData::body_font.height <= 389 &&
-        std::strcmp(presentation.cost_caption, "Std price: Expensive") == 0,
+        std::strcmp(presentation.cost_caption, "Credit rate: Expensive") == 0,
         "long model retains last-call usage and remaining window before optional reasoning during compaction");
     technical.cost_stale = true;
     require(CODY::prepare_companion_panel_from_observation(CODY::CompanionPanel::ModelContext,
         link, technical, CODY::SceneData::body_font, 1000000, 1000000, presentation, content) == ESP_OK &&
-        std::strcmp(presentation.cost_caption, "Price unavailable") == 0 && presentation.compaction_active,
+        std::strcmp(presentation.cost_caption, "Credit rate unavailable") == 0 && presentation.compaction_active,
         "stale price is explicitly unavailable without hiding actual compacting state");
     technical.cost_stale = false;
     ++technical.revision;

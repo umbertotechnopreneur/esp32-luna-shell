@@ -9,7 +9,8 @@ from uuid import uuid4
 
 from PIL import Image, ImageChops
 
-from cody_studio_runner import ARTIFACT_ROOT, CaptureRecord, load_capture, validate_navigation_provenance
+from cody_studio_runner import (ARTIFACT_ROOT, CaptureRecord, load_capture, load_capture_frame,
+                                validate_navigation_provenance)
 
 COMPATIBILITY_FIELDS = ("id", "scenario_revision", "variant", "geometry", "at_ms", "rendering_mode")
 
@@ -42,13 +43,15 @@ def fixed_input_values(metadata):
     return values
 
 
-# baseline: Explicitly selected saved native capture.
-# current: Current saved native capture; no baseline is selected or replaced here.
-# Returns both reloaded records and their comparison so every view uses the
-# same validated image paths. Raises original file or evidence errors.
-def _validated_comparison(baseline, current):
-    baseline = load_capture(baseline.metadata_path)
-    current = load_capture(current.metadata_path)
+# baseline: Validated saved native baseline and its exact decoded image.
+# current: Validated current native capture and its exact decoded image.
+# mode: Current, side-by-side, overlay or difference.
+# opacity: Fraction of the current image in an overlay.
+# Returns the comparison and the requested image of the same verified pixels.
+# Raises ValueError for invalid modes, opacity or native provenance.
+def compare_verified_captures(baseline, current, *, mode="current", opacity=0.5):
+    baseline, left = baseline
+    current, right = current
     reasons = tuple(f"Incompatible {field.replace('_', ' ')}"
                     for field in COMPATIBILITY_FIELDS
                     if baseline.metadata.get(field) is None or baseline.metadata.get(field) != current.metadata.get(field))
@@ -73,19 +76,35 @@ def _validated_comparison(baseline, current):
     elif paths[0] != paths[1]:
         reasons += ("Incompatible navigation provenance",)
     if reasons:
-        return baseline, current, ComparisonResult(False, reasons, None)
-    with Image.open(baseline.image_path) as before, Image.open(current.image_path) as after:
-        difference = ImageChops.difference(before, after)
-        # Count pixels whose RGB tuple has any changed channel, not channel totals.
-        changed = sum(pixel != (0, 0, 0) for pixel in difference.getdata())
-    return baseline, current, ComparisonResult(True, (), changed)
+        return ComparisonResult(False, reasons, None), right
+    if mode not in ("current", "side-by-side", "overlay", "difference"):
+        raise ValueError(f"Unknown Studio comparison mode: {mode}")
+    if mode != "current" and (type(opacity) not in (int, float) or not 0 <= opacity <= 1):
+        raise ValueError("Comparison opacity must be between 0 and 1")
+    difference = ImageChops.difference(left, right)
+    # A zero in the maximum of the three channels means the whole pixel matched.
+    red, green, blue = difference.split()
+    unchanged = ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[0]
+    result = ComparisonResult(True, (), difference.width * difference.height - unchanged)
+    if mode == "difference":
+        return result, difference
+    if mode == "overlay":
+        return result, Image.blend(left, right, opacity)
+    if mode == "side-by-side":
+        image = Image.new("RGB", (left.width + right.width, left.height))
+        image.paste(left, (0, 0))
+        image.paste(right, (left.width, 0))
+        return result, image
+    return result, right
 
 
 # baseline: Explicitly selected saved native capture.
 # current: Current saved native capture; no baseline is selected or replaced here.
 # Raises original file/image errors or ValueError for corrupted captures.
 def compare_captures(baseline, current):
-    return _validated_comparison(baseline, current)[2]
+    result, _ = compare_verified_captures(load_capture_frame(baseline.metadata_path),
+                                          load_capture_frame(current.metadata_path))
+    return result
 
 
 # baseline: Explicit saved capture supplying the left/bottom frame.
@@ -94,22 +113,14 @@ def compare_captures(baseline, current):
 # opacity: Current-frame blend fraction from 0 to 1, used only for overlay.
 # Raises ValueError for incompatible captures, modes or opacity and preserves I/O errors.
 def comparison_image(baseline, current, mode="side-by-side", opacity=0.5):
-    baseline, current, result = _validated_comparison(baseline, current)
+    result, image = compare_verified_captures(load_capture_frame(baseline.metadata_path),
+                                             load_capture_frame(current.metadata_path),
+                                             mode=mode, opacity=opacity)
     if not result.compatible:
         raise ValueError("; ".join(result.reasons))
-    if mode not in ("side-by-side", "overlay", "difference"):
+    if mode == "current":
         raise ValueError(f"Unknown Studio comparison mode: {mode}")
-    if type(opacity) not in (int, float) or not 0 <= opacity <= 1:
-        raise ValueError("Comparison opacity must be between 0 and 1")
-    with Image.open(baseline.image_path) as left, Image.open(current.image_path) as right:
-        if mode == "overlay":
-            return Image.blend(left, right, opacity)
-        if mode == "difference":
-            return ImageChops.difference(left, right)
-        image = Image.new("RGB", (left.width + right.width, left.height))
-        image.paste(left, (0, 0))
-        image.paste(right, (left.width, 0))
-        return image
+    return image
 
 
 # record: Explicit user-selected immutable capture; originals are never modified.
@@ -188,7 +199,12 @@ def review_events(record):
 # record: Specific immutable capture, checked before reading its human review state.
 # Raises capture, review-integrity or filesystem errors; no implicit approval is added.
 def load_review(record):
-    record = load_capture(record.metadata_path)
+    return read_capture_review(load_capture(record.metadata_path))
+
+
+# record: Capture verified during the current operation.
+# Raises review-integrity or filesystem errors; no implicit approval is added.
+def read_capture_review(record):
     events = review_events(record)
     if not events:
         return {"status": "unreviewed", "note": "", "count": 0}

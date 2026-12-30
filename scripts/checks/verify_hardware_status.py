@@ -274,7 +274,7 @@ def main() -> None:
     )
     require(
         status_bar,
-        "!snapshot.storage.card_response_verified",
+        "!storage.card_response_verified",
         "unconfirmed SD status",
     )
     require(

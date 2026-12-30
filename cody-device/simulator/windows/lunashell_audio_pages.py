@@ -224,10 +224,9 @@ class LunaShellAudioPages:
         self._draw_edge_back()
         self._draw_safe_guide()
 
+    # self: Synthetic audio UI owner drawing the current FFT snapshot.
+    # Exceptions: Snapshot and Tk errors propagate.
     def show_audio_fft_demo(self) -> None:
-        if self.audio_timer is not None:
-            self.root.after_cancel(self.audio_timer)
-            self.audio_timer = None
         self.screen = "fft"
         self._clear()
         self._draw_atmosphere()
@@ -510,27 +509,3 @@ class LunaShellAudioPages:
         )
         self._draw_edge_back()
         self._draw_safe_guide()
-
-    def _animate_audio(self) -> None:
-        if self.screen != "audio" or self.idle_state in {"off", "standby"}:
-            return
-        audio = self._snapshot()["audio"]
-        spectrum_current = component_current(audio["spectrum"])
-        self.canvas.delete("audio")
-        y_offset = self._fixed_canvas_offset_y()
-        self._draw_audio_bars(
-            239 + y_offset,
-            43,
-            "#27bdf2",
-            "#c168ff",
-            audio["channel_spectrum"][0],
-            spectrum_current,
-        )
-        self._draw_audio_bars(
-            313 + y_offset,
-            43,
-            "#ffad3d",
-            "#77e37c",
-            audio["channel_spectrum"][1],
-            spectrum_current,
-        )

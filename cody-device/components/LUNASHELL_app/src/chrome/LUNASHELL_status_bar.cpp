@@ -140,37 +140,42 @@ void LUNASHELLStatusBar::invalidate()
     visual_state_.reset();
 }
 
+// gui: Current Luna renderer and binding context.
+// battery: Canonical battery and USB status.
+// storage: Canonical SD status.
+// Exception: Returns the original GUI binding error.
 std::expected<void, std::string> LUNASHELLStatusBar::update(
     const esp_brookesia::system::core::AppGuiRuntime &gui,
-    const DeviceSnapshot &snapshot
+    const BatterySnapshot &battery,
+    const StorageSnapshot &storage
 )
 {
-    std::string_view usb_color = component_color(snapshot.battery);
-    std::string_view battery_color = component_color(snapshot.battery);
-    if (component_ready(snapshot.battery)) {
-        usb_color = snapshot.battery.usb_present
+    std::string_view usb_color = component_color(battery);
+    std::string_view battery_color = component_color(battery);
+    if (component_ready(battery)) {
+        usb_color = battery.usb_present
             ? palette::kStatusReady
             : palette::kStatusMuted;
-        if (!snapshot.battery.battery_present) {
+        if (!battery.battery_present) {
             battery_color = palette::kStatusMuted;
-        } else if (!snapshot.battery.level_percent_valid ||
-                   snapshot.battery.level_percent < 0 ||
-                   snapshot.battery.level_percent > 100 ||
-                   snapshot.battery.level_percent <= 12) {
+        } else if (!battery.level_percent_valid ||
+                   battery.level_percent < 0 ||
+                   battery.level_percent > 100 ||
+                   battery.level_percent <= 12) {
             battery_color = palette::kStatusFault;
-        } else if (snapshot.battery.level_percent <= 30) {
+        } else if (battery.level_percent <= 30) {
             battery_color = palette::kStatusWarning;
         }
     }
 
-    std::string_view sd_color = component_color(snapshot.storage);
-    if (storage_cleanup_failed(snapshot.storage)) {
+    std::string_view sd_color = component_color(storage);
+    if (storage_cleanup_failed(storage)) {
         sd_color = palette::kStatusFault;
-    } else if (storage_format_required(snapshot.storage)) {
+    } else if (storage_format_required(storage)) {
         sd_color = palette::kStatusWarning;
-    } else if (storage_mounted_ready(snapshot.storage)) {
+    } else if (storage_mounted_ready(storage)) {
         sd_color = palette::kStatusReady;
-    } else if (!snapshot.storage.card_response_verified) {
+    } else if (!storage.card_response_verified) {
         sd_color = palette::kStatusWarning;
     }
 
@@ -178,8 +183,8 @@ std::expected<void, std::string> LUNASHELLStatusBar::update(
         .usb_color = usb_color,
         .battery_color = battery_color,
         .sd_color = sd_color,
-        .battery_icon = battery_icon(snapshot.battery),
-        .battery_charging = battery_charging(snapshot.battery),
+        .battery_icon = battery_icon(battery),
+        .battery_charging = battery_charging(battery),
     };
     if (visual_state_.has_value() && *visual_state_ == next_state) {
         return {};

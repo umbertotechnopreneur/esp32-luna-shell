@@ -803,12 +803,15 @@ class StateRegistry:
             if row is None or row.native_id != native_id:
                 return
             prior = fact_at(row, "title")
-            observed = self._new_observation(observed_ns, "native_read")
-            if not newer(prior, observed):
+            same_epoch = prior.observation is not None and prior.observation.origin_epoch == self._epoch
+            if same_epoch and observed_ns <= prior.observation.observed_ns:
                 return
+            observed = self._new_observation(observed_ns, "native_read")
             staged = self._records.copy()
             self._replace(staged, key, row, title=Fact(title, observed))
-            self._commit(staged)
+            # A verified reread renews live evidence. A restart already has the
+            # same durable title and treats old-epoch evidence as historical.
+            self._commit(staged, persist=not same_epoch or prior.value != title)
 
     # rows: Records whose evidence must be retained or supplied.
     # Raises RegistryRejection if different observations collide in the token space.
@@ -866,7 +869,9 @@ class StateRegistry:
                     staged[key] = replace(row, activity_key=anchor, activity_count=count)
 
     # staged: Coherent candidate generation. Caller holds _lock.
-    def _commit(self, staged: dict[Key, Record]) -> bool:
+    # persist: False only for newer evidence of the same title in this epoch.
+    # Raises RegistryRejection for conflicting evidence or checkpoint failure.
+    def _commit(self, staged: dict[Key, Record], *, persist: bool = True) -> bool:
         previous = self._records
         self._group_chat_activity(staged)
         upserts = [(key, row) for key, row in staged.items() if previous.get(key) != row]
@@ -900,9 +905,9 @@ class StateRegistry:
             retired[key] = marker
         while len(retired) > SOURCE_LIMITS["tombstones"]:
             del retired[next(iter(retired))]
-        if self._storage is None:
+        if self._storage is None or not persist:
             self._referenced(list(staged.items()))
-        if durable_removed or any(row.audience is None for _, row in upserts):
+        if persist and (durable_removed or any(row.audience is None for _, row in upserts)):
             self._save(staged, revision, retired, self._unobserved_capacity)
         self._retired = retired
         self._records = staged

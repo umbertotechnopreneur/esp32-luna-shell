@@ -384,6 +384,17 @@ private:
         esp_brookesia::system::core::AppContext &context,
         const DeviceSnapshot &snapshot
     );
+    // context: Current Luna route and GUI bindings.
+    // power: Chrome visibility and display idle state.
+    // battery: Canonical battery and USB status.
+    // storage: Canonical SD status from the same snapshot.
+    // Exception: Returns the first GUI or timer-update error.
+    std::expected<void, std::string> refresh_chrome(
+        esp_brookesia::system::core::AppContext &context,
+        const PowerManagementSnapshot &power,
+        const BatterySnapshot &battery,
+        const StorageSnapshot &storage
+    );
     std::expected<void, std::string> sync_content_viewport(
         esp_brookesia::system::core::AppContext &context
     );

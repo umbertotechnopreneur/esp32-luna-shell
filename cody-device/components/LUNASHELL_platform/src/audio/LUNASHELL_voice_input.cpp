@@ -91,6 +91,7 @@ uint32_t get32(const uint8_t *input)
 // phase: Confirmed capture/transport transition.
 // error: Original failing operation, or ESP_OK for an actual successful transition.
 // failure: Owner of a terminal failure when it is known.
+// The component mutex serializes publication with both PCM producers and transport consumers.
 // Exception: Returns a real publication failure rather than admitting invisible capture.
 esp_err_t publish(LUNASHELL::VoiceInputPhase phase, esp_err_t error = ESP_OK,
                   LUNASHELL::VoiceInputFailure failure = LUNASHELL::VoiceInputFailure::None)
@@ -118,6 +119,10 @@ esp_err_t publish(LUNASHELL::VoiceInputPhase phase, esp_err_t error = ESP_OK,
         s_observation.countdown_seconds = 0;
         s_observation.error = result;
         s_observation.failure = LUNASHELL::VoiceInputFailure::None;
+    }
+    if (!LUNASHELL::voice_input_phase_active(s_observation.phase) && s_ring != nullptr) {
+        heap_caps_free(s_ring);
+        s_ring = nullptr;
     }
     return error != ESP_OK ? error : result;
 }
@@ -554,7 +559,7 @@ esp_err_t LUNASHELL::requestVoiceInput(VoiceInputTrigger trigger, bool *started,
         std::strcpy(s_observation.destination_title, "ChatGPT");
     }
     s_observation.started_at_us = esp_timer_get_time();
-    if (s_ring == nullptr) s_ring = static_cast<int16_t *>(heap_caps_malloc(kSamples * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    s_ring = static_cast<int16_t *>(heap_caps_malloc(kSamples * sizeof(*s_ring), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (s_ring == nullptr) {
         publish(VoiceInputPhase::Failed, ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
@@ -627,10 +632,14 @@ void LUNASHELL::feedVoiceInput(const int16_t *samples, size_t count, bool speech
         // producer or scheduling gap must never manufacture silent audio.
         s_silence_samples += static_cast<uint32_t>(admitted);
     }
-    // Preserve only the acquired prefix admitted by the one-minute utterance bound.
-    for (size_t i = 0; i < admitted; ++i) {
-        s_ring[s_write] = samples[i];
-        s_write = (s_write + 1) % kSamples;
+    // Preserve only the acquired prefix, in at most two contiguous spans.
+    if (admitted != 0) {
+        const size_t first = std::min(admitted, kSamples - s_write);
+        std::memcpy(s_ring + s_write, samples, first * sizeof(*samples));
+        if (admitted > first) {
+            std::memcpy(s_ring, samples + first, (admitted - first) * sizeof(*samples));
+        }
+        s_write = (s_write + admitted) % kSamples;
     }
     if (live && s_observation.reply_playing && !s_control.interrupt && !s_control.barrier) {
         // Three consecutive 20-ms equivalent AFE speech blocks reject transient echo/cues.
@@ -900,7 +909,8 @@ bool LUNASHELL::tickVoiceInputTransport(const uint8_t *link_key, const char *dev
                 if (status == 4 && !has_reply()) { publish(VoiceInputPhase::Delivered); return false; }
                 if (status == 3 || status == 4) {
                     s_final = true;
-                    if (s_observation.phase != VoiceInputPhase::Received) publish(VoiceInputPhase::Received);
+                    if (s_observation.phase != VoiceInputPhase::Received && publish(VoiceInputPhase::Received) != ESP_OK)
+                        return false;
                 } else if (data_ack) {
                     // A cumulative authenticated ACK retires only the contiguous owned prefix.
                     while (s_window_count != 0 && s_window[s_window_read].sequence <= acknowledged) {

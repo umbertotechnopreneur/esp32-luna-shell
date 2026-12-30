@@ -590,9 +590,6 @@ esp_err_t prepare_companion_panel(CompanionPanel panel, const PanelInputs &input
             367, kMuted, presentation.hint_line);
     }
     if (error == ESP_OK && panel == CompanionPanel::ModelContext) {
-        const size_t length = std::strlen(presentation.cost_caption);
-        const size_t width = (length - 1U) * font.advance + font.width;
-        if (width > 248) { return panel_result("cost_badge_width", ESP_ERR_INVALID_SIZE); }
         error = prepare_centered_line(font, presentation.cost_caption,
             (presentation.banner[0] == '\0' ? 206 : 234) + (28 - font.height) / 2,
             cost_band_color(presentation.cost_band), presentation.cost_line);

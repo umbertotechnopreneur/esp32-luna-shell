@@ -251,6 +251,7 @@ esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::Cl
         presentation.frame = model.frame;
         presentation.valid = true;
         ++presentation.revision;
+        if (readout_changed) presentation.readout_revision = presentation.revision;
     }
     content = {};
     content.bounds = {43, kGlobeTop, 423, kTimeBounds.y + kTimeBounds.height};
@@ -258,5 +259,11 @@ esp_err_t prepare_screensaver(const ScreensaverModel &model, const LUNASHELL::Cl
     content.revision = presentation.revision;
     content.draw_rows = draw_rows;
     return ESP_OK;
+}
+
+// No parameters: returns the bounds of the animated globe without the readout.
+DamageRect screensaver_globe_damage()
+{
+    return {kGlobeLeft, kGlobeTop, kGlobeLeft + kExtent, kGlobeTop + kExtent};
 }
 } // namespace CODY
